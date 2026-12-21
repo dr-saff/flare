@@ -1,0 +1,1015 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Stereo Mixdown Visuals — 9 Biological &amp; Geological Sketches</title>
+<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+<style>
+  canvas { display: block; }
+  .chip-active {
+    background: color-mix(in srgb, var(--primary) 18%, transparent);
+    border-color: var(--primary);
+    color: var(--foreground);
+  }
+</style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-4 sm:p-6">
+<div class="max-w-6xl mx-auto space-y-5">
+
+  <!-- Header -->
+  <div class="flex flex-wrap items-end justify-between gap-3 pb-3 border-b border-[var(--border)]">
+    <div>
+      <h1 class="text-lg font-semibold tracking-tight">Stereo Mixdown Visuals — Biological &amp; Geological Collection</h1>
+      <p class="text-xs text-[var(--muted-foreground)] mt-0.5">
+        9 audio-reactive visuals driven purely by the stereo mixdown, paired with fast-attack Telemetry Hairlines &amp; Corner Telemetry.
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+      <label class="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition-colors">
+        <span>Load stereo audio (MP3/WAV)</span>
+        <input id="audioFile" type="file" accept="audio/*" class="hidden" />
+      </label>
+      <button id="btnPlayAudio" class="hidden px-2.5 py-1.5 rounded-md border border-[var(--primary)] bg-[var(--card)] text-[var(--foreground)] font-medium">
+        Play
+      </button>
+      <button id="btnGrid" class="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition-colors">
+        Compare All 9
+      </button>
+    </div>
+  </div>
+
+  <!-- Main 16:9 Stage -->
+  <div id="singleStageWrap" class="rounded-lg overflow-hidden border border-[var(--border)] bg-black shadow-lg">
+    <div class="relative w-full" style="aspect-ratio: 16 / 9;">
+      <canvas id="mainCanvas" class="w-full h-full"></canvas>
+    </div>
+  </div>
+
+  <!-- 3x3 Comparison Grid -->
+  <div id="gridStageWrap" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+
+  <!-- Control Deck -->
+  <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
+
+    <!-- Visual Picker (2 cols) -->
+    <div class="lg:col-span-2 p-4 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-3">
+      <div class="flex items-center justify-between">
+        <span class="text-[var(--muted-foreground)] uppercase tracking-wider text-[11px]">Visual Collection (9)</span>
+        <span id="heroDesc" class="text-[var(--muted-foreground)] text-[11px]"></span>
+      </div>
+      <div id="heroBtns" class="grid grid-cols-2 sm:grid-cols-3 gap-1.5"></div>
+    </div>
+
+    <!-- Right: Overlays & Audio Driver -->
+    <div class="p-4 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-3">
+      <div>
+        <div class="text-[var(--muted-foreground)] uppercase tracking-wider text-[11px] mb-1.5">Overlays &amp; Reactivity</div>
+        <div class="flex flex-wrap gap-2">
+          <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+            <input id="chkSpec" type="checkbox" checked class="accent-[var(--primary)]" />
+            <span>Telemetry Hairlines</span>
+          </label>
+          <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+            <input id="chkText" type="checkbox" checked class="accent-[var(--primary)]" />
+            <span>Corner Telemetry</span>
+          </label>
+        </div>
+        <div class="mt-2.5 flex items-center gap-2 text-[var(--muted-foreground)]">
+          <span class="whitespace-nowrap">Sensitivity</span>
+          <input id="sensSlider" type="range" min="50" max="200" value="115" class="w-full accent-[var(--primary)]" />
+          <span id="sensVal" class="font-mono w-9 text-right">1.15×</span>
+        </div>
+      </div>
+
+      <div class="pt-2 border-t border-[var(--border)]">
+        <div class="flex items-center justify-between mb-1.5">
+          <span class="text-[var(--muted-foreground)] uppercase tracking-wider text-[11px]">Audio Source</span>
+          <span id="audioSourceTag" class="font-mono text-[11px] text-[var(--muted-foreground)]">SIMULATED MIX</span>
+        </div>
+        <div id="moodBtns" class="flex flex-wrap gap-1.5"></div>
+      </div>
+
+      <div class="pt-2 border-t border-[var(--border)] flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+        <span id="onsetReadout" class="font-mono">BASS 00 · MID 00 · HI 00</span>
+        <span id="fpsTag" class="font-mono">60 fps</span>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+(() => {
+  // ---- Palette (Crescent obsidian, amber, burnished gold, bone, mineral accents) ----
+  const COL = {
+    bg: '#050507',
+    amber: [255, 184, 0],
+    gold: [204, 138, 28],
+    ochre: [115, 76, 18],
+    bone: [240, 232, 216],
+    ember: [232, 88, 34],
+    teal: [76, 178, 168],
+    moss: [148, 178, 86],
+    quartz: [214, 194, 240],
+  };
+  const rgba = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+  const mixCol = (a, b, t) => [
+    Math.round(a[0] + (b[0] - a[0]) * t),
+    Math.round(a[1] + (b[1] - a[1]) * t),
+    Math.round(a[2] + (b[2] - a[2]) * t),
+  ];
+
+  // ---- 9 Visuals ----
+  const HEROES = [
+    { id: 0, name: 'Solar Swarm',          tag: 'Kept',  desc: 'Organic curl-noise particle cloud breathing with bass & transients' },
+    { id: 1, name: 'Ink & Gold Fluid',     tag: 'Kept',  desc: 'Advected silky currents & glowing fluid vortices' },
+    { id: 2, name: 'Bio-Electric Mycelium',tag: 'Kept',  desc: 'Living fungal network with synaptic pulses along filaments' },
+    { id: 3, name: 'Organic Raintree',     tag: 'Plant', desc: 'Wind-swept botanical canopy, blossom tips & luminous rain/pollen' },
+    { id: 4, name: 'Agate & Gold Geode',   tag: 'Geo',   desc: 'Concentric mineral strata framing a glinting crystal cavity' },
+    { id: 5, name: 'Mushroom Gills',       tag: 'Fungi', desc: 'Undulating radial lamellae releasing drifting spore clouds' },
+    { id: 6, name: 'Nocturnal Flora',      tag: 'Bloom', desc: 'Fibonacci blooming petals & golden stamen pollen bursts' },
+    { id: 7, name: 'Botanical Tendrils',   tag: 'Plant', desc: 'Unfurling fern fronds & spiral vines swaying in stereo wind' },
+    { id: 8, name: 'Basalt & Magma Strata',tag: 'Geo',   desc: 'Hexagonal basalt columns & glowing fault fissures pulsing on kicks' },
+  ];
+
+  const MOODS = [
+    { id: 0, name: 'Full Groove',   bpm: 118, kick: 1.0,  snare: 0.85, hat: 0.75, pad: 0.65, inst: ['MODULAR DRUMS', 'PROPHET REV2 · PAD', 'CRESCENT · TEXTURE'] },
+    { id: 1, name: 'Ambient Drift', bpm: 76,  kick: 0.18, snare: 0.10, hat: 0.35, pad: 0.90, inst: ['TAPE LOOP · CELLO', 'GRANULAR DRONE', 'CRESCENT · CLOUDY'] },
+    { id: 2, name: 'Deep Techno',   bpm: 128, kick: 1.25, snare: 0.95, hat: 0.95, pad: 0.55, inst: ['DIGITAKT · PERC', 'ANALOG BASS · SUB', 'MODULAR · LEAD'] },
+  ];
+
+  const state = {
+    hero: 3, // start on Organic Raintree so the new proposals shine immediately
+    showSpec: true,
+    showText: true,
+    sens: 1.15,
+    mood: 0,
+    gridMode: false,
+  };
+
+  // ---- Build UI ----
+  const heroBtns = document.getElementById('heroBtns');
+  const heroDesc = document.getElementById('heroDesc');
+  function renderHeroBtns() {
+    heroBtns.innerHTML = '';
+    HEROES.forEach(h => {
+      const b = document.createElement('button');
+      b.className = 'px-2.5 py-1.5 rounded border border-[var(--border)] text-left transition-colors flex items-center justify-between gap-1 ' +
+        (state.hero === h.id ? 'chip-active font-medium' : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]');
+      b.innerHTML = `<span class="truncate">${h.id + 1}. ${h.name}</span><span class="text-[10px] opacity-65 shrink-0">${h.tag}</span>`;
+      b.onclick = () => { state.hero = h.id; renderHeroBtns(); if (state.gridMode) toggleGrid(false); };
+      heroBtns.appendChild(b);
+    });
+    heroDesc.textContent = HEROES[state.hero].desc;
+  }
+  renderHeroBtns();
+
+  const moodBtns = document.getElementById('moodBtns');
+  function renderMoodBtns() {
+    moodBtns.innerHTML = '';
+    MOODS.forEach(m => {
+      const b = document.createElement('button');
+      b.className = 'px-2.5 py-1 rounded border border-[var(--border)] transition-colors ' +
+        (state.mood === m.id ? 'chip-active font-medium' : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]');
+      b.textContent = m.name;
+      b.onclick = () => { state.mood = m.id; renderMoodBtns(); };
+      moodBtns.appendChild(b);
+    });
+  }
+  renderMoodBtns();
+
+  document.getElementById('chkSpec').onchange = e => state.showSpec = e.target.checked;
+  document.getElementById('chkText').onchange = e => state.showText = e.target.checked;
+  const sensSlider = document.getElementById('sensSlider');
+  const sensVal = document.getElementById('sensVal');
+  sensSlider.oninput = () => {
+    state.sens = sensSlider.value / 100;
+    sensVal.textContent = state.sens.toFixed(2) + '×';
+  };
+
+  // Build 3x3 grid DOM
+  const singleStageWrap = document.getElementById('singleStageWrap');
+  const gridStageWrap = document.getElementById('gridStageWrap');
+  const gridCanvases = [], gridCtxs = [];
+  HEROES.forEach(h => {
+    const card = document.createElement('div');
+    card.className = 'rounded-lg overflow-hidden border border-[var(--border)] bg-black cursor-pointer group hover:border-[var(--primary)] transition-colors';
+    card.innerHTML = `
+      <div class="relative w-full" style="aspect-ratio:16/9;"><canvas class="w-full h-full"></canvas></div>
+      <div class="px-2.5 py-1.5 bg-[var(--card)] border-t border-[var(--border)] flex justify-between items-center text-xs">
+        <span class="font-medium truncate">${h.id + 1} · ${h.name}</span>
+        <span class="text-[10px] text-[var(--muted-foreground)] shrink-0 ml-2">${h.tag}</span>
+      </div>`;
+    card.onclick = () => { state.hero = h.id; renderHeroBtns(); toggleGrid(false); };
+    gridStageWrap.appendChild(card);
+    const c = card.querySelector('canvas');
+    gridCanvases.push(c);
+    gridCtxs.push(c.getContext('2d'));
+  });
+
+  const btnGrid = document.getElementById('btnGrid');
+  function toggleGrid(force) {
+    state.gridMode = force !== undefined ? force : !state.gridMode;
+    singleStageWrap.classList.toggle('hidden', state.gridMode);
+    gridStageWrap.classList.toggle('hidden', !state.gridMode);
+    btnGrid.classList.toggle('chip-active', state.gridMode);
+    btnGrid.textContent = state.gridMode ? 'Back to Single View' : 'Compare All 9';
+    resizeAll();
+  }
+  btnGrid.onclick = () => toggleGrid();
+
+  // ---- Real Stereo Audio Input (High-Res 2048 FFT, Low Latency, True Log Bands) ----
+  let audioCtx = null, audioEl = null, analyserL = null, analyserR = null, freqL = null, freqR = null;
+  let usingRealAudio = false;
+  const BINS = 64;
+  let bandRanges = null; // precomputed [loBin, hiBin] per log band
+
+  function buildBandRanges(sampleRate, fftSize) {
+    const nyq = sampleRate / 2;
+    const nFft = fftSize / 2;
+    const fMin = 32, fMax = Math.min(16000, nyq * 0.95);
+    const ranges = [];
+    for (let i = 0; i < BINS; i++) {
+      const f0 = fMin * Math.pow(fMax / fMin, i / BINS);
+      const f1 = fMin * Math.pow(fMax / fMin, (i + 1) / BINS);
+      const b0 = Math.max(1, Math.floor((f0 / nyq) * nFft));
+      const b1 = Math.min(nFft - 1, Math.max(b0, Math.ceil((f1 / nyq) * nFft)));
+      ranges.push([b0, b1]);
+    }
+    return ranges;
+  }
+
+  const audioFile = document.getElementById('audioFile');
+  const btnPlayAudio = document.getElementById('btnPlayAudio');
+  const audioSourceTag = document.getElementById('audioSourceTag');
+
+  audioFile.onchange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (audioEl) { audioEl.pause(); URL.revokeObjectURL(audioEl.src); }
+    audioEl = new Audio(URL.createObjectURL(file));
+    audioEl.loop = true;
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = audioCtx.createMediaElementSource(audioEl);
+    const splitter = audioCtx.createChannelSplitter(2);
+    analyserL = audioCtx.createAnalyser(); analyserL.fftSize = 2048; analyserL.smoothingTimeConstant = 0.35; analyserL.minDecibels = -82; analyserL.maxDecibels = -12;
+    analyserR = audioCtx.createAnalyser(); analyserR.fftSize = 2048; analyserR.smoothingTimeConstant = 0.35; analyserR.minDecibels = -82; analyserR.maxDecibels = -12;
+    freqL = new Uint8Array(analyserL.frequencyBinCount);
+    freqR = new Uint8Array(analyserR.frequencyBinCount);
+    bandRanges = buildBandRanges(audioCtx.sampleRate, analyserL.fftSize);
+    src.connect(splitter);
+    splitter.connect(analyserL, 0);
+    splitter.connect(analyserR, 1);
+    src.connect(audioCtx.destination);
+    audioCtx.resume();
+    audioEl.play();
+    usingRealAudio = true;
+    btnPlayAudio.classList.remove('hidden');
+    btnPlayAudio.textContent = 'Pause';
+    audioSourceTag.textContent = file.name.slice(0, 22).toUpperCase();
+  };
+  btnPlayAudio.onclick = () => {
+    if (!audioEl) return;
+    if (audioEl.paused) { audioCtx.resume(); audioEl.play(); btnPlayAudio.textContent = 'Pause'; }
+    else { audioEl.pause(); btnPlayAudio.textContent = 'Play'; }
+  };
+
+  // ---- Audio Feature Vector (Fast Attack / Smooth Decay for Tight Sync) ----
+  const audio = {
+    bass: 0, mid: 0, high: 0, onset: 0, pan: 0, energy: 0,
+    bins: new Float32Array(BINS),
+    prevBins: new Float32Array(BINS),
+    peaks: new Float32Array(BINS),
+    peakHold: new Float32Array(BINS),
+    elapsed: 0,
+  };
+  const onsetReadout = document.getElementById('onsetReadout');
+
+  function updateAudio(t, dt) {
+    const sens = state.sens;
+    if (usingRealAudio && analyserL && analyserR && !audioEl.paused) {
+      audio.elapsed = audioEl.currentTime;
+      analyserL.getByteFrequencyData(freqL);
+      analyserR.getByteFrequencyData(freqR);
+      let b = 0, m = 0, h = 0, lSum = 0, rSum = 0, flux = 0;
+
+      for (let i = 0; i < BINS; i++) {
+        const [b0, b1] = bandRanges[i];
+        let lv = 0, rv = 0, cnt = b1 - b0 + 1;
+        for (let k = b0; k <= b1; k++) { lv += freqL[k]; rv += freqR[k]; }
+        lv = (lv / (cnt * 255)) * sens;
+        rv = (rv / (cnt * 255)) * sens;
+        // Perceptual tilt: boost highs slightly so hairlines look balanced across 32Hz..16kHz
+        const tilt = 0.85 + (i / BINS) * 0.45;
+        const raw = Math.min(1, 0.5 * (lv + rv) * tilt);
+        const d = raw - audio.prevBins[i];
+        if (d > 0) flux += d;
+        audio.prevBins[i] = raw;
+
+        // Asymmetric envelope: instant attack (0.78), crisp decay (0.24)
+        const cur = audio.bins[i];
+        audio.bins[i] = raw > cur ? cur + (raw - cur) * 0.78 : cur + (raw - cur) * 0.24;
+
+        if (audio.bins[i] >= audio.peaks[i]) {
+          audio.peaks[i] = audio.bins[i];
+          audio.peakHold[i] = 0.22;
+        } else {
+          audio.peakHold[i] -= dt;
+          if (audio.peakHold[i] <= 0) audio.peaks[i] = Math.max(0, audio.peaks[i] - dt * 0.85);
+        }
+
+        lSum += lv; rSum += rv;
+        if (i < 12) b += audio.bins[i];
+        else if (i < 38) m += audio.bins[i];
+        else h += audio.bins[i];
+      }
+
+      const nb = Math.min(1, b / 12), nm = Math.min(1, m / 26), nh = Math.min(1, h / 26);
+      const rawOnset = Math.min(1.2, (flux / BINS) * 9.5);
+      audio.onset = rawOnset > audio.onset ? rawOnset : audio.onset * Math.pow(0.06, dt);
+      audio.bass = nb > audio.bass ? audio.bass + (nb - audio.bass) * 0.75 : audio.bass + (nb - audio.bass) * 0.22;
+      audio.mid  = nm > audio.mid  ? audio.mid  + (nm - audio.mid)  * 0.65 : audio.mid  + (nm - audio.mid)  * 0.20;
+      audio.high = nh > audio.high ? audio.high + (nh - audio.high) * 0.75 : audio.high + (nh - audio.high) * 0.25;
+      audio.pan  = audio.pan * 0.82 + ((rSum - lSum) / (lSum + rSum + 0.001)) * 0.18;
+      audio.energy = 0.45 * audio.bass + 0.35 * audio.mid + 0.20 * audio.high;
+    } else {
+      audio.elapsed = t + 842;
+      const md = MOODS[state.mood];
+      const beat = (t * md.bpm) / 60;
+      const bf = beat % 1;
+      const bIdx = Math.floor(beat);
+      const kick  = Math.pow(Math.max(0, 1 - bf * 6.5), 2.8) * md.kick;
+      const snare = (bIdx % 2 === 1) ? Math.pow(Math.max(0, 1 - bf * 7.5), 2.4) * md.snare : 0;
+      const hat   = Math.pow(Math.max(0, 1 - ((beat * 4) % 1) * 10), 2.2) * 0.52 * md.hat;
+      const chord = 0.45 + 0.45 * Math.sin(t * 0.55) * Math.cos(t * 0.23);
+      const lead  = Math.pow(0.5 + 0.5 * Math.sin(beat * Math.PI * 0.5 + Math.sin(t * 0.9)), 2);
+
+      const rawBass = Math.min(1, (kick * 0.92 + 0.14 * chord) * sens);
+      const rawMid  = Math.min(1, (md.pad * (0.28 + 0.45 * chord + 0.25 * lead) + snare * 0.48) * sens);
+      const rawHigh = Math.min(1, (hat * 0.8 + snare * 0.65 + 0.18 * lead) * sens);
+      const rawOnset = Math.min(1.2, (kick * 1.05 + snare * 0.85 + hat * 0.35) * sens);
+
+      audio.onset = rawOnset > audio.onset ? rawOnset : audio.onset * Math.pow(0.05, dt);
+      audio.bass  = rawBass > audio.bass ? audio.bass + (rawBass - audio.bass) * 0.8 : audio.bass + (rawBass - audio.bass) * 0.24;
+      audio.mid   = rawMid  > audio.mid  ? audio.mid  + (rawMid  - audio.mid)  * 0.6 : audio.mid  + (rawMid  - audio.mid)  * 0.20;
+      audio.high  = rawHigh > audio.high ? audio.high + (rawHigh - audio.high) * 0.8 : audio.high + (rawHigh - audio.high) * 0.26;
+      audio.pan   = Math.sin(t * 0.68) * 0.6 + Math.sin(t * 2.1) * 0.22;
+      audio.energy = 0.45 * audio.bass + 0.35 * audio.mid + 0.20 * audio.high;
+
+      for (let i = 0; i < BINS; i++) {
+        const u = i / (BINS - 1);
+        const low  = Math.exp(-Math.pow((u - 0.07) / 0.085, 2)) * rawBass;
+        const mid  = Math.exp(-Math.pow((u - 0.34 - 0.10 * Math.sin(t * 0.7)) / 0.14, 2)) * rawMid;
+        const snr  = Math.exp(-Math.pow((u - 0.56) / 0.16, 2)) * snare * 0.75;
+        const hi   = Math.exp(-Math.pow((u - 0.80 + 0.05 * Math.cos(t * 1.3)) / 0.13, 2)) * rawHigh;
+        const raw  = Math.min(1, low + mid * 0.85 + snr + hi * 0.9);
+        const cur  = audio.bins[i];
+        audio.bins[i] = raw > cur ? cur + (raw - cur) * 0.8 : cur + (raw - cur) * 0.24;
+        if (audio.bins[i] >= audio.peaks[i]) {
+          audio.peaks[i] = audio.bins[i]; audio.peakHold[i] = 0.22;
+        } else {
+          audio.peakHold[i] -= dt;
+          if (audio.peakHold[i] <= 0) audio.peaks[i] = Math.max(0, audio.peaks[i] - dt * 0.85);
+        }
+      }
+    }
+
+    onsetReadout.textContent = `BASS ${String(Math.round(audio.bass * 99)).padStart(2, '0')} · MID ${String(Math.round(audio.mid * 99)).padStart(2, '0')} · HI ${String(Math.round(audio.high * 99)).padStart(2, '0')}`;
+  }
+
+  // ---- Noise Helpers ----
+  function hash2(x, y) {
+    const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+    return s - Math.floor(s);
+  }
+  function noise2(x, y) {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    const fx = x - ix, fy = y - iy;
+    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    const a = hash2(ix, iy), b = hash2(ix + 1, iy);
+    const c = hash2(ix, iy + 1), d = hash2(ix + 1, iy + 1);
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  }
+
+  // ---- Persistent Simulation Data ----
+  // 0: Solar Swarm
+  const SWARM_N = 380;
+  const swarm = Array.from({ length: SWARM_N }, (_, i) => {
+    const a = (i / SWARM_N) * Math.PI * 2 + hash2(i, 1) * 0.5;
+    const r = 0.08 + Math.pow(hash2(i, 2), 0.7) * 0.38;
+    return { x: 0.5 + Math.cos(a) * r * 0.6, y: 0.48 + Math.sin(a) * r, vx: 0, vy: 0, size: 0.8 + hash2(i, 3) * 2.1, band: i % BINS, warm: hash2(i, 4) };
+  });
+
+  // 1: Ink & Gold Fluid
+  const FLUID_N = 150;
+  const fluid = Array.from({ length: FLUID_N }, (_, i) => ({
+    x: hash2(i, 11), y: hash2(i, 12), px: 0, py: 0, age: hash2(i, 13) * 6, life: 3 + hash2(i, 14) * 5, hue: hash2(i, 15),
+  }));
+  fluid.forEach(p => { p.px = p.x; p.py = p.y; });
+
+  // 2: Bio-Electric Mycelium
+  const MYC_N = 56;
+  const mycNodes = Array.from({ length: MYC_N }, (_, i) => {
+    const a = (i / MYC_N) * Math.PI * 2;
+    const ring = 0.11 + (i % 4) * 0.11 + hash2(i, 21) * 0.05;
+    return { bx: 0.5 + Math.cos(a) * ring * 0.78, by: 0.47 + Math.sin(a) * ring, x: 0.5, y: 0.5, phase: hash2(i, 22) * 6.28, band: (i * 3) % BINS };
+  });
+
+  // 3: Organic Raintree Canopy (curved botanical skeleton + blossoms + pollen)
+  const treeSegs = [];
+  const treeTips = [];
+  (function buildOrganicTree() {
+    function branch(x, y, ang, len, depth, bend) {
+      if (depth <= 0) {
+        treeTips.push({ x, y, phase: hash2(x * 73, y * 91) * 6.28, band: Math.floor(hash2(x * 31, y * 17) * BINS) });
+        return;
+      }
+      const nx = x + Math.cos(ang) * len;
+      const ny = y + Math.sin(ang) * len;
+      const cx = (x + nx) * 0.5 + Math.cos(ang + Math.PI / 2) * len * bend;
+      const cy = (y + ny) * 0.5 + Math.sin(ang + Math.PI / 2) * len * bend;
+      treeSegs.push({ x0: x, y0: y, cx, cy, x1: nx, y1: ny, d: depth, phase: hash2(depth, x * 123) * 6.28 });
+      const spreadL = 0.26 + 0.16 * hash2(depth, x * 41);
+      const spreadR = 0.24 + 0.18 * hash2(depth, y * 53);
+      branch(nx, ny, ang - spreadL, len * (0.72 + 0.06 * hash2(x, depth)), depth - 1, -0.14);
+      branch(nx, ny, ang + spreadR, len * (0.73 + 0.06 * hash2(y, depth)), depth - 1,  0.14);
+      if (depth === 5 || depth === 3) {
+        branch(nx, ny, ang + (hash2(depth, x) - 0.5) * 0.22, len * 0.66, depth - 2, 0.08);
+      }
+    }
+    branch(0.5, 0.90, -Math.PI / 2, 0.18, 6, 0.06);
+  })();
+  const treeMotes = Array.from({ length: 70 }, (_, i) => ({
+    x: 0.12 + hash2(i, 41) * 0.76, y: hash2(i, 42), vy: 0.05 + hash2(i, 43) * 0.09, size: 1 + hash2(i, 44) * 1.8, phase: hash2(i, 45) * 6.28,
+  }));
+
+  // 4: Geode Crystal Facets
+  const CRYSTAL_N = 28;
+  const crystals = Array.from({ length: CRYSTAL_N }, (_, i) => {
+    const a = (i / CRYSTAL_N) * Math.PI * 2 + (hash2(i, 51) - 0.5) * 0.12;
+    return {
+      ang: a,
+      baseR: 0.19 + hash2(i, 52) * 0.05,
+      len: 0.055 + hash2(i, 53) * 0.075,
+      width: 0.045 + hash2(i, 54) * 0.045,
+      band: Math.floor((i / CRYSTAL_N) * BINS),
+      tint: hash2(i, 55),
+    };
+  });
+
+  // 5: Mushroom Spores
+  const SPORE_N = 90;
+  const spores = Array.from({ length: SPORE_N }, (_, i) => ({
+    a: hash2(i, 61) * Math.PI * 2,
+    r: 0.06 + hash2(i, 62) * 0.36,
+    vr: 0.04 + hash2(i, 63) * 0.08,
+    size: 0.9 + hash2(i, 64) * 1.8,
+    band: i % BINS,
+  }));
+
+  // 7: Botanical Tendrils (roots along bottom & sides)
+  const TENDRIL_N = 14;
+  const tendrils = Array.from({ length: TENDRIL_N }, (_, i) => ({
+    bx: 0.10 + (i / (TENDRIL_N - 1)) * 0.80,
+    by: 0.88,
+    len: 0.26 + hash2(i, 81) * 0.26,
+    curlDir: i % 2 === 0 ? 1 : -1,
+    phase: hash2(i, 82) * 6.28,
+    band: Math.floor((i / TENDRIL_N) * BINS),
+    warm: hash2(i, 83),
+  }));
+
+  // 8: Basalt Hex Grid
+  const hexCells = [];
+  (function buildHex() {
+    const cols = 13, rows = 7;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const u = (c + (r % 2) * 0.5) / (cols - 0.5);
+        const v = r / (rows - 1);
+        const dist = Math.hypot((u - 0.5) * 1.4, (v - 0.5) * 1.1);
+        if (dist < 0.72) {
+          hexCells.push({
+            u: 0.08 + u * 0.84,
+            v: 0.14 + v * 0.68,
+            dist,
+            band: Math.min(BINS - 1, Math.floor((1 - dist / 0.72) * 32 + hash2(c, r) * 28)),
+            phase: hash2(c * 7, r * 11) * 6.28,
+          });
+        }
+      }
+    }
+  })();
+
+  // ---- DRAW: 0 Solar Swarm ----
+  function drawSwarm(ctx, w, h, t, dt) {
+    const cx = w * (0.5 + audio.pan * 0.06), cy = h * 0.46;
+    const coreR = Math.min(w, h) * (0.14 + audio.bass * 0.15);
+    const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, coreR * 2.1);
+    g.addColorStop(0, rgba(COL.amber, 0.16 + audio.bass * 0.18));
+    g.addColorStop(0.5, rgba(COL.gold, 0.05 + audio.mid * 0.06));
+    g.addColorStop(1, rgba(COL.amber, 0));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+
+    for (let i = 0; i < SWARM_N; i++) {
+      const p = swarm[i];
+      const n = noise2(p.x * 3.4 + t * 0.18, p.y * 3.4 - t * 0.15) * Math.PI * 4;
+      const dx = p.x - (0.5 + audio.pan * 0.06), dy = p.y - 0.46;
+      const dist = Math.hypot(dx, dy) + 0.001;
+      const binE = audio.bins[p.band];
+      const pull = (0.15 + audio.bass * 0.16 + p.warm * 0.17 - dist) * 1.5;
+      const burst = audio.onset * 0.42 / (dist + 0.14);
+      p.vx += (Math.cos(n) * (0.12 + audio.mid * 0.25) + (dx / dist) * (pull + burst) - dy * 0.36) * dt;
+      p.vy += (Math.sin(n) * (0.12 + audio.mid * 0.25) + (dy / dist) * (pull + burst) + dx * 0.36) * dt;
+      p.vx *= 0.93; p.vy *= 0.93;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.x < -0.05 || p.x > 1.05 || p.y < -0.05 || p.y > 1.05) { p.x = 0.5; p.y = 0.46; p.vx = p.vy = 0; }
+      const rad = p.size * (0.7 + binE * 1.9) * (w / 960);
+      ctx.fillStyle = rgba(p.warm > 0.78 ? COL.bone : (p.warm > 0.22 ? COL.amber : COL.ember), 0.25 + binE * 0.75);
+      ctx.beginPath(); ctx.arc(p.x * w, p.y * h, Math.max(0.7, rad), 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  // ---- DRAW: 1 Ink & Gold Fluid ----
+  function drawFluid(ctx, w, h, t, dt) {
+    ctx.save(); ctx.lineCap = 'round';
+    const speed = 0.08 + audio.energy * 0.24 + audio.onset * 0.22;
+    for (let i = 0; i < FLUID_N; i++) {
+      const p = fluid[i];
+      p.px = p.x; p.py = p.y; p.age += dt;
+      if (p.age > p.life || p.x < -0.02 || p.x > 1.02 || p.y < -0.02 || p.y > 1.02) {
+        p.x = 0.15 + Math.random() * 0.7; p.y = 0.16 + Math.random() * 0.62;
+        p.px = p.x; p.py = p.y; p.age = 0;
+      }
+      const ang = noise2(p.x * 2.8 + audio.pan * 0.35 + t * 0.12, p.y * 2.8 - t * 0.09) * Math.PI * 4.2 + Math.sin(t * 0.4 + p.hue * 6) * 0.8;
+      p.x += Math.cos(ang) * speed * dt; p.y += Math.sin(ang) * speed * dt;
+      const env = Math.sin((p.age / p.life) * Math.PI);
+      const col = p.hue > 0.82 ? COL.bone : (p.hue > 0.2 ? COL.amber : COL.teal);
+      ctx.strokeStyle = rgba(col, env * (0.28 + audio.mid * 0.58));
+      ctx.lineWidth = (1.2 + audio.bass * 4.0 * p.hue) * (w / 960);
+      ctx.beginPath(); ctx.moveTo(p.px * w, p.py * h); ctx.lineTo(p.x * w, p.y * h); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // ---- DRAW: 2 Bio-Electric Mycelium ----
+  function drawMycelium(ctx, w, h, t) {
+    const s = w / 960;
+    for (let i = 0; i < MYC_N; i++) {
+      const n = mycNodes[i];
+      const e = audio.bins[n.band];
+      const swell = 1 + audio.bass * 0.15 + e * 0.10;
+      n.x = (0.5 + (n.bx - 0.5) * swell + Math.sin(t * 0.65 + n.phase) * 0.022 + audio.pan * 0.03) * w;
+      n.y = (0.46 + (n.by - 0.46) * swell + Math.cos(t * 0.55 + n.phase * 1.3) * 0.022) * h;
+    }
+    const maxD = Math.min(w, h) * 0.21;
+    for (let i = 0; i < MYC_N; i++) {
+      const a = mycNodes[i];
+      for (let j = i + 1; j < MYC_N; j++) {
+        const b = mycNodes[j];
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (d < maxD) {
+          const prox = 1 - d / maxD;
+          const e = 0.5 * (audio.bins[a.band] + audio.bins[b.band]);
+          ctx.strokeStyle = rgba(e > 0.55 ? COL.bone : COL.amber, prox * (0.14 + e * 0.58));
+          ctx.lineWidth = (0.6 + e * 1.7) * s;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.quadraticCurveTo((a.x + b.x) * 0.5 + Math.sin(t + i) * 6 * s, (a.y + b.y) * 0.5 + Math.cos(t + j) * 6 * s, b.x, b.y);
+          ctx.stroke();
+        }
+      }
+    }
+    for (let i = 0; i < MYC_N; i++) {
+      const n = mycNodes[i], e = audio.bins[n.band];
+      ctx.fillStyle = rgba(e > 0.6 ? COL.bone : COL.amber, 0.45 + e * 0.55);
+      ctx.beginPath(); ctx.arc(n.x, n.y, (1.6 + e * 4.5 + audio.onset * 1.3) * s, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  // ---- DRAW: 3 Organic Raintree Canopy ----
+  function drawRaintree(ctx, w, h, t, dt) {
+    const s = w / 960;
+    const wind = audio.pan * 0.03 + Math.sin(t * 0.55) * 0.012;
+
+    // Subtle canopy ambient aura
+    const g = ctx.createRadialGradient(w * 0.5, h * 0.42, 10, w * 0.5, h * 0.42, Math.min(w, h) * 0.55);
+    g.addColorStop(0, rgba(COL.amber, 0.07 + audio.mid * 0.10));
+    g.addColorStop(0.6, rgba(COL.moss, 0.03 + audio.bass * 0.05));
+    g.addColorStop(1, rgba(COL.amber, 0));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+
+    // Organic curved branches
+    ctx.save(); ctx.lineCap = 'round';
+    for (const b of treeSegs) {
+      const flex0 = (7 - b.d) * 0.005;
+      const flex1 = (8 - b.d) * 0.007;
+      const sway0 = (wind + Math.sin(t * 0.9 + b.phase) * 0.006 * (1 + audio.mid)) * flex0 * 12;
+      const sway1 = (wind + Math.sin(t * 0.9 + b.phase + 0.4) * 0.007 * (1 + audio.mid)) * flex1 * 12;
+      const glow = 0.28 + (b.d / 6) * 0.45 + audio.bass * 0.25;
+      const col = b.d <= 2 ? mixCol(COL.amber, COL.moss, 0.32) : COL.amber;
+      ctx.strokeStyle = rgba(col, Math.min(0.95, glow));
+      ctx.lineWidth = Math.max(0.8, (b.d * 1.05 + audio.bass * 0.8) * s);
+      ctx.beginPath();
+      ctx.moveTo((b.x0 + sway0) * w, b.y0 * h);
+      ctx.quadraticCurveTo((b.cx + (sway0 + sway1) * 0.5) * w, b.cy * h, (b.x1 + sway1) * w, b.y1 * h);
+      ctx.stroke();
+    }
+
+    // Glowing leaf / blossom tips pulsing with frequency bands
+    for (const tip of treeTips) {
+      const e = audio.bins[tip.band];
+      const sway = (wind + Math.sin(t * 0.9 + tip.phase) * 0.008 * (1 + audio.mid)) * 0.6;
+      const tx = (tip.x + sway) * w;
+      const ty = tip.y * h;
+      const r = (1.6 + e * 5.2 + audio.onset * 1.6) * s;
+      ctx.fillStyle = rgba(e > 0.55 ? COL.bone : COL.amber, 0.35 + e * 0.65);
+      ctx.beginPath(); ctx.arc(tx, ty, r, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Drifting rain / pollen motes
+    for (const m of treeMotes) {
+      m.y += (m.vy + audio.high * 0.14 + audio.onset * 0.12) * dt;
+      m.x += (wind * 0.35 + Math.sin(t + m.phase) * 0.015) * dt;
+      if (m.y > 0.92) { m.y = 0.04; m.x = 0.15 + Math.random() * 0.7; }
+      ctx.fillStyle = rgba(COL.bone, 0.18 + audio.high * 0.45);
+      ctx.beginPath(); ctx.arc(m.x * w, m.y * h, m.size * s, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---- DRAW: 4 Agate & Gold Geode ----
+  function drawGeode(ctx, w, h, t) {
+    const s = w / 960;
+    const cx = w * 0.5, cy = h * 0.46;
+    const minD = Math.min(w, h);
+    ctx.save();
+
+    // Concentric agate mineral strata rings (outside-in)
+    for (let ring = 7; ring >= 0; ring--) {
+      const baseR = minD * (0.20 + ring * 0.036 + audio.bass * 0.025 * (1 - ring * 0.08));
+      ctx.beginPath();
+      const segs = 96;
+      for (let i = 0; i <= segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        const strata = Math.sin(a * 3 + ring * 0.3) * 0.06 + Math.cos(a * 5 - ring * 0.2) * 0.035;
+        const n = (noise2(Math.cos(a) * 2.2 + ring * 0.4, Math.sin(a) * 2.2 + t * 0.05) - 0.5) * 0.07;
+        const bin = audio.bins[Math.floor((i / segs) * BINS) % BINS] * (ring < 2 ? 0.045 : 0.018);
+        const r = baseR * (1 + strata + n + bin);
+        const x = cx + Math.cos(a) * r * 1.18;
+        const y = cy + Math.sin(a) * r * 0.92;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      const c = ring === 0 ? COL.bone : (ring % 2 === 0 ? COL.amber : mixCol(COL.ochre, COL.quartz, 0.35));
+      ctx.strokeStyle = rgba(c, ring === 0 ? 0.75 : (0.18 + (7 - ring) * 0.065 + audio.mid * 0.12));
+      ctx.lineWidth = (ring === 0 ? 2.0 : 1.1) * s;
+      ctx.stroke();
+    }
+
+    // Inner crystalline quartz / pyrite teeth pointing inward
+    for (const cr of crystals) {
+      const e = audio.bins[cr.band];
+      const a = cr.ang + Math.sin(t * 0.15) * 0.03;
+      const rOut = minD * (cr.baseR + audio.bass * 0.022);
+      const rIn  = rOut - minD * (cr.len * (0.78 + e * 0.55 + audio.onset * 0.25));
+      const xL = cx + Math.cos(a - cr.width) * rOut * 1.18, yL = cy + Math.sin(a - cr.width) * rOut * 0.92;
+      const xR = cx + Math.cos(a + cr.width) * rOut * 1.18, yR = cy + Math.sin(a + cr.width) * rOut * 0.92;
+      const xT = cx + Math.cos(a) * rIn * 1.18,            yT = cy + Math.sin(a) * rIn * 0.92;
+
+      const facetCol = cr.tint > 0.65 ? COL.quartz : (cr.tint > 0.25 ? COL.amber : COL.bone);
+      ctx.fillStyle = rgba(facetCol, 0.07 + e * 0.34);
+      ctx.strokeStyle = rgba(e > 0.55 ? COL.bone : facetCol, 0.32 + e * 0.65);
+      ctx.lineWidth = 1.0 * s;
+      ctx.beginPath();
+      ctx.moveTo(xL, yL); ctx.lineTo(xT, yT); ctx.lineTo(xR, yR);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+
+      // Specular glint on crystal tip on highs/transients
+      if (e > 0.42) {
+        ctx.fillStyle = rgba(COL.bone, (e - 0.35) * 1.3);
+        ctx.beginPath(); ctx.arc(xT, yT, (1.5 + e * 2.4) * s, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    // Deep geode heart glow
+    const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, minD * 0.17);
+    g.addColorStop(0, rgba(COL.quartz, 0.14 + audio.high * 0.22));
+    g.addColorStop(0.5, rgba(COL.amber, 0.08 + audio.bass * 0.14));
+    g.addColorStop(1, rgba(COL.amber, 0));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, minD * 0.17, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  // ---- DRAW: 5 Luminous Mushroom Gills ----
+  function drawMushroom(ctx, w, h, t, dt) {
+    const s = w / 960;
+    const cx = w * (0.5 + audio.pan * 0.04), cy = h * 0.45;
+    const minD = Math.min(w, h);
+    const rOuter = minD * (0.37 + audio.bass * 0.06);
+    const rInner = minD * (0.065 + audio.bass * 0.02);
+    const GILLS = 72;
+
+    ctx.save();
+    for (let i = 0; i < GILLS; i++) {
+      const a = (i / GILLS) * Math.PI * 2 + t * 0.05;
+      const band = i % BINS;
+      const e = audio.bins[band];
+      const wave = Math.sin(a * 6 - t * 1.8) * 0.08 + Math.cos(a * 3 + t * 0.9) * 0.05;
+      const midA = a + wave * (0.6 + audio.mid * 0.9);
+      const rMid = (rInner + rOuter) * 0.52;
+      const rTip = rOuter * (0.84 + 0.16 * Math.sin(a * 5 + t * 0.6) + e * 0.16);
+
+      const x0 = cx + Math.cos(a) * rInner * 1.18, y0 = cy + Math.sin(a) * rInner * 0.84;
+      const xm = cx + Math.cos(midA) * rMid * 1.18, ym = cy + Math.sin(midA) * rMid * 0.84;
+      const x1 = cx + Math.cos(a + wave * 0.5) * rTip * 1.18, y1 = cy + Math.sin(a + wave * 0.5) * rTip * 0.84;
+
+      const isMajor = (i % 2 === 0);
+      ctx.strokeStyle = rgba(e > 0.6 ? COL.bone : COL.amber, (isMajor ? 0.24 : 0.12) + e * 0.68);
+      ctx.lineWidth = (isMajor ? 1.3 : 0.75) * s;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0); ctx.quadraticCurveTo(xm, ym, x1, y1);
+      ctx.stroke();
+    }
+
+    // Glowing stipe center ring
+    ctx.strokeStyle = rgba(COL.bone, 0.55 + audio.bass * 0.4);
+    ctx.lineWidth = 1.6 * s;
+    ctx.beginPath(); ctx.ellipse(cx, cy, rInner * 1.18, rInner * 0.84, 0, 0, Math.PI * 2); ctx.stroke();
+
+    // Released bioluminescent spores drifting outward
+    for (const sp of spores) {
+      sp.r += (sp.vr * (0.6 + audio.energy * 1.4 + audio.onset * 1.8)) * dt;
+      sp.a += (0.12 + audio.pan * 0.2) * dt;
+      if (sp.r > 0.55) { sp.r = 0.06; sp.a = Math.random() * Math.PI * 2; }
+      const e = audio.bins[sp.band];
+      const sx = cx + Math.cos(sp.a) * sp.r * minD * 1.25;
+      const sy = cy + Math.sin(sp.a) * sp.r * minD * 0.88;
+      const fade = Math.sin(Math.min(1, sp.r / 0.55) * Math.PI);
+      ctx.fillStyle = rgba(e > 0.5 ? COL.bone : COL.amber, fade * (0.25 + e * 0.7));
+      ctx.beginPath(); ctx.arc(sx, sy, sp.size * (0.8 + e * 1.2) * s, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---- DRAW: 6 Nocturnal Flora (Blooming Petals) ----
+  function drawFlora(ctx, w, h, t) {
+    const s = w / 960;
+    const cx = w * 0.5, cy = h * 0.46;
+    const minD = Math.min(w, h);
+    const bloom = 0.55 + audio.mid * 0.42 + audio.bass * 0.22;
+    const golden = 2.399963229728653; // golden angle
+
+    ctx.save();
+    // 3 concentric phyllotaxis petal layers
+    const layers = [
+      { n: 13, len: 0.34, wid: 0.11, col: COL.ochre, alpha: 0.30 },
+      { n: 8,  len: 0.26, wid: 0.095, col: COL.amber, alpha: 0.52 },
+      { n: 5,  len: 0.17, wid: 0.075, col: COL.bone,  alpha: 0.72 },
+    ];
+    layers.forEach((L, li) => {
+      for (let i = 0; i < L.n; i++) {
+        const band = Math.floor(((i + li * 11) / 30) * BINS) % BINS;
+        const e = audio.bins[band];
+        const a = (i / L.n) * Math.PI * 2 + t * (0.08 - li * 0.03) + li * 0.4;
+        const pLen = minD * L.len * bloom * (0.85 + e * 0.32);
+        const pWid = minD * L.wid * (0.85 + audio.bass * 0.25);
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(a);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(pLen * 0.35, -pWid, pLen * 0.78, -pWid * 0.65, pLen, 0);
+        ctx.bezierCurveTo(pLen * 0.78,  pWid * 0.65, pLen * 0.35,  pWid, 0, 0);
+        ctx.fillStyle = rgba(L.col, 0.05 + e * 0.14);
+        ctx.strokeStyle = rgba(e > 0.62 ? COL.bone : L.col, L.alpha * (0.5 + e * 0.8));
+        ctx.lineWidth = (1.1 - li * 0.12) * s;
+        ctx.fill(); ctx.stroke();
+
+        // Central petal vein
+        ctx.strokeStyle = rgba(COL.bone, 0.16 + e * 0.35);
+        ctx.lineWidth = 0.65 * s;
+        ctx.beginPath(); ctx.moveTo(pLen * 0.12, 0); ctx.lineTo(pLen * 0.84, 0); ctx.stroke();
+        ctx.restore();
+      }
+    });
+
+    // Fibonacci pollen spiral core
+    const SEEDS = 64;
+    for (let i = 0; i < SEEDS; i++) {
+      const a = i * golden + t * 0.25;
+      const e = audio.bins[i % BINS];
+      const r = Math.sqrt(i / SEEDS) * minD * (0.095 + audio.onset * 0.045);
+      const sx = cx + Math.cos(a) * r, sy = cy + Math.sin(a) * r;
+      ctx.fillStyle = rgba(i < 16 ? COL.bone : COL.amber, 0.4 + e * 0.6);
+      ctx.beginPath(); ctx.arc(sx, sy, (1.1 + e * 2.2) * s, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---- DRAW: 7 Botanical Tendrils (Unfurling Ferns) ----
+  function drawTendrils(ctx, w, h, t) {
+    const s = w / 960;
+    const wind = audio.pan * 0.45 + Math.sin(t * 0.7) * 0.2;
+    ctx.save(); ctx.lineCap = 'round';
+
+    for (const td of tendrils) {
+      const e = audio.bins[td.band];
+      const steps = 44;
+      const segLen = (td.len * h * (0.82 + audio.mid * 0.32 + e * 0.22)) / steps;
+      // Uncurls when energy rises, curls tightly into fiddlehead spiral when calm
+      const curlAmt = (2.7 - e * 1.45 - audio.bass * 0.55) * td.curlDir;
+      let x = td.bx * w, y = td.by * h;
+      let ang = -Math.PI / 2 + wind * 0.25 + Math.sin(t * 0.8 + td.phase) * 0.12;
+
+      const baseCol = td.warm > 0.55 ? COL.amber : mixCol(COL.amber, COL.moss, 0.42);
+      ctx.beginPath(); ctx.moveTo(x, y);
+      for (let i = 1; i <= steps; i++) {
+        const u = i / steps;
+        ang += (u * u * curlAmt * 0.28) + Math.sin(t * 1.2 + td.phase + u * 4) * 0.025 + wind * 0.018;
+        x += Math.cos(ang) * segLen;
+        y += Math.sin(ang) * segLen;
+        ctx.lineTo(x, y);
+
+        // Delicate fern pinnae (side leaflets)
+        if (i > 6 && i < steps - 4 && i % 3 === 0) {
+          const leafL = (1 - u * 0.7) * (10 + e * 16) * s;
+          ctx.strokeStyle = rgba(baseCol, 0.22 + e * 0.45);
+          ctx.lineWidth = 0.8 * s;
+          const lx1 = x + Math.cos(ang - 1.15) * leafL, ly1 = y + Math.sin(ang - 1.15) * leafL;
+          const lx2 = x + Math.cos(ang + 1.15) * leafL, ly2 = y + Math.sin(ang + 1.15) * leafL;
+          ctx.moveTo(x, y); ctx.lineTo(lx1, ly1);
+          ctx.moveTo(x, y); ctx.lineTo(lx2, ly2);
+          ctx.moveTo(x, y);
+        }
+      }
+      ctx.strokeStyle = rgba(e > 0.6 ? COL.bone : baseCol, 0.35 + e * 0.62);
+      ctx.lineWidth = (1.5 + e * 1.2) * s;
+      ctx.stroke();
+
+      // Dewdrop glow at tip
+      ctx.fillStyle = rgba(COL.bone, 0.35 + e * 0.65);
+      ctx.beginPath(); ctx.arc(x, y, (1.8 + e * 3.2 + audio.onset * 1.4) * s, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---- DRAW: 8 Basalt & Magma Strata ----
+  function drawBasalt(ctx, w, h, t) {
+    const s = w / 960;
+    const rad = Math.min(w, h) * 0.047;
+    ctx.save();
+
+    for (const c of hexCells) {
+      const e = audio.bins[c.band];
+      const wave = Math.sin(c.dist * 7 - t * 1.6 + c.phase * 0.2) * 0.5 + 0.5;
+      const lift = (e * 28 + audio.bass * 18 * (1 - c.dist) + wave * 6) * s;
+      const cx = c.u * w;
+      const cy = c.v * h - lift;
+      const hr = rad * (0.86 + e * 0.14);
+
+      // Isometric-squashed basalt hex top
+      ctx.beginPath();
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2 + Math.PI / 6;
+        const px = cx + Math.cos(a) * hr * 1.05;
+        const py = cy + Math.sin(a) * hr * 0.68;
+        if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+
+      // Dark volcanic basalt face + magma fissure edge glow on bass/onset
+      const heat = Math.min(1, e * 0.85 + audio.onset * 0.45 * (1 - c.dist));
+      ctx.fillStyle = rgba(mixCol([16, 14, 18], COL.ochre, heat * 0.45), 0.78);
+      ctx.fill();
+
+      const edgeCol = heat > 0.68 ? COL.bone : (heat > 0.32 ? COL.amber : COL.ember);
+      ctx.strokeStyle = rgba(edgeCol, 0.16 + heat * 0.78);
+      ctx.lineWidth = (0.9 + heat * 1.5) * s;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // ---- OVERLAY: Fast-Attack Telemetry Hairlines ----
+  function drawTelemetryHairlines(ctx, w, h) {
+    if (!state.showSpec) return;
+    const s = w / 960;
+    const x0 = w * 0.05, x1 = w * 0.95, base = h * 0.935;
+    ctx.save();
+    ctx.strokeStyle = rgba(COL.ochre, 0.42);
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x0, base); ctx.lineTo(x1, base); ctx.stroke();
+
+    for (let i = 0; i < BINS; i++) {
+      const x = x0 + (i / (BINS - 1)) * (x1 - x0);
+      const bh = audio.bins[i] * h * 0.125;
+      const ph = audio.peaks[i] * h * 0.125;
+      ctx.strokeStyle = rgba(audio.bins[i] > 0.72 ? COL.bone : COL.amber, 0.25 + audio.bins[i] * 0.72);
+      ctx.lineWidth = 1.25 * s;
+      ctx.beginPath(); ctx.moveTo(x, base); ctx.lineTo(x, base - bh); ctx.stroke();
+      if (ph > 2 * s) {
+        ctx.fillStyle = rgba(COL.bone, 0.78);
+        ctx.fillRect(x - 0.9 * s, base - ph - 2.2 * s, 1.8 * s, 1.8 * s);
+      }
+    }
+    ctx.restore();
+  }
+
+  // ---- OVERLAY: Corner Telemetry ----
+  function fmtTimecode(sec) {
+    const s = Math.floor(sec) % 60, m = Math.floor(sec / 60) % 60, hr = Math.floor(sec / 3600);
+    const p = n => String(n).padStart(2, '0');
+    return `${p(hr)}:${p(m)}:${p(s)}`;
+  }
+  function drawCornerTelemetry(ctx, w, h, heroId) {
+    if (!state.showText) return;
+    const md = MOODS[state.mood];
+    const s = w / 960;
+    const x = 30 * s, y = 28 * s;
+    ctx.save();
+    ctx.font = `600 ${Math.round(11 * s)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.fillStyle = rgba(COL.amber, 0.92);
+    ctx.fillText(`LIVE SET  //  ${fmtTimecode(audio.elapsed)}`, x, y);
+    ctx.strokeStyle = rgba(COL.amber, 0.35);
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, y + 7 * s); ctx.lineTo(x + 178 * s, y + 7 * s); ctx.stroke();
+
+    ctx.font = `500 ${Math.round(12 * s)}px system-ui, -apple-system, sans-serif`;
+    ctx.fillStyle = rgba(COL.bone, 0.88);
+    md.inst.forEach((line, idx) => ctx.fillText(line, x, y + (25 + idx * 16.5) * s));
+    ctx.restore();
+  }
+
+  // ---- Master Scene Renderer ----
+  function renderScene(ctx, w, h, heroId, t, dt, isGrid) {
+    const trail = heroId === 1 ? 0.14 : (heroId === 0 ? 0.25 : 0.42);
+    ctx.fillStyle = `rgba(5,5,7,${trail})`;
+    ctx.fillRect(0, 0, w, h);
+
+    switch (heroId) {
+      case 0: drawSwarm(ctx, w, h, t, dt); break;
+      case 1: drawFluid(ctx, w, h, t, dt); break;
+      case 2: drawMycelium(ctx, w, h, t); break;
+      case 3: drawRaintree(ctx, w, h, t, dt); break;
+      case 4: drawGeode(ctx, w, h, t); break;
+      case 5: drawMushroom(ctx, w, h, t, dt); break;
+      case 6: drawFlora(ctx, w, h, t); break;
+      case 7: drawTendrils(ctx, w, h, t); break;
+      case 8: drawBasalt(ctx, w, h, t); break;
+    }
+
+    drawTelemetryHairlines(ctx, w, h);
+    if (!isGrid) drawCornerTelemetry(ctx, w, h, heroId);
+  }
+
+  // ---- Canvas Fit & Loop ----
+  const mainCanvas = document.getElementById('mainCanvas');
+  const mainCtx = mainCanvas.getContext('2d');
+  function fitCanvas(c) {
+    const r = c.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const nw = Math.round(r.width * dpr), nh = Math.round(r.height * dpr);
+    if (c.width !== nw || c.height !== nh) {
+      c.width = nw; c.height = nh;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = COL.bg; ctx.fillRect(0, 0, nw, nh);
+    }
+  }
+  function resizeAll() { fitCanvas(mainCanvas); gridCanvases.forEach(fitCanvas); }
+  window.addEventListener('resize', resizeAll);
+  resizeAll();
+
+  let lastTs = performance.now(), fpsAcc = 0, fpsCount = 0;
+  const fpsTag = document.getElementById('fpsTag');
+  function loop(now) {
+    const dt = Math.min(0.05, (now - lastTs) / 1000);
+    lastTs = now;
+    const t = now / 1000;
+    updateAudio(t, dt);
+
+    if (!state.gridMode) {
+      fitCanvas(mainCanvas);
+      renderScene(mainCtx, mainCanvas.width, mainCanvas.height, state.hero, t, dt, false);
+    } else {
+      for (let i = 0; i < 9; i++) {
+        fitCanvas(gridCanvases[i]);
+        renderScene(gridCtxs[i], gridCanvases[i].width, gridCanvases[i].height, i, t, dt, true);
+      }
+    }
+
+    fpsAcc += dt; fpsCount++;
+    if (fpsAcc >= 0.5) {
+      fpsTag.textContent = `${Math.round(fpsCount / fpsAcc)} fps`;
+      fpsAcc = 0; fpsCount = 0;
+    }
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

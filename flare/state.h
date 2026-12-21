@@ -1,0 +1,547 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 the Flare project */
+#pragma once
+#include <stdint.h>
+#ifdef PLAT_HOST
+#include <string.h>
+#else
+#define memset __builtin_memset
+#define memcpy __builtin_memcpy
+#endif
+
+/* 8 free monophonic voice tracks + FX1 (Send A) + FX2 (Send B) + MASTER = 11 black keys */
+enum {
+    N_TRACKS    = 8,
+    BUS_FX1     = 8,
+    BUS_FX2     = 9,
+    BUS_MASTER  = 10,
+    N_BUS       = 11
+};
+
+/* 18 Track Machines (strictly alphabetical for UI lists) */
+enum {
+    MCH_DRYAD = 0,
+    MCH_LXR_CYM,
+    MCH_LXR_DRUM,
+    MCH_LXR_FM,
+    MCH_LXR_SNARE,
+    MCH_PL_BD,
+    MCH_PL_FM,
+    MCH_PL_HH,
+    MCH_PL_MODAL,
+    MCH_PL_NOISE,
+    MCH_PL_SD,
+    MCH_PL_VA,
+    MCH_RAINS,
+    MCH_RIFTIA,
+    MCH_RINGY,
+    MCH_SAMPLE,
+    MCH_SWARMZ,
+    MCH_TRYAD,
+    N_MCH
+};
+
+static const char *const MCH_NAMES[N_MCH] = {
+    "DRYAD",
+    "LXR CYM",
+    "LXR DRUM",
+    "LXR FM",
+    "LXR SNARE",
+    "PL BD",
+    "PL FM",
+    "PL HH",
+    "PL MODAL",
+    "PL NOISE",
+    "PL SD",
+    "PL VA",
+    "RAINS",
+    "RIFTIA",
+    "RINGY",
+    "SAMPLE",
+    "SWARMZ",
+    "TRYAD",
+};
+
+static const char *const MCH_SHORT[N_MCH] = {
+    "DR", "CY", "BD", "FM", "SD",
+    "PB", "PF", "PH", "PM", "NS", "PS", "VA",
+    "RN", "RF", "RG", "SM", "SW", "TR"
+};
+
+static const char *const MCH_K_LABELS[N_MCH][4] = {
+    /* DRYAD     */ { "COUPLE", "DRIVE",  "DAMP",   "SHAPE"  },
+    /* LXR CYM   */ { "RATIO1", "RATIO2", "METAL",  "SHIM"   },
+    /* LXR DRUM  */ { "SWEEP",  "FM AMT", "FM RAT", "CLICK"  },
+    /* LXR FM    */ { "RATIO",  "INDEX",  "SWEEP",  "SNAP"   },
+    /* LXR SNARE */ { "SNAP",   "TONE",   "BODY",   "WIRE"   },
+    /* PL BD     */ { "SHARP",  "DECAY",  "TONE",   "AUX"    },
+    /* PL FM     */ { "RATIO",  "INDEX",  "FDBK",   "SUB"    },
+    /* PL HH     */ { "METAL",  "TONE",   "DECAY",  "RING"   },
+    /* PL MODAL  */ { "STRUCT", "BRIGHT", "DAMP",   "MALLET" },
+    /* PL NOISE  */ { "CLOCK",  "TONE",   "RESO",   "DUAL"   },
+    /* PL SD     */ { "SNAP",   "TONE",   "DECAY",  "AUX"    },
+    /* PL VA     */ { "DETUNE", "SHAPE",  "PW",     "SYNC"   },
+    /* RAINS     */ { "DAMP",   "SIZE",   "SPLASH", "DENS"   },
+    /* RIFTIA    */ { "MORPH",  "ODDS",   "SPREAD", "TWIST"  },
+    /* RINGY     */ { "STRUCT", "BRIGHT", "DAMP",   "POS"    },
+    /* SAMPLE    */ { "TUNE",   "START",  "DECAY",  "SHIM"   },
+    /* SWARMZ    */ { "DETUNE", "SPREAD", "MORPH",  "CHAOS"  },
+    /* TRYAD     */ { "COUPLE", "DRIVE",  "DAMP",   "MORPH"  },
+};
+
+/* Per-track filter types (alphabetical) */
+enum { FLT_BP = 0, FLT_DJ, FLT_HP, FLT_LP12, FLT_LP24, N_FLT };
+static const char *const FLT_NAMES[N_FLT] = { "BP", "DJ", "HP", "LP12", "LP24" };
+
+/* Per-track drive types (alphabetical) */
+enum { DRV_BITE = 0, DRV_CRUSH, DRV_TAPE, DRV_TUBE, N_DRV };
+static const char *const DRV_NAMES[N_DRV] = { "BITE", "CRUSH", "TAPE", "TUBE" };
+
+/* LFO waves & modes */
+enum { LW_EXP = 0, LW_RAMP, LW_SH, LW_SAW, LW_SIN, LW_SQR, LW_TRI, N_LW };
+static const char *const LW_NAMES[N_LW] = { "EXP", "RAMP", "S&H", "SAW", "SIN", "SQR", "TRI" };
+
+enum { LMODE_FREE = 0, LMODE_HOLD, LMODE_ONE, LMODE_TRIG, N_LMODE };
+static const char *const LMODE_NAMES[N_LMODE] = { "FREE", "HOLD", "ONE", "TRIG" };
+
+/* LFO destinations (alphabetical after NONE) */
+enum {
+    LD_NONE = 0,
+    LD_CUTOFF,
+    LD_DECAY,
+    LD_DRIVE,
+    LD_K1,
+    LD_K2,
+    LD_K3,
+    LD_K4,
+    LD_LEVEL,
+    LD_PAN,
+    LD_RESO,
+    LD_SEND_A,
+    LD_SEND_B,
+    LD_TUNE,
+    N_LDEST
+};
+static const char *const LDEST_NAMES[N_LDEST] = {
+    "NONE", "CUTOFF", "DECAY", "DRIVE", "K1", "K2", "K3", "K4",
+    "LEVEL", "PAN", "RESO", "SEND A", "SEND B", "TUNE"
+};
+
+/* FX1 Send Bus A algorithms (alphabetical) */
+enum {
+    FXA_BEADY = 0,
+    FXA_CLOUDY,
+    FXA_PING_PONG,
+    FXA_SAP,
+    FXA_TAPE_DLY,
+    FXA_TRYAD,
+    N_FXA
+};
+static const char *const FXA_NAMES[N_FXA] = {
+    "BEADY", "CLOUDY", "PING PONG", "SAP", "TAPE DLY", "TRYAD"
+};
+
+/* FX2 Send Bus B (Reverb) modes (alphabetical) */
+enum { FXB_DARK = 0, FXB_HALL, FXB_PLATE, FXB_ROOM, N_FXB };
+static const char *const FXB_NAMES[N_FXB] = { "DARK", "HALL", "PLATE", "ROOM" };
+
+/* Master bus drive curves & sidechain sources (alphabetical after OFF) */
+enum { MDRV_HARD = 0, MDRV_TAPE, MDRV_TUBE, MDRV_WARM, N_MDRV };
+static const char *const MDRV_NAMES[N_MDRV] = { "HARD", "TAPE", "TUBE", "WARM" };
+
+enum { SC_OFF = 0, SC_HPF, SC_T1, SC_T1_T2, SC_T2, N_SC };
+static const char *const SC_NAMES[N_SC] = { "OFF", "HPF", "T1", "T1+T2", "T2" };
+
+/* Analog Rytm black-key modes (cycled by B_SEL) */
+enum { KMODE_PLAY = 0, KMODE_SEL, KMODE_MUTE, N_KMODE };
+static const char *const KMODE_NAMES[N_KMODE] = { "PLAY", "SEL", "MUTE" };
+
+/* P-Lock parameter IDs (stored in sparse plock_t pool) */
+enum {
+    PL_NONE = 0,
+    PL_TUNE,        /* int8_t -24..+24 */
+    PL_K1,          /* 0..100 */
+    PL_K2,
+    PL_K3,
+    PL_K4,
+    PL_SUB,         /* sample / sub-engine index */
+    PL_CUTOFF,      /* 0..100 */
+    PL_RESO,        /* 0..100 */
+    PL_DECAY,       /* 0..100 */
+    PL_DRIVE,       /* 0..100 */
+    PL_LEVEL,       /* 0..100 */
+    PL_PAN,         /* -50..+50 */
+    PL_SEND_A,      /* 0..100 */
+    PL_SEND_B,      /* 0..100 */
+    PL_LFO_RATE,    /* 0..100 */
+    PL_LFO_DEPTH,   /* -100..+100 */
+    PL_FX1_K1,      /* FX1 bus locks (lane BUS_FX1) */
+    PL_FX1_K2,
+    PL_FX1_K3,
+    PL_FX1_K4,
+    PL_FX2_K1,      /* FX2 bus locks (lane BUS_FX2) */
+    PL_FX2_K2,
+    PL_FX2_K3,
+    PL_FX2_K4,
+    PL_MST_DRIVE,   /* Master bus locks (lane BUS_MASTER) */
+    PL_MST_THRESH,
+    PL_MST_REL,
+    PL_MST_MIX,
+    N_PL
+};
+
+/* Trig condition codes (0..15 in low nibble of step_t.cond_micro) */
+enum {
+    COND_100 = 0,
+    COND_90, COND_75, COND_50, COND_25, COND_10,
+    COND_1_2, COND_2_2,
+    COND_1_4, COND_2_4, COND_3_4, COND_4_4,
+    COND_FILL, COND_NFILL,
+    N_COND
+};
+static const char *const COND_NAMES[N_COND] = {
+    "100%", "90%", "75%", "50%", "25%", "10%",
+    "1:2", "2:2", "1:4", "2:4", "3:4", "4:4",
+    "FILL", "!FILL"
+};
+
+/* Clock divider scale (per track) */
+enum { DIV_1_4 = 0, DIV_1_2, DIV_1_1, DIV_2_1, N_DIV };
+static const char *const DIV_NAMES[N_DIV] = { "1/4x", "1/2x", "1x", "2x" };
+
+/* Step flags */
+#define SF_TRIG     0x01u
+#define SF_TRIGLESS 0x02u
+#define SF_ACCENT   0x04u
+#define SF_RETRIG_SHIFT 4u
+#define SF_RETRIG_MASK  0x30u  /* 0=1x, 1=2x, 2=3x, 3=4x */
+
+typedef struct {
+    uint8_t flags;       /* SF_* */
+    int8_t  note;        /* MIDI note 0..127 (0 = use track default note) */
+    uint8_t vel;         /* 1..127 */
+    uint8_t cond_micro;  /* low 4b = COND_*, high 4b = signed microtiming (-7..+7, biased +7) */
+} step_t;
+
+#define MAX_STEPS   128u
+#define MAX_PLOCKS  1024u
+#define PL_EMPTY    0xFFFFu
+
+typedef struct {
+    uint16_t key;        /* (lane << 7) | step, or PL_EMPTY */
+    uint8_t  param;      /* PL_* */
+    int8_t   val;        /* locked value */
+} plock_t;
+
+typedef struct {
+    uint8_t machine;     /* MCH_* */
+    uint8_t sub;         /* sample index / sub-model (0..15) */
+    int8_t  tune;        /* -24..+24 semitones */
+    uint8_t base_note;   /* default MIDI note (e.g. 36 for kick, 60 for ride) */
+    uint8_t k[4];        /* 0..100 machine params */
+    uint8_t flt_type;    /* FLT_* */
+    uint8_t cutoff;      /* 0..100 */
+    uint8_t reso;        /* 0..100 */
+    uint8_t decay;       /* 0..100 */
+    uint8_t drive_type;  /* DRV_* */
+    uint8_t drive;       /* 0..100 */
+    uint8_t flt_env;     /* 0..100 (bipolar around 50) */
+    uint8_t atk;         /* 0..100 */
+    uint8_t choke;       /* 0=OFF, 1=G1, 2=G2 */
+    uint8_t lfo_wave;    /* LW_* */
+    uint8_t lfo_dest;    /* LD_* */
+    uint8_t lfo_rate;    /* 0..100 */
+    int8_t  lfo_depth;   /* -100..+100 */
+    uint8_t lfo_mode;    /* LMODE_* */
+    uint8_t level;       /* 0..100 */
+    int8_t  pan;         /* -50..+50 */
+    uint8_t send_a;      /* 0..100 */
+    uint8_t send_b;      /* 0..100 */
+    uint8_t muted;       /* 0/1 */
+    uint8_t seq_len;     /* 1..128 */
+    uint8_t clk_div;     /* DIV_* */
+} track_cfg_t;
+
+typedef struct {
+    /* FX1 Send Bus A */
+    uint8_t fx1_algo;    /* FXA_* */
+    uint8_t fx1_sub;     /* quality / mode */
+    uint8_t fx1_k[4];    /* 0..100 */
+    uint8_t fx1_p2[4];   /* Page 2 (Tape Delay: speed, width, freeze, wow) */
+    uint8_t fx1_ret;     /* 0..100 return level */
+    uint8_t fx1_muted;
+    /* FX2 Send Bus B (Reverb) */
+    uint8_t fx2_algo;    /* FXB_* */
+    uint8_t fx2_k[4];    /* decay, damp, diffuse, tone */
+    uint8_t fx2_ret;     /* 0..100 return level */
+    uint8_t fx2_muted;
+    /* Master Bus (2x Analog Drive + Sidechain Comp) */
+    uint8_t mst_drv_type;/* MDRV_* */
+    uint8_t mst_drive;   /* 0..100 */
+    uint8_t mst_sc_src;  /* SC_* */
+    uint8_t mst_thresh;  /* 0..100 (0 = 0 dB, 100 = -36 dB) */
+    uint8_t mst_rel;     /* 0..100 (20 ms .. 500 ms + ratio) */
+    uint8_t mst_mix;     /* 0..100 parallel mix */
+    uint8_t mst_bypass;
+} fx_cfg_t;
+
+typedef struct {
+    uint16_t tempo_bpm;  /* 40..240 */
+    uint8_t  swing;      /* 50..75 (%) */
+    uint8_t  clock_src;  /* 0=INT, 1=MIDI, 2=TRS */
+    uint8_t  midi_ch;    /* 0=OMNI, 1..16 */
+    uint8_t  bright;     /* 10..100 */
+    uint8_t  visuals;    /* 0=LIVE, 1=STILL */
+    uint8_t  large_ui;   /* 0/1 */
+} glo_cfg_t;
+
+#define N_FACTORY_PATS 4
+
+typedef struct {
+    char        name[12];
+    track_cfg_t trk[N_TRACKS];
+    fx_cfg_t    fx;
+    uint8_t     bus_len[3]; /* FX1, FX2, MASTER lane lengths (1..128) */
+    step_t      steps[N_BUS][MAX_STEPS];
+    plock_t     locks[MAX_PLOCKS];
+} pattern_t;
+
+/* Sparse P-Lock helpers */
+static inline uint16_t pl_make_key(uint8_t lane, uint8_t step)
+{
+    return (uint16_t)(((uint16_t)lane << 7) | (step & 127u));
+}
+
+static inline void plock_clear_all(pattern_t *pat)
+{
+    uint32_t i;
+    for (i = 0; i < MAX_PLOCKS; i++) pat->locks[i].key = PL_EMPTY;
+}
+
+static inline int plock_set(pattern_t *pat, uint8_t lane, uint8_t step, uint8_t param, int8_t val)
+{
+    uint16_t k = pl_make_key(lane, step);
+    int free_i = -1;
+    uint32_t i;
+    for (i = 0; i < MAX_PLOCKS; i++) {
+        if (pat->locks[i].key == k && pat->locks[i].param == param) {
+            pat->locks[i].val = val;
+            return 1;
+        }
+        if (free_i < 0 && pat->locks[i].key == PL_EMPTY) free_i = (int)i;
+    }
+    if (free_i >= 0) {
+        pat->locks[free_i].key = k;
+        pat->locks[free_i].param = param;
+        pat->locks[free_i].val = val;
+        return 1;
+    }
+    return 0;
+}
+
+static inline int plock_get(const pattern_t *pat, uint8_t lane, uint8_t step, uint8_t param, int8_t *out)
+{
+    uint16_t k = pl_make_key(lane, step);
+    uint32_t i;
+    for (i = 0; i < MAX_PLOCKS; i++) {
+        if (pat->locks[i].key == k && pat->locks[i].param == param) {
+            if (out) *out = pat->locks[i].val;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static inline int plock_step_has(const pattern_t *pat, uint8_t lane, uint8_t step)
+{
+    uint16_t k = pl_make_key(lane, step);
+    uint32_t i;
+    for (i = 0; i < MAX_PLOCKS; i++)
+        if (pat->locks[i].key == k) return 1;
+    return 0;
+}
+
+static inline void plock_clear_step(pattern_t *pat, uint8_t lane, uint8_t step)
+{
+    uint16_t k = pl_make_key(lane, step);
+    uint32_t i;
+    for (i = 0; i < MAX_PLOCKS; i++)
+        if (pat->locks[i].key == k) pat->locks[i].key = PL_EMPTY;
+}
+
+static inline void plock_clear_lane(pattern_t *pat, uint8_t lane)
+{
+    uint32_t i;
+    for (i = 0; i < MAX_PLOCKS; i++)
+        if (pat->locks[i].key != PL_EMPTY && (pat->locks[i].key >> 7) == lane)
+            pat->locks[i].key = PL_EMPTY;
+}
+
+static inline void track_set_default(track_cfg_t *t, uint8_t mch, uint8_t sub, uint8_t base_note)
+{
+    memset(t, 0, sizeof(*t));
+    t->machine = mch;
+    t->sub = sub;
+    t->base_note = base_note;
+    t->k[0] = 50; t->k[1] = 50; t->k[2] = 50; t->k[3] = 35;
+    t->flt_type = FLT_LP24;
+    t->cutoff = 92;
+    t->reso = 12;
+    t->decay = 60;
+    t->drive_type = DRV_TUBE;
+    t->drive = 15;
+    t->flt_env = 50;
+    t->lfo_wave = LW_TRI;
+    t->lfo_dest = LD_NONE;
+    t->lfo_rate = 35;
+    t->lfo_depth = 0;
+    t->lfo_mode = LMODE_FREE;
+    t->level = 82;
+    t->pan = 0;
+    t->seq_len = 16;
+    t->clk_div = DIV_1_1;
+}
+
+static inline void step_put(pattern_t *p, uint8_t lane, uint8_t s, uint8_t vel, int8_t note)
+{
+    step_t *st = &p->steps[lane][s & 127u];
+    st->flags = SF_TRIG;
+    st->vel = vel;
+    st->note = note;
+    st->cond_micro = (7u << 4) | COND_100;
+}
+
+static inline void flare_load_factory(pattern_t *p, int idx)
+{
+    int i;
+    memset(p, 0, sizeof(*p));
+    plock_clear_all(p);
+    for (i = 0; i < N_BUS; i++) {
+        int s;
+        for (s = 0; s < (int)MAX_STEPS; s++) {
+            p->steps[i][s].vel = 100;
+            p->steps[i][s].cond_micro = (7u << 4) | COND_100;
+        }
+    }
+    p->bus_len[0] = 16; p->bus_len[1] = 16; p->bus_len[2] = 16;
+
+    /* Default FX & Master: Beady Tape Send A + Hall Reverb Send B + Tube Drive + T1 Sidechain */
+    p->fx.fx1_algo = FXA_TAPE_DLY;
+    p->fx.fx1_sub = 0;
+    p->fx.fx1_k[0] = 38; p->fx.fx1_k[1] = 56; p->fx.fx1_k[2] = 45; p->fx.fx1_k[3] = 55;
+    p->fx.fx1_p2[0] = 50; p->fx.fx1_p2[1] = 72; p->fx.fx1_p2[2] = 0; p->fx.fx1_p2[3] = 28;
+    p->fx.fx1_ret = 72;
+    p->fx.fx2_algo = FXB_PLATE;
+    p->fx.fx2_k[0] = 58; p->fx.fx2_k[1] = 38; p->fx.fx2_k[2] = 65; p->fx.fx2_k[3] = 55;
+    p->fx.fx2_ret = 60;
+    p->fx.mst_drv_type = MDRV_TUBE;
+    p->fx.mst_drive = 28;
+    p->fx.mst_sc_src = SC_T1;
+    p->fx.mst_thresh = 42;
+    p->fx.mst_rel = 38;
+    p->fx.mst_mix = 75;
+
+    /* Default 8-track kit: BD, SD, FM PERC, CHH, SILKY RIDE, RAINS, DRYAD BASS, SWARMZ/RINGY */
+    track_set_default(&p->trk[0], MCH_LXR_DRUM, 0, 36);
+    p->trk[0].k[0] = 68; p->trk[0].k[1] = 24; p->trk[0].k[2] = 28; p->trk[0].k[3] = 45;
+    p->trk[0].decay = 58; p->trk[0].drive = 34; p->trk[0].level = 92;
+
+    track_set_default(&p->trk[1], MCH_LXR_SNARE, 0, 48);
+    p->trk[1].k[0] = 62; p->trk[1].k[1] = 58; p->trk[1].k[2] = 48; p->trk[1].k[3] = 44;
+    p->trk[1].decay = 46; p->trk[1].send_a = 28; p->trk[1].send_b = 35; p->trk[1].level = 80;
+
+    track_set_default(&p->trk[2], MCH_LXR_FM, 0, 52);
+    p->trk[2].k[0] = 42; p->trk[2].k[1] = 64; p->trk[2].k[2] = 55; p->trk[2].k[3] = 40;
+    p->trk[2].decay = 38; p->trk[2].pan = -18; p->trk[2].send_a = 42; p->trk[2].send_b = 25; p->trk[2].level = 68;
+
+    track_set_default(&p->trk[3], MCH_SAMPLE, 4, 60); /* AC CHH */
+    p->trk[3].k[0] = 50; p->trk[3].k[1] = 0; p->trk[3].k[2] = 42; p->trk[3].k[3] = 55;
+    p->trk[3].choke = 1; p->trk[3].pan = 16; p->trk[3].send_b = 18; p->trk[3].level = 66;
+
+    track_set_default(&p->trk[4], MCH_SAMPLE, 0, 60); /* FLAT RIDE (silky jazz flat ride!) */
+    p->trk[4].k[0] = 50; p->trk[4].k[1] = 0; p->trk[4].k[2] = 84; p->trk[4].k[3] = 62;
+    p->trk[4].choke = 1; p->trk[4].pan = 24; p->trk[4].send_a = 26; p->trk[4].send_b = 38; p->trk[4].level = 70;
+
+    track_set_default(&p->trk[5], MCH_RAINS, 2, 62); /* Metal/Glass Rains */
+    p->trk[5].k[0] = 40; p->trk[5].k[1] = 55; p->trk[5].k[2] = 62; p->trk[5].k[3] = 35;
+    p->trk[5].pan = -26; p->trk[5].send_a = 50; p->trk[5].send_b = 45; p->trk[5].level = 64;
+
+    track_set_default(&p->trk[6], MCH_DRYAD, 0, 36);
+    p->trk[6].k[0] = 35; p->trk[6].k[1] = 52; p->trk[6].k[2] = 45; p->trk[6].k[3] = 48;
+    p->trk[6].cutoff = 54; p->trk[6].reso = 38; p->trk[6].flt_env = 74; p->trk[6].decay = 52;
+    p->trk[6].drive = 48; p->trk[6].send_b = 14; p->trk[6].level = 78;
+
+    track_set_default(&p->trk[7], MCH_SWARMZ, 0, 57);
+    p->trk[7].k[0] = 38; p->trk[7].k[1] = 54; p->trk[7].k[2] = 44; p->trk[7].k[3] = 22;
+    p->trk[7].cutoff = 62; p->trk[7].decay = 68; p->trk[7].send_a = 45; p->trk[7].send_b = 52; p->trk[7].level = 62;
+
+    if (idx == 0) {
+        memcpy(p->name, "SOLAR DUB", 10);
+        /* 32-step Dub Techno / Elektron groove */
+        p->trk[0].seq_len = 16;
+        step_put(p, 0, 0, 120, 36); step_put(p, 0, 4, 114, 36);
+        step_put(p, 0, 8, 120, 36); step_put(p, 0, 12, 112, 36);
+        step_put(p, 0, 14, 82, 36); plock_set(p, 0, 14, PL_TUNE, -3);
+        step_put(p, 1, 4, 108, 48); step_put(p, 1, 12, 112, 48);
+        plock_set(p, 1, 12, PL_SEND_A, 78);
+        step_put(p, 2, 2, 90, 55); step_put(p, 2, 11, 95, 50);
+        for (i = 0; i < 16; i += 2) step_put(p, 3, (uint8_t)i, (i & 2) ? 95 : 65, 60);
+        step_put(p, 4, 2, 86, 60); step_put(p, 4, 6, 72, 60);
+        step_put(p, 4, 10, 88, 60); step_put(p, 4, 14, 78, 60);
+        plock_set(p, 4, 14, PL_TUNE, 3);
+        step_put(p, 5, 3, 88, 64); step_put(p, 5, 9, 80, 69); step_put(p, 5, 15, 76, 62);
+        step_put(p, 6, 0, 108, 36); step_put(p, 6, 3, 92, 36);
+        step_put(p, 6, 6, 98, 43); step_put(p, 6, 10, 104, 41);
+        step_put(p, 6, 14, 96, 39); plock_set(p, 6, 10, PL_CUTOFF, 78);
+        step_put(p, 7, 2, 92, 57); step_put(p, 7, 10, 88, 60);
+    } else if (idx == 1) {
+        memcpy(p->name, "SILKY JAZZ", 11);
+        p->fx.fx1_algo = FXA_BEADY;
+        p->fx.fx1_k[0] = 44; p->fx.fx1_k[1] = 38; p->fx.fx1_k[2] = 62; p->fx.fx1_k[3] = 48;
+        p->trk[4].sub = 1; /* JAZZ RIDE */
+        p->trk[3].sub = 5; /* AC H-OPEN */
+        p->trk[2].machine = MCH_SAMPLE; p->trk[2].sub = 6; /* AC RIM */
+        p->trk[7].machine = MCH_RINGY; p->trk[7].sub = 0; p->trk[7].base_note = 55;
+        step_put(p, 0, 0, 112, 36); step_put(p, 0, 7, 84, 36); step_put(p, 0, 10, 104, 36);
+        step_put(p, 1, 4, 96, 48); step_put(p, 1, 13, 88, 48);
+        step_put(p, 2, 6, 92, 60); step_put(p, 2, 15, 80, 60);
+        step_put(p, 4, 0, 94, 60); step_put(p, 4, 4, 82, 60); step_put(p, 4, 6, 98, 60);
+        step_put(p, 4, 8, 92, 60); step_put(p, 4, 12, 84, 60); step_put(p, 4, 14, 96, 60);
+        step_put(p, 3, 4, 78, 60); step_put(p, 3, 12, 78, 60);
+        step_put(p, 6, 0, 96, 38); step_put(p, 6, 6, 90, 41); step_put(p, 6, 11, 92, 45);
+        step_put(p, 7, 0, 90, 57); step_put(p, 7, 8, 86, 62);
+    } else if (idx == 2) {
+        memcpy(p->name, "LXR ACID", 9);
+        p->trk[3].sub = 7; /* 909 CHH */
+        p->trk[4].sub = 8; /* 909 OHH */
+        p->trk[5].machine = MCH_LXR_CYM; p->trk[5].k[0] = 64; p->trk[5].k[1] = 78; p->trk[5].k[2] = 72;
+        p->trk[6].machine = MCH_PL_VA; p->trk[6].cutoff = 42; p->trk[6].reso = 68; p->trk[6].drive = 72;
+        p->trk[7].machine = MCH_TRYAD; p->trk[7].base_note = 48;
+        p->fx.mst_drive = 52; p->fx.mst_thresh = 54;
+        for (i = 0; i < 16; i += 4) step_put(p, 0, (uint8_t)i, 124, 34);
+        step_put(p, 1, 4, 116, 46); step_put(p, 1, 12, 118, 46);
+        for (i = 0; i < 16; i++) if ((i & 3) != 2) step_put(p, 3, (uint8_t)i, 80, 60);
+        for (i = 2; i < 16; i += 4) step_put(p, 4, (uint8_t)i, 102, 60);
+        step_put(p, 5, 14, 96, 64);
+        step_put(p, 6, 0, 110, 33); step_put(p, 6, 2, 95, 33); step_put(p, 6, 3, 115, 45);
+        step_put(p, 6, 6, 100, 36); step_put(p, 6, 8, 110, 33); step_put(p, 6, 11, 115, 40);
+        step_put(p, 6, 14, 105, 38); plock_set(p, 6, 3, PL_CUTOFF, 82); plock_set(p, 6, 11, PL_CUTOFF, 86);
+        step_put(p, 7, 4, 88, 48); step_put(p, 7, 12, 88, 55);
+    } else {
+        memcpy(p->name, "DRIFT RAIN", 11);
+        p->fx.fx1_algo = FXA_CLOUDY;
+        p->fx.fx1_k[0] = 48; p->fx.fx1_k[1] = 62; p->fx.fx1_k[2] = 58; p->fx.fx1_k[3] = 55;
+        p->fx.fx2_algo = FXB_DARK; p->fx.fx2_k[0] = 76;
+        p->trk[0].machine = MCH_PL_BD; p->trk[0].k[0] = 40; p->trk[0].k[1] = 68;
+        p->trk[1].machine = MCH_PL_NOISE; p->trk[1].decay = 35; p->trk[1].send_a = 62;
+        p->trk[4].sub = 3; /* SIZZLE CR */
+        p->trk[6].machine = MCH_RIFTIA; p->trk[6].base_note = 45;
+        p->trk[7].machine = MCH_PL_MODAL; p->trk[7].base_note = 57;
+        step_put(p, 0, 0, 110, 36); step_put(p, 0, 9, 98, 36);
+        step_put(p, 1, 6, 84, 52); step_put(p, 1, 14, 90, 56);
+        step_put(p, 4, 0, 82, 60); step_put(p, 4, 10, 72, 60);
+        step_put(p, 5, 2, 92, 60); step_put(p, 5, 5, 86, 65); step_put(p, 5, 11, 90, 67);
+        step_put(p, 6, 0, 96, 45); step_put(p, 6, 8, 92, 48);
+        step_put(p, 7, 4, 88, 57); step_put(p, 7, 12, 84, 64);
+    }
+}

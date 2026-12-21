@@ -1,0 +1,71 @@
+# Flare build settings (tools/build.py)
+name = "FLARE"
+title = "Flare"
+id_prefix = "FM-1_38"
+usb_manufacturer = "Flare"
+usb_product = "FLARE FM-1"
+words = "words.tsv"
+tagline = "an Elektron-style 8-track drum machine & groovebox for the FM-1 (sibling to Crescent)"
+licence = "GPL-3.0-only"
+author = "Dr. Saff"
+description = "Flare turns the M-VAVE FM-1 into an Elektron-style 8-track monophonic drum machine and groovebox with 16 white-key steps (up to 128 steps, instant P-locks), 11 black-key tracks/FX/Master with Analog Rytm PLAY/SEL/MUTE modes, LXR-02 drum DSP, 44.1 kHz CC0 silky rides and hi-hats, Rains, Dryad, Tryad, Riftia, Swarmz, Ringy, curated Plaits, dual Core-2 send busses (Beady, Cloudy, Tape Delay, Ping Pong, Sap, Tryad + Reverb), 2x oversampled analog drive, and a sidechain master compressor."
+tags = ["drum-machine", "groovebox", "sequencer", "synth", "sampler", "fm"]
+install = "https://dr-saff.github.io/flare/install/"
+site = "https://dr-saff.github.io/flare/"
+repo = "https://github.com/dr-saff/flare"
+screenshot = "docs/img/flare_logo.png"
+credits = "Built on fm1-base (Charles Vestal) and felucca-bsp (Leo Kuroshita / Hugelton Instruments), with LXR-02 drum DSP (Erica Synths / Sonic Potions, GPL-3.0-only), Mutable Instruments DSP (Emilie Gillet, MIT), Virtuosity Drums (CC0-1.0), and Crescent original engines."
+
+o2 = ["voice.c", "fx.c"]
+unity_opt = "z"
+cxx_opt = "z"
+cxx_os = [
+    "flare/clouds_reverb_wrap.cc",
+    "third_party/vendor/mutable-instruments/rings/dsp/resonator.cc",
+]
+font_trim = true
+font_pack = true
+
+barlow = true
+ram_layout = "packed"
+cpu2 = true
+cpu2_fallback = true
+cpu2_stack = 5120
+usb_audio = true
+ble = false
+backup = true
+reader = true
+resources = "factory_samples.bin"
+resources_what = "the CC0 44.1 kHz cymbal & drum sample bank"
+
+include = ["hw"]
+vendored = ["hw/"]
+
+loader_theme = ["#000000", "#F0E8D8", "#FF6B00", "#662A00"]
+
+# Curated Mutable Instruments C++ DSP (7 Plaits engines + Rings + Clouds Stretch/Loop + Clouds Reverb)
+cxx = [
+    "flare/plaits_wrap.cc",
+    "flare/clouds_reverb_wrap.cc",
+    "flare/cloudy_wrap.cc",
+    "flare/rings_wrap.cc",
+    "third_party/vendor/mutable-instruments/rings/dsp/resonator.cc",
+    "third_party/vendor/mutable-instruments/rings/dsp/string.cc",
+    "third_party/vendor/mutable-instruments/rings/dsp/fm_voice.cc",
+    "third_party/vendor/mutable-instruments/rings/resources.cc",
+    "third_party/vendor/mutable-instruments/clouds/dsp/correlator.cc",
+    "third_party/vendor/mutable-instruments/clouds/resources.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/virtual_analog_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/fm_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/modal_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/noise_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/bass_drum_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/snare_drum_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/hi_hat_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/physical_modelling/modal_voice.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/physical_modelling/resonator.cc",
+    "third_party/vendor/mutable-instruments/plaits/resources.cc",
+    "third_party/vendor/mutable-instruments/stmlib/dsp/units.cc",
+    "third_party/vendor/mutable-instruments/stmlib/dsp/atan.cc",
+    "third_party/vendor/mutable-instruments/stmlib/utils/random.cc",
+]

@@ -1,0 +1,9 @@
+{
+  "what": "Elektron-style 8-track drum machine & groovebox for the M-VAVE FM-1 (sibling to Crescent): 16 white keys as a 128-step P-Lock sequencer, 11 black keys for 8 free monophonic tracks + FX1 + FX2 + Master with Analog Rytm PLAY/SEL/MUTE modes. Features LXR-02 drum DSP, 44.1 kHz CC0 silky rides & hi-hats, Rains, Dryad, Tryad, Riftia, Swarmz, Ringy, curated Plaits, dual Core-2 send busses (Beady, Cloudy, Tape Delay, Sap, Reverb), 2x oversampled analog drive, and a sidechain master compressor.",
+  "author": "Dr. Saff",
+  "kinds": ["groovebox", "drums"],
+  "play": "https://dr-saff.github.io/flare/emu-dev/",
+  "image": "docs/img/flare_logo.png",
+  "color": "#FF6B00",
+  "sounds": "CC0: Virtuosity Drums (Versilian Studios / Karoryfer Samples, CC0-1.0) and TR-909 one-shots (Public Domain)"
+}

@@ -61,6 +61,39 @@ static uint32_t toast_until  = 0u;
 static char     toast_msg[24];
 static uint32_t boot_ms      = 0u;
 
+/* Crescent-style fullscreen scrollable hot-list popup when turning discrete-list encoders */
+enum {
+    HL_NONE = 0,
+    HL_MCH,
+    HL_SAMPLE,
+    HL_RINGY_SUB,
+    HL_BODY_SUB,
+    HL_FLT,
+    HL_DRV,
+    HL_LFO_WAVE,
+    HL_LFO_DEST,
+    HL_FX1,
+    HL_FX2,
+    HL_SC,
+    HL_MDRV
+};
+#define HOT_LIST_MS     950u
+#define HOT_LIST_LUI_MS 1600u
+static uint8_t  hot_list       = HL_NONE;
+static uint32_t hot_list_until = 0u;
+
+static inline void touch_hot_list(uint8_t hl)
+{
+    hot_list = hl;
+    hot_list_until = plat_ms() + (glo.large_ui ? HOT_LIST_LUI_MS : HOT_LIST_MS);
+}
+
+static inline void dismiss_hot_list(void)
+{
+    hot_list = HL_NONE;
+    hot_list_until = 0u;
+}
+
 /* Sequencer transport runtime (audio ISR domain) */
 static volatile uint8_t seq_running  = 0u;
 static volatile uint8_t seq_fire_now = 0u; /* fire step 0 ONCE on first block after PLAY! */
@@ -779,19 +812,22 @@ static void handle_encoders(void)
                 queued_pat = (int8_t)np;
             } else if ((uint8_t)np != cur_pat_idx) {
                 cur_pat_idx = (uint8_t)np;
-                flare_load_factory(&pat, cur_pat_idx);
-                voice_sync_kit(&pat);
+                ui_ev_push(UIEV_LOAD_FACTORY, cur_pat_idx, 0, 0u);
                 dirty = 0u;
             }
+            dismiss_hot_list();
         }
     }
+
+    if (e_k[0] || e_k[1] || e_k[2] || e_k[3]) dismiss_hot_list();
 
     track_cfg_t *tc = &pat.trk[last_trk];
 
     if (screen == SCR_HOME) {
         if (e_alg != 0) {
             tc->machine = (uint8_t)((tc->machine + N_MCH + (e_alg > 0 ? 1 : -1)) % N_MCH);
-            voice_sync_kit(&pat);
+            ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
+            touch_hot_list(HL_MCH);
             dirty = 1u;
         }
         if (e_k[0]) edit_u8_lockable(last_trk, PL_LEVEL,  &tc->level,  e_k[0] * 2, 0, 100);
@@ -801,7 +837,8 @@ static void handle_encoders(void)
     } else if (screen == SCR_EDIT) {
         if (e_alg != 0) {
             tc->machine = (uint8_t)((tc->machine + N_MCH + (e_alg > 0 ? 1 : -1)) % N_MCH);
-            voice_sync_kit(&pat);
+            ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
+            touch_hot_list(HL_MCH);
             dirty = 1u;
         }
         if (e_sel != 0) {
@@ -814,15 +851,19 @@ static void handle_encoders(void)
                 } else {
                     tc->sub = v;
                 }
+                touch_hot_list(HL_SAMPLE);
                 dirty = 1u;
             } else if (tc->machine == MCH_RINGY) {
                 tc->sub = (uint8_t)((tc->sub + 4u + (e_sel > 0 ? 1 : -1)) % 4u);
-                voice_sync_kit(&pat);
+                ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
+                touch_hot_list(HL_RINGY_SUB);
                 dirty = 1u;
             } else if (tc->machine == MCH_RAINS || tc->machine == MCH_DRYAD) {
                 tc->sub = (uint8_t)((tc->sub + 5u + (e_sel > 0 ? 1u : 4u)) % 5u);
+                touch_hot_list(HL_BODY_SUB);
                 dirty = 1u;
             } else {
+                dismiss_hot_list();
                 edit_s8_lockable(last_trk, PL_TUNE, &tc->tune, e_sel, -24, 24);
             }
         }
@@ -832,10 +873,12 @@ static void handle_encoders(void)
     } else if (screen == SCR_ENV) {
         if (e_alg != 0) {
             tc->flt_type = (uint8_t)((tc->flt_type + N_FLT + (e_alg > 0 ? 1 : -1)) % N_FLT);
+            touch_hot_list(HL_FLT);
             dirty = 1u;
         }
         if (e_sel != 0) {
             tc->drive_type = (uint8_t)((tc->drive_type + N_DRV + (e_sel > 0 ? 1 : -1)) % N_DRV);
+            touch_hot_list(HL_DRV);
             dirty = 1u;
         }
         if (env_page == 0u) {
@@ -850,8 +893,8 @@ static void handle_encoders(void)
             if (e_k[3]) { edit_s8_lockable(last_trk, PL_TUNE, &tc->tune, e_k[3], -24, 24); }
         }
     } else if (screen == SCR_LFO) {
-        if (e_alg != 0) { tc->lfo_wave = (uint8_t)((tc->lfo_wave + N_LW + (e_alg > 0 ? 1 : -1)) % N_LW); dirty = 1u; }
-        if (e_sel != 0) { tc->lfo_dest = (uint8_t)((tc->lfo_dest + N_LDEST + (e_sel > 0 ? 1 : -1)) % N_LDEST); dirty = 1u; }
+        if (e_alg != 0) { tc->lfo_wave = (uint8_t)((tc->lfo_wave + N_LW + (e_alg > 0 ? 1 : -1)) % N_LW); touch_hot_list(HL_LFO_WAVE); dirty = 1u; }
+        if (e_sel != 0) { tc->lfo_dest = (uint8_t)((tc->lfo_dest + N_LDEST + (e_sel > 0 ? 1 : -1)) % N_LDEST); touch_hot_list(HL_LFO_DEST); dirty = 1u; }
         if (e_k[0]) edit_u8_lockable(last_trk, PL_LFO_RATE,  &tc->lfo_rate,  e_k[0] * 2, 0, 100);
         if (e_k[1]) edit_s8_lockable(last_trk, PL_LFO_DEPTH, &tc->lfo_depth, e_k[1] * 3, -100, 100);
         if (e_k[3]) { tc->lfo_mode = (uint8_t)((tc->lfo_mode + N_LMODE + (e_k[3] > 0 ? 1 : -1)) % N_LMODE); dirty = 1u; }
@@ -895,20 +938,20 @@ static void handle_encoders(void)
         }
     } else if (screen == SCR_FX) {
         if (sel_bus == BUS_FX2) {
-            if (e_alg != 0) { pat.fx.fx2_algo = (uint8_t)((pat.fx.fx2_algo + N_FXB + (e_alg > 0 ? 1 : -1)) % N_FXB); dirty = 1u; }
-            if (e_sel != 0) { pat.fx.fx2_ret  = (uint8_t)clamp((int32_t)pat.fx.fx2_ret + e_sel * 2, 0, 100); dirty = 1u; }
+            if (e_alg != 0) { pat.fx.fx2_algo = (uint8_t)((pat.fx.fx2_algo + N_FXB + (e_alg > 0 ? 1 : -1)) % N_FXB); touch_hot_list(HL_FX2); dirty = 1u; }
+            if (e_sel != 0) { dismiss_hot_list(); pat.fx.fx2_ret  = (uint8_t)clamp((int32_t)pat.fx.fx2_ret + e_sel * 2, 0, 100); dirty = 1u; }
             for (i = 0; i < 4; i++)
                 if (e_k[i]) edit_u8_lockable(BUS_FX2, (uint8_t)(PL_FX2_K1 + i), &pat.fx.fx2_k[i], e_k[i] * 2, 0, 100);
         } else if (sel_bus == BUS_MASTER) {
-            if (e_alg != 0) { pat.fx.mst_sc_src   = (uint8_t)((pat.fx.mst_sc_src + N_SC + (e_alg > 0 ? 1 : -1)) % N_SC); dirty = 1u; }
-            if (e_sel != 0) { pat.fx.mst_drv_type = (uint8_t)((pat.fx.mst_drv_type + N_MDRV + (e_sel > 0 ? 1 : -1)) % N_MDRV); dirty = 1u; }
+            if (e_alg != 0) { pat.fx.mst_sc_src   = (uint8_t)((pat.fx.mst_sc_src + N_SC + (e_alg > 0 ? 1 : -1)) % N_SC); touch_hot_list(HL_SC); dirty = 1u; }
+            if (e_sel != 0) { pat.fx.mst_drv_type = (uint8_t)((pat.fx.mst_drv_type + N_MDRV + (e_sel > 0 ? 1 : -1)) % N_MDRV); touch_hot_list(HL_MDRV); dirty = 1u; }
             if (e_k[0]) edit_u8_lockable(BUS_MASTER, PL_MST_DRIVE,  &pat.fx.mst_drive,  e_k[0] * 2, 0, 100);
             if (e_k[1]) edit_u8_lockable(BUS_MASTER, PL_MST_THRESH, &pat.fx.mst_thresh, e_k[1] * 2, 0, 100);
             if (e_k[2]) edit_u8_lockable(BUS_MASTER, PL_MST_REL,    &pat.fx.mst_rel,    e_k[2] * 2, 0, 100);
             if (e_k[3]) edit_u8_lockable(BUS_MASTER, PL_MST_MIX,    &pat.fx.mst_mix,    e_k[3] * 2, 0, 100);
         } else {
             /* BUS_FX1 (Send A) */
-            if (e_alg != 0) { pat.fx.fx1_algo = (uint8_t)((pat.fx.fx1_algo + N_FXA + (e_alg > 0 ? 1 : -1)) % N_FXA); fx1_page = 0u; dirty = 1u; }
+            if (e_alg != 0) { pat.fx.fx1_algo = (uint8_t)((pat.fx.fx1_algo + N_FXA + (e_alg > 0 ? 1 : -1)) % N_FXA); fx1_page = 0u; touch_hot_list(HL_FX1); dirty = 1u; }
             if (e_sel != 0) { pat.fx.fx1_sub  = (uint8_t)((pat.fx.fx1_sub + 5u + (e_sel > 0 ? 1u : 4u)) % 5u); dirty = 1u; }
             if (pat.fx.fx1_algo == FXA_TAPE_DLY && fx1_page == 1u) {
                 for (i = 0; i < 4; i++)
@@ -951,6 +994,8 @@ static void handle_inputs(void)
     uint32_t b_fall = prev_btns & ~btns;
     uint32_t now = plat_ms();
     uint32_t k;
+
+    if (b_rise || k_rise) dismiss_hot_list();
 
     /* Button navigation (zero shift!) */
     if (b_rise & (1u << B_HOME)) { screen = SCR_HOME; chro_mode = 0u; }
@@ -2141,6 +2186,100 @@ static void draw_screen_glo(void)
     }
 }
 
+static void draw_list_rows(const char *badge, const char *title,
+                           const char *const *names, int count, int cur)
+{
+    enum { VIS = 8, ROW_H = 22 };
+    int vis = count < VIS ? count : VIS;
+    int top = cur - vis / 2;
+    char cnt_txt[12], nb[6];
+    int i;
+    if (top < 0) top = 0;
+    if (top + vis > count) top = count - vis;
+    if (top < 0) top = 0;
+
+    itoa_dec(cur + 1, cnt_txt);
+    str_append(cnt_txt, "/");
+    itoa_dec(count, nb);
+    str_append(cnt_txt, nb);
+    draw_header(badge, title, cnt_txt, FL_YELLOW);
+
+    int32_t bar_w = count > VIS ? 216 : 224;
+    for (i = 0; i < vis; i++) {
+        int idx = top + i;
+        int on = (idx == cur);
+        int32_t ry = 38 + i * ROW_H;
+        if (on) cv_rect(8, ry, bar_w, ROW_H - 2, FL_ORANGE);
+        cv_text(14, ry + 2, &FONT_S, names[idx], on ? C_BLACK : FL_ORANGE_DIM);
+    }
+
+    /* Slim right-edge scrollbar when list exceeds 8 visible rows */
+    if (count > VIS) {
+        int32_t trk_y = 38, trk_h = VIS * ROW_H - 2;
+        int32_t th = (trk_h * VIS) / count;
+        if (th < 14) th = 14;
+        int32_t ty = trk_y + ((trk_h - th) * top) / (count - VIS);
+        cv_rect(229, trk_y, 3, trk_h, C_LINE);
+        cv_rect(229, ty,    3, th,    FL_ORANGE);
+    }
+}
+
+static void draw_hot_list(void)
+{
+    static const char *const RINGY_SUBS[4] = { "FM VOICE", "MODAL", "STRING", "SYMPATH" };
+    static const char *const BODY_SUBS[5]  = { "ICE", "METAL", "CRYSTAL", "GLASS", "WOOD" };
+    const track_cfg_t *c = &pat.trk[last_trk];
+    char tb[6];
+    tb[0] = 'T'; tb[1] = (char)('1' + last_trk); tb[2] = 0;
+
+    switch (hot_list) {
+    case HL_MCH:
+        draw_list_rows(tb, "MACHINE", MCH_NAMES, N_MCH, (int)c->machine);
+        break;
+    case HL_SAMPLE: {
+        const char *snames[32];
+        int n = (int)(g_sbank.count > 32u ? 32u : g_sbank.count), i;
+        for (i = 0; i < n; i++) snames[i] = sample_bank_name(&g_sbank, (uint32_t)i);
+        if (n > 0) draw_list_rows(tb, "SAMPLE", snames, n, (int)(c->sub % (uint8_t)n));
+        break;
+    }
+    case HL_RINGY_SUB: {
+        static const uint8_t RMAP[4] = { 1, 2, 3, 0 }; /* map internal 0=MODAL..3=FM to alpha display */
+        draw_list_rows(tb, "RINGY", RINGY_SUBS, 4, (int)RMAP[c->sub & 3u]);
+        break;
+    }
+    case HL_BODY_SUB:
+        draw_list_rows(tb, c->machine == MCH_DRYAD ? "MATERIAL" : "BODY", BODY_SUBS, 5, (int)(c->sub % 5u));
+        break;
+    case HL_FLT:
+        draw_list_rows(tb, "FILTER", FLT_NAMES, N_FLT, (int)c->flt_type);
+        break;
+    case HL_DRV:
+        draw_list_rows(tb, "DRIVE", DRV_NAMES, N_DRV, (int)c->drive_type);
+        break;
+    case HL_LFO_WAVE:
+        draw_list_rows(tb, "LFO WAVE", LW_NAMES, N_LW, (int)c->lfo_wave);
+        break;
+    case HL_LFO_DEST:
+        draw_list_rows(tb, "LFO DEST", LDEST_NAMES, N_LDEST, (int)c->lfo_dest);
+        break;
+    case HL_FX1:
+        draw_list_rows("FX1", "SEND A", FXA_NAMES, N_FXA, (int)pat.fx.fx1_algo);
+        break;
+    case HL_FX2:
+        draw_list_rows("FX2", "REVERB", FXB_NAMES, N_FXB, (int)pat.fx.fx2_algo);
+        break;
+    case HL_SC:
+        draw_list_rows("MST", "SIDECHAIN", SC_NAMES, N_SC, (int)pat.fx.mst_sc_src);
+        break;
+    case HL_MDRV:
+        draw_list_rows("MST", "DRIVE", MDRV_NAMES, N_MDRV, (int)pat.fx.mst_drv_type);
+        break;
+    default:
+        break;
+    }
+}
+
 void app_input_only(void)
 {
     handle_inputs();
@@ -2153,9 +2292,15 @@ void app_frame(void)
     handle_inputs();
     update_leds();
 
+    if (hot_list != HL_NONE && now >= hot_list_until) {
+        hot_list = HL_NONE;
+    }
+
     cv_begin(240, 240, C_BLACK);
     if (now - boot_ms < 1400u) {
         draw_flare_logo();
+    } else if (hot_list != HL_NONE) {
+        draw_hot_list();
     } else {
         switch (screen) {
         case SCR_HOME: draw_screen_home(); break;
@@ -2214,6 +2359,7 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "sc_src"))     { *got = (int)pat.fx.mst_sc_src; return 1; }
     if (fl_str_eq(what, "step0_on"))   { *got = (pat.steps[sel_bus][0].flags & SF_TRIG) != 0; return 1; }
     if (fl_str_eq(what, "step0_plock")){ *got = plock_step_has(&pat, sel_bus, 0); return 1; }
+    if (fl_str_eq(what, "hot_list"))   { *got = (int)hot_list; return 1; }
     if (fl_str_eq(what, "nan_cnt"))    { *got = (int)dbg_nan_cnt; return 1; }
     if (fl_str_eq(what, "max_steps_blk")) { *got = (int)dbg_max_steps_blk; return 1; }
     if (fl_str_eq(what, "menus_alpha")) {

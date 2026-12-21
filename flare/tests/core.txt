@@ -94,6 +94,17 @@ wait 40
 expect page 0
 shot flare_seq.png
 
+# Test Crescent-style hot-list menu when scrolling instrument types on ALGO
+tap EDIT
+wait 40
+turn ALGO 1
+wait 40
+expect hot_list 1
+shot flare_hotlist.png
+turn ALGO -1
+wait 1050
+expect hot_list 0
+
 # Test Elektron P-Lock: hold white key w0 on EDIT and turn K1
 tap EDIT
 wait 40

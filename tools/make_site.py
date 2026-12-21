@@ -345,7 +345,9 @@ def main(app, pkg, version, out, prev_dir=None, prev_site=None):
             if (app / "docs" / "img").is_dir():
                 shutil.copytree(app / "docs" / "img", out / "manual" / "img")
         shutil.copytree(emu, out / "emu")
-        if prev_site and (prev_site / "emu-dev").is_dir():
+        if is_unstable:
+            shutil.copytree(emu, out / "emu-dev")
+        elif prev_site and (prev_site / "emu-dev").is_dir():
             shutil.copytree(prev_site / "emu-dev", out / "emu-dev")
         sampler_src = SRC / "web" / "sampler"
         if sampler_src.is_dir():

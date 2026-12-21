@@ -115,8 +115,10 @@ static inline void sample_voice_trigger(sample_voice_t *sv, const sample_bank_t 
     sv->rate = fm_exp2f((note_st - 60.0f) * (1.0f / 12.0f));
     if (sv->rate < 0.25f) sv->rate = 0.25f;
     if (sv->rate > 4.0f)  sv->rate = 4.0f;
-    /* Fast-forward ADPCM state to requested start offset (0..50% of sample) */
-    uint32_t skip = (uint32_t)(start01 * 0.50f * (float)e->nframes);
+    /* Fast-forward ADPCM state for transient start trimming (capped at 4096 samples = ~93 ms to keep ISR bounded) */
+    uint32_t max_skip = e->nframes > 16u ? (e->nframes - 16u) : 0u;
+    if (max_skip > 4096u) max_skip = 4096u;
+    uint32_t skip = (uint32_t)(start01 * (float)max_skip);
     while (sv->dec_pos < skip) (void)ima_step_one(sv);
     sv->s0 = ima_step_one(sv);
     sv->s1 = ima_step_one(sv);

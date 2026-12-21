@@ -82,6 +82,14 @@ static inline float fast_soft_limit(float x)
     return (x > 0.0f) ? 1.0f : ((x < 0.0f) ? -1.0f : 0.0f);
 }
 
+static_assert(kVoiceHdrBytes + sizeof(VirtualAnalogEngine) + 512u <= 3072u, "VA engine size");
+static_assert(kVoiceHdrBytes + sizeof(FMEngine) + 512u <= 3072u, "FM engine size");
+static_assert(kVoiceHdrBytes + sizeof(ModalEngine) + 512u <= 3072u, "Modal engine size");
+static_assert(kVoiceHdrBytes + sizeof(NoiseEngine) + 512u <= 3072u, "Noise engine size");
+static_assert(kVoiceHdrBytes + sizeof(BassDrumEngine) + 512u <= 3072u, "BD engine size");
+static_assert(kVoiceHdrBytes + sizeof(SnareDrumEngine) + 512u <= 3072u, "SD engine size");
+static_assert(kVoiceHdrBytes + sizeof(HiHatEngine) + 512u <= 3072u, "HH engine size");
+
 PW_MINSIZE Engine *construct_engine(Voice *v, int engine)
 {
     switch (engine) {

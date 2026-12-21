@@ -39,22 +39,36 @@ static inline float lxr_randf(uint32_t *st)
     return (float)((int32_t)x >> 8) * (1.0f / 8388608.0f);
 }
 
+/* Pure-register -60 dB parabolic sine on ph in [0, 1) (zero Flash LUT hits, ~6 cycles) */
+static inline float lxr_sin01(float ph)
+{
+    float x = ph * 2.0f - 1.0f; /* -1..+1 */
+    float y = 4.0f * x * (1.0f - fm_fabsf(x));
+    return y * (0.775f + 0.225f * fm_fabsf(y));
+}
+
+static inline float lxr_wrap01(float ph)
+{
+    while (ph >= 1.0f) ph -= 1.0f;
+    while (ph < 0.0f)  ph += 1.0f;
+    return ph;
+}
+
 static inline float lxr_osc_shape(float ph, float shape01)
 {
     /* Morph Sine -> Triangle -> Saw -> Square cleanly */
-    float s = fm_sinf(ph * FM_TWO_PI);
-    float tri = 1.0f - 4.0f * fm_fabsf(ph - 0.5f);
-    float saw = 2.0f * ph - 1.0f;
-    float sqr = ph < 0.5f ? 1.0f : -1.0f;
     if (shape01 < 0.333f) {
-        float t = shape01 * 3.0f;
-        return s + (tri - s) * t;
+        float s = lxr_sin01(ph);
+        float tri = 1.0f - 4.0f * fm_fabsf(ph - 0.5f);
+        return s + (tri - s) * (shape01 * 3.0f);
     } else if (shape01 < 0.666f) {
-        float t = (shape01 - 0.333f) * 3.0f;
-        return tri + (saw - tri) * t;
+        float tri = 1.0f - 4.0f * fm_fabsf(ph - 0.5f);
+        float saw = 2.0f * ph - 1.0f;
+        return tri + (saw - tri) * ((shape01 - 0.333f) * 3.0f);
     } else {
-        float t = (shape01 - 0.666f) * 3.0f;
-        return saw + (sqr - saw) * t;
+        float saw = 2.0f * ph - 1.0f;
+        float sqr = ph < 0.5f ? 1.0f : -1.0f;
+        return saw + (sqr - saw) * ((shape01 - 0.666f) * 3.0f);
     }
 }
 
@@ -100,115 +114,132 @@ static inline void lxr_voice_trigger(lxr_voice_t *v, float note_st, float decay0
     v->env_click_mul = 1.0f - (1.0f / (0.0030f * 44100.0f));
 }
 
-static inline float lxr_voice_step(lxr_voice_t *v)
+static inline void lxr_voice_render(lxr_voice_t *v, float *out, uint32_t n)
 {
-    if (!v->active) return 0.0f;
     const float inv_sr = 1.0f / 44100.0f;
-    float out = 0.0f;
+    uint32_t i;
+    if (!v->active) {
+        for (i = 0; i < n; i++) out[i] = 0.0f;
+        return;
+    }
 
     if (v->kind == LXR_KIND_DRUM) {
-        /* LXR DrumVoice: pitch EG + snap EG + FM modOsc + transient click */
-        float sweep = 1.0f + v->env_pitch * (0.5f + v->k[0] * 5.5f) + v->env_snap * v->k[3] * 3.0f;
-        float fc = v->base_hz * sweep;
         float fm_rat = 0.5f + v->k[2] * 3.5f;
-        float fm_amt = v->k[1] * v->k[1] * 2.2f * (0.25f + 0.75f * v->env_pitch);
-
-        v->ph_m1 += (fc * fm_rat) * inv_sr;
-        if (v->ph_m1 >= 1.0f) v->ph_m1 -= fm_floorf(v->ph_m1);
-        float mod = fm_sinf(v->ph_m1 * FM_TWO_PI);
-
-        v->ph_c += fc * inv_sr;
-        if (v->ph_c >= 1.0f) v->ph_c -= fm_floorf(v->ph_c);
-        float cph = v->ph_c + mod * fm_amt * 0.25f;
-        cph -= fm_floorf(cph);
-        float body = lxr_osc_shape(cph, v->k[2] * 0.65f);
-
-        /* Punchy transient click (short pitched burst + filtered noise) */
-        v->click_ph += (1100.0f + v->k[3] * 2400.0f) * inv_sr;
-        if (v->click_ph >= 1.0f) v->click_ph -= 1.0f;
-        float click = (fm_sinf(v->click_ph * FM_TWO_PI) + 0.5f * lxr_randf(&v->rng)) * v->env_click * v->k[3] * 0.85f;
-        out = (body * v->env_amp + click) * 0.92f;
-    } else if (v->kind == LXR_KIND_SNARE) {
-        /* LXR Snare: pitch-swept body osc + ZDF-SVF clocked noise + multi-burst wire/clap */
-        float sweep = 1.0f + v->env_pitch * (0.4f + v->k[2] * 2.8f) + v->env_snap * 1.5f;
-        float fc = v->base_hz * 1.8f * sweep;
-        v->ph_c += fc * inv_sr;
-        if (v->ph_c >= 1.0f) v->ph_c -= fm_floorf(v->ph_c);
-        float body = (fm_sinf(v->ph_c * FM_TWO_PI) + 0.25f * fm_sinf(v->ph_c * FM_TWO_PI * 1.58f)) * v->env_amp;
-
-        /* Clocked noise (k[1] controls both clock rate & SVF center freq) */
-        v->noise_cnt += 0.15f + v->k[1] * 0.85f;
-        if (v->noise_cnt >= 1.0f) {
-            v->noise_cnt -= 1.0f;
-            v->noise_hold = lxr_randf(&v->rng);
+        float fm_base = v->k[1] * v->k[1] * 2.2f;
+        float shp = v->k[2] * 0.65f;
+        float clk_inc = (1100.0f + v->k[3] * 2400.0f) * inv_sr;
+        float k0s = 0.5f + v->k[0] * 5.5f;
+        float k3s = v->k[3] * 3.0f;
+        float k3g = v->k[3] * 0.85f;
+        for (i = 0; i < n; i++) {
+            float sweep = 1.0f + v->env_pitch * k0s + v->env_snap * k3s;
+            float fc = v->base_hz * sweep;
+            float fm_amt = fm_base * (0.25f + 0.75f * v->env_pitch);
+            v->ph_m1 = lxr_wrap01(v->ph_m1 + (fc * fm_rat) * inv_sr);
+            float mod = lxr_sin01(v->ph_m1);
+            v->ph_c = lxr_wrap01(v->ph_c + fc * inv_sr);
+            float cph = lxr_wrap01(v->ph_c + mod * fm_amt * 0.25f);
+            float body = lxr_osc_shape(cph, shp);
+            v->click_ph += clk_inc;
+            if (v->click_ph >= 1.0f) v->click_ph -= 1.0f;
+            float click = (lxr_sin01(v->click_ph) + 0.5f * lxr_randf(&v->rng)) * v->env_click * k3g;
+            out[i] = (body * v->env_amp + click) * 0.92f * v->vel;
+            v->env_amp   *= v->env_amp_mul;
+            v->env_pitch *= v->env_pitch_mul;
+            v->env_snap  *= v->env_snap_mul;
+            v->env_click *= v->env_click_mul;
         }
-        /* ZDF SVF bandpass/highpass for snare wire */
+    } else if (v->kind == LXR_KIND_SNARE) {
+        float k2s = 0.4f + v->k[2] * 2.8f;
+        float n_inc = 0.15f + v->k[1] * 0.85f;
         float g = 0.08f + v->k[1] * v->k[1] * 0.65f;
         float r = 1.4f - v->k[3] * 1.05f;
         if (r < 0.22f) r = 0.22f;
-        float hp = (v->noise_hold - (r + g) * v->svf_ic1 - v->svf_ic2) / (1.0f + g * (r + g));
-        float bp = g * hp + v->svf_ic1;
-        v->svf_ic1 = g * hp + bp;
-        float lp = g * bp + v->svf_ic2;
-        v->svf_ic2 = g * bp + lp;
-        /* Wire / Clap burst envelope */
-        v->clap_t += inv_sr;
-        float wire_env = v->env_amp;
-        if (v->k[3] > 0.55f && v->clap_t < 0.036f) {
-            float cyc = v->clap_t * 95.0f;
-            float frac = cyc - fm_floorf(cyc);
-            wire_env *= (1.0f - frac * 0.7f);
-        }
-        float wire = (bp * 0.7f + hp * 0.5f) * wire_env;
+        float rg = r + g;
+        float inv = 1.0f / (1.0f + g * rg);
         float mix = v->k[0];
-        out = body * (1.0f - mix * 0.65f) + wire * (0.35f + mix * 1.15f);
+        float b_mix = 1.0f - mix * 0.65f;
+        float w_mix = 0.35f + mix * 1.15f;
+        int do_clap = v->k[3] > 0.55f;
+        for (i = 0; i < n; i++) {
+            float sweep = 1.0f + v->env_pitch * k2s + v->env_snap * 1.5f;
+            float fc = v->base_hz * 1.8f * sweep;
+            v->ph_c = lxr_wrap01(v->ph_c + fc * inv_sr);
+            float ph2 = lxr_wrap01(v->ph_c * 1.58f);
+            float body = (lxr_sin01(v->ph_c) + 0.25f * lxr_sin01(ph2)) * v->env_amp;
+            v->noise_cnt += n_inc;
+            if (v->noise_cnt >= 1.0f) {
+                v->noise_cnt -= 1.0f;
+                v->noise_hold = lxr_randf(&v->rng);
+            }
+            float hp = (v->noise_hold - rg * v->svf_ic1 - v->svf_ic2) * inv;
+            float bp = g * hp + v->svf_ic1;
+            v->svf_ic1 = g * hp + bp;
+            float lp = g * bp + v->svf_ic2;
+            v->svf_ic2 = g * bp + lp;
+            v->clap_t += inv_sr;
+            float wire_env = v->env_amp;
+            if (do_clap && v->clap_t < 0.036f) {
+                float cyc = v->clap_t * 95.0f;
+                float frac = cyc - (float)(int)cyc;
+                wire_env *= (1.0f - frac * 0.7f);
+            }
+            float wire = (bp * 0.7f + hp * 0.5f) * wire_env;
+            out[i] = (body * b_mix + wire * w_mix) * v->vel;
+            v->env_amp   *= v->env_amp_mul;
+            v->env_pitch *= v->env_pitch_mul;
+            v->env_snap  *= v->env_snap_mul;
+            v->env_click *= v->env_click_mul;
+        }
     } else if (v->kind == LXR_KIND_FM) {
-        /* LXR industrial FM perc: high-index ratio FM + exponential drop + metallic snap */
-        float sweep = 1.0f + v->env_pitch * (v->k[2] * 4.5f) + v->env_snap * v->k[3] * 2.5f;
-        float fc = v->base_hz * sweep;
         float ratio = 0.5f + v->k[0] * 7.5f;
-        float idx = v->k[1] * v->k[1] * 5.5f * (0.2f + 0.8f * v->env_amp);
-        v->ph_m1 += fc * ratio * inv_sr;
-        if (v->ph_m1 >= 1.0f) v->ph_m1 -= fm_floorf(v->ph_m1);
-        float m = fm_sinf(v->ph_m1 * FM_TWO_PI);
-        v->ph_c += fc * inv_sr;
-        if (v->ph_c >= 1.0f) v->ph_c -= fm_floorf(v->ph_c);
-        float cph = v->ph_c + m * idx * 0.20f;
-        cph -= fm_floorf(cph);
-        float s = fm_sinf(cph * FM_TWO_PI);
-        float snap = lxr_randf(&v->rng) * v->env_click * v->k[3] * 0.6f;
-        out = (s * v->env_amp + snap) * 0.88f;
+        float idx_base = v->k[1] * v->k[1] * 5.5f;
+        float k2s = v->k[2] * 4.5f;
+        float k3s = v->k[3] * 2.5f;
+        float k3g = v->k[3] * 0.6f;
+        for (i = 0; i < n; i++) {
+            float sweep = 1.0f + v->env_pitch * k2s + v->env_snap * k3s;
+            float fc = v->base_hz * sweep;
+            float idx = idx_base * (0.2f + 0.8f * v->env_amp);
+            v->ph_m1 = lxr_wrap01(v->ph_m1 + fc * ratio * inv_sr);
+            float m = lxr_sin01(v->ph_m1);
+            v->ph_c = lxr_wrap01(v->ph_c + fc * inv_sr);
+            float cph = lxr_wrap01(v->ph_c + m * idx * 0.20f);
+            float s = lxr_sin01(cph);
+            float snap = lxr_randf(&v->rng) * v->env_click * k3g;
+            out[i] = (s * v->env_amp + snap) * 0.88f * v->vel;
+            v->env_amp   *= v->env_amp_mul;
+            v->env_pitch *= v->env_pitch_mul;
+            v->env_snap  *= v->env_snap_mul;
+            v->env_click *= v->env_click_mul;
+        }
     } else {
-        /* LXR CymbalVoice: dual FM modulators summed into carrier -> ZDF SVF metallic shimmer */
         float fc = v->base_hz * 3.2f;
-        float r1 = 1.13f + v->k[0] * 3.87f;
-        float r2 = 1.71f + v->k[1] * 4.93f;
-        v->ph_m1 += fc * r1 * inv_sr;
-        if (v->ph_m1 >= 1.0f) v->ph_m1 -= fm_floorf(v->ph_m1);
-        v->ph_m2 += fc * r2 * inv_sr;
-        if (v->ph_m2 >= 1.0f) v->ph_m2 -= fm_floorf(v->ph_m2);
-        float mod = (v->ph_m1 < 0.5f ? 1.0f : -1.0f) + (v->ph_m2 < 0.5f ? 1.0f : -1.0f);
-        mod *= 0.5f * (0.3f + v->k[2] * 3.2f);
-        v->ph_c += fc * inv_sr;
-        if (v->ph_c >= 1.0f) v->ph_c -= fm_floorf(v->ph_c);
-        float cph = v->ph_c + mod * 0.25f;
-        cph -= fm_floorf(cph);
-        float raw = (cph < 0.5f ? 0.7f : -0.7f) + 0.3f * lxr_randf(&v->rng);
-
-        /* ZDF SVF highpass/bandpass shimmer */
+        float r1_inc = fc * (1.13f + v->k[0] * 3.87f) * inv_sr;
+        float r2_inc = fc * (1.71f + v->k[1] * 4.93f) * inv_sr;
+        float fc_inc = fc * inv_sr;
+        float mod_g = 0.125f * (0.3f + v->k[2] * 3.2f);
         float g = 0.22f + v->k[3] * 0.68f;
-        float r = 0.55f;
-        float hp = (raw - (r + g) * v->svf_ic1 - v->svf_ic2) / (1.0f + g * (r + g));
-        float bp = g * hp + v->svf_ic1;
-        v->svf_ic1 = g * hp + bp;
-        v->svf_ic2 = g * bp + (g * bp + v->svf_ic2);
-        out = (hp * 0.75f + bp * 0.45f) * v->env_amp * 0.85f;
+        float rg = 0.55f + g;
+        float inv = 1.0f / (1.0f + g * rg);
+        for (i = 0; i < n; i++) {
+            v->ph_m1 = lxr_wrap01(v->ph_m1 + r1_inc);
+            v->ph_m2 = lxr_wrap01(v->ph_m2 + r2_inc);
+            float mod = ((v->ph_m1 < 0.5f ? 1.0f : -1.0f) + (v->ph_m2 < 0.5f ? 1.0f : -1.0f)) * mod_g;
+            v->ph_c = lxr_wrap01(v->ph_c + fc_inc);
+            float cph = lxr_wrap01(v->ph_c + mod);
+            float raw = (cph < 0.5f ? 0.7f : -0.7f) + 0.3f * lxr_randf(&v->rng);
+            float hp = (raw - rg * v->svf_ic1 - v->svf_ic2) * inv;
+            float bp = g * hp + v->svf_ic1;
+            v->svf_ic1 = g * hp + bp;
+            v->svf_ic2 = g * bp + (g * bp + v->svf_ic2);
+            out[i] = (hp * 0.75f + bp * 0.45f) * v->env_amp * 0.85f * v->vel;
+            v->env_amp   *= v->env_amp_mul;
+            v->env_pitch *= v->env_pitch_mul;
+            v->env_snap  *= v->env_snap_mul;
+            v->env_click *= v->env_click_mul;
+        }
     }
 
-    v->env_amp   *= v->env_amp_mul;
-    v->env_pitch *= v->env_pitch_mul;
-    v->env_snap  *= v->env_snap_mul;
-    v->env_click *= v->env_click_mul;
     if (v->env_amp < 0.0004f && v->env_click < 0.0004f) v->active = 0;
-    return out * v->vel;
 }

@@ -14,12 +14,35 @@ expect kmode 0
 expect playing 0
 expect sc_src 2
 
-# Start transport and confirm live audio is playing cleanly (non-silent!)
+# Trigger RAINS (b5) and SWARMZ (b7) directly in PLAY mode and verify clean audio + zero NaNs!
+tap EDIT
+wait 40
+peakreset
+tapkey b5
+wait 220
+expect track 5
+expect peak_db_min -35
+expect nan_cnt 0
+shot flare_rains.png
+
+peakreset
+tapkey b7
+wait 220
+expect track 7
+expect peak_db_min -35
+expect nan_cnt 0
+shot flare_swarmz.png
+
+# Start transport and confirm live audio is playing cleanly (non-silent, zero NaNs, max 1 step/block!)
+tap HOME
+wait 40
 peakreset
 tap PLAY
-wait 800
+wait 1000
 expect playing 1
 expect peak_db_min -30
+expect nan_cnt 0
+expect max_steps_blk 1
 shot flare_home.png
 
 # Cycle Analog Rytm black-key modes via SEL: PLAY(0) -> SEL(1) -> MUTE(2)
@@ -88,6 +111,10 @@ tapkey b8
 wait 60
 expect track 8
 shot flare_fx1.png
+tapkey b9
+wait 60
+expect track 9
+shot flare_fx2.png
 tapkey b10
 wait 60
 expect track 10
@@ -101,10 +128,39 @@ tap ARP
 wait 40
 expect chro 0
 
-# Test GLO screen + PERF strip
+# Stop and test all 4 factory patterns (including RINGY, PL VA, TRYAD, CLOUDY, RIFTIA, PL MODAL)
+tap PLAY
+wait 60
+expect playing 0
+tap HOME
+wait 40
+turn PRESET 1
+wait 60
+tap PLAY
+wait 500
+expect nan_cnt 0
+tap PLAY
+wait 40
+turn PRESET 1
+wait 60
+tap PLAY
+wait 500
+expect nan_cnt 0
+tap PLAY
+wait 40
+turn PRESET 1
+wait 60
+tap PLAY
+wait 500
+expect nan_cnt 0
+expect max_steps_blk 1
+
+# Test GLO screen + PANIC recovery (must silence cleanly and still recover on re-trigger!)
 tap GLO
 wait 60
 shot flare_glo.png
 tap PLAY
 wait 60
 expect playing 0
+expect nan_cnt 0
+

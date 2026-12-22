@@ -1,6 +1,7 @@
-# Flare Phase 1 core groovebox host test
-# Tests boot, 12-sample CC0 bank load, Rytm PLAY/SEL/MUTE modes, 128-step paging,
-# Elektron white-key P-locking, CHRO keyboard toggle, FX1/FX2/Master cycling, and live audio!
+# Flare core groovebox host test
+# Tests boot, 12-sample CC0 bank load, alphabetical menus, HOME PLAY/SEL/MUTE cycle,
+# ENV (Amp Env), SEL (Filter), FX (Per-track BARK), SELECT hot-list, ALGO extra param,
+# PRESET tune/tempo/pattern, 128-step paging, Elektron P-locking, FX1/FX2/MASTER, and GLO PERF on-demand.
 
 wait 100
 shot flare_boot.png
@@ -14,7 +15,7 @@ expect kmode 0
 expect playing 0
 expect sc_src 2
 
-# Trigger RAINS (b5) and SWARMZ (b7) directly in PLAY mode and verify clean audio + zero NaNs!
+# Trigger RAINS (b5) and SWARMZ (b7) directly in PLAY mode and verify clean audio + zero NaNs
 tap EDIT
 wait 40
 peakreset
@@ -45,11 +46,11 @@ expect nan_cnt 0
 expect max_steps_blk 1
 shot flare_home.png
 
-# Cycle Analog Rytm black-key modes via SEL: PLAY(0) -> SEL(1) -> MUTE(2)
-tap SEL
+# Cycle Analog Rytm black-key modes by tapping HOME while on HOME: PLAY(0) -> SEL(1) -> MUTE(2)
+tap HOME
 wait 40
 expect kmode 1
-tap SEL
+tap HOME
 wait 40
 expect kmode 2
 
@@ -62,7 +63,7 @@ wait 40
 expect muted0 0
 
 # Back to PLAY mode and switch to T5 (Silky Flat Ride = black key b4)
-tap SEL
+tap HOME
 wait 40
 expect kmode 0
 tap EDIT
@@ -72,19 +73,46 @@ wait 140
 expect track 4
 shot flare_edit.png
 
-# Inspect ENV (Filter & Drive) on T7 (Dryad Bass = black key b6)
+# Inspect dedicated AMP Envelope (ENV) and FILTER (SEL) on T7 (Dryad Bass = black key b6)
 tap ENV
 wait 40
+expect screen 2
 tapkey b6
 wait 80
 expect track 6
 shot flare_env.png
 
-# Switch back to T1 (b0), open SEQ, test 128-step paging via OCT+
-tap SEQ
+tap SEL
 wait 40
+expect screen 3
+wait 80
+shot flare_flt.png
+
+# Inspect Per-Track Insert FX: Crescent BARK (FX button) on T1 (b0) and test SELECT picking BARK mode
 tapkey b0
 wait 40
+tap FX
+wait 40
+expect screen 4
+expect bark_mode0 2
+turn SELECT 1
+wait 40
+expect bark_mode0 3
+expect hot_list 7
+wait 1050
+expect hot_list 0
+shot flare_bark.png
+# Toggle BARK Page 2 (Ring Mod) via second FX tap, then return to Page 1
+tap FX
+wait 40
+shot flare_bark_p2.png
+tap FX
+wait 40
+
+# Switch to SEQ, test 128-step paging via OCT+ and Tempo via PRESET encoder
+tap SEQ
+wait 40
+expect screen 6
 tap OCT+
 wait 40
 expect page 1
@@ -92,22 +120,26 @@ expect seq_len 32
 tap OCT-
 wait 40
 expect page 0
+turn PRESET 2
+wait 40
+expect tempo 126
+turn PRESET -2
+wait 40
+expect tempo 124
 shot flare_seq.png
 
-# Test Crescent-style hot-list menu when scrolling instrument types on ALGO
+# Test Crescent-style hot-list menu when scrolling instrument types on SELECT
 tap EDIT
 wait 40
-turn ALGO 1
+turn SELECT 1
 wait 40
 expect hot_list 1
 shot flare_hotlist.png
-turn ALGO -1
+turn SELECT -1
 wait 1050
 expect hot_list 0
 
 # Test Elektron P-Lock: hold white key w0 on EDIT and turn K1
-tap EDIT
-wait 40
 key w0 down
 wait 40
 turn K1 4
@@ -117,10 +149,11 @@ wait 40
 expect step0_on 1
 expect step0_plock 1
 
-# Test FX1 (Send A) -> FX2 (Reverb) -> MASTER cycling (and black keys b8..b10)
+# Test Send A (b8), Send B Reverb (b9), MASTER (b10)
 tapkey b8
 wait 60
 expect track 8
+expect screen 7
 shot flare_fx1.png
 tapkey b9
 wait 60
@@ -139,7 +172,7 @@ tap ARP
 wait 40
 expect chro 0
 
-# Stop and test all 4 factory patterns (including RINGY, PL VA, TRYAD, CLOUDY, RIFTIA, PL MODAL)
+# Stop and test all 4 factory patterns via PRESET on HOME
 tap PLAY
 wait 60
 expect playing 0
@@ -166,12 +199,17 @@ wait 500
 expect nan_cnt 0
 expect max_steps_blk 1
 
-# Test GLO screen + PANIC recovery (must silence cleanly and still recover on re-trigger!)
+# Test GLO screen: default CLOCK row (no PERF strip) vs PERF row (PERF strip shown on-demand!)
 tap GLO
 wait 60
+expect screen 10
+expect glo_sel 0
 shot flare_glo.png
+turn PRESET 4
+wait 60
+expect glo_sel 4
+shot flare_glo_perf.png
 tap PLAY
 wait 60
 expect playing 0
 expect nan_cnt 0
-

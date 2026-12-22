@@ -89,13 +89,29 @@ static const char *const MCH_K_LABELS[N_MCH][4] = {
     /* TRYAD     */ { "COUPLE", "DRIVE",  "DAMP",   "MORPH"  },
 };
 
+/* Per-track Amp Envelope modes (alphabetical) */
+enum { EMODE_AD = 0, EMODE_AHD, EMODE_GATE, N_EMODE };
+static const char *const EMODE_NAMES[N_EMODE] = { "AD", "AHD", "GATE" };
+
 /* Per-track filter types (alphabetical) */
 enum { FLT_BP = 0, FLT_DJ, FLT_HP, FLT_LP12, FLT_LP24, N_FLT };
 static const char *const FLT_NAMES[N_FLT] = { "BP", "DJ", "HP", "LP12", "LP24" };
 
-/* Per-track drive types (alphabetical) */
-enum { DRV_BITE = 0, DRV_CRUSH, DRV_TAPE, DRV_TUBE, N_DRV };
-static const char *const DRV_NAMES[N_DRV] = { "BITE", "CRUSH", "TAPE", "TUBE" };
+/* Per-track Insert FX (Crescent BARK: 7 distortion/shaper modes + BYPASS, alphabetical) */
+enum {
+    BARK_BYPASS = 0,
+    BARK_CRUSH,
+    BARK_DRYAD,
+    BARK_FOLD,
+    BARK_HARD,
+    BARK_SCURVE,
+    BARK_SHRED,
+    BARK_TRI,
+    N_BARK
+};
+static const char *const BARK_NAMES[N_BARK] = {
+    "BYPASS", "CRUSH", "DRYAD", "FOLD", "HARD", "S-CURVE", "SHRED", "TRI"
+};
 
 /* LFO waves & modes */
 enum { LW_EXP = 0, LW_RAMP, LW_SH, LW_SAW, LW_SIN, LW_SQR, LW_TRI, N_LW };
@@ -152,7 +168,7 @@ static const char *const MDRV_NAMES[N_MDRV] = { "HARD", "TAPE", "TUBE", "WARM" }
 enum { SC_OFF = 0, SC_HPF, SC_T1, SC_T1_T2, SC_T2, N_SC };
 static const char *const SC_NAMES[N_SC] = { "OFF", "HPF", "T1", "T1+T2", "T2" };
 
-/* Analog Rytm black-key modes (cycled by B_SEL) */
+/* Analog Rytm black-key modes (cycled by tapping HOME while on HOME) */
 enum { KMODE_PLAY = 0, KMODE_SEL, KMODE_MUTE, N_KMODE };
 static const char *const KMODE_NAMES[N_KMODE] = { "PLAY", "SEL", "MUTE" };
 
@@ -168,13 +184,21 @@ enum {
     PL_CUTOFF,      /* 0..100 */
     PL_RESO,        /* 0..100 */
     PL_DECAY,       /* 0..100 */
-    PL_DRIVE,       /* 0..100 */
+    PL_DRIVE,       /* 0..100 (Bark K1) */
     PL_LEVEL,       /* 0..100 */
     PL_PAN,         /* -50..+50 */
     PL_SEND_A,      /* 0..100 */
     PL_SEND_B,      /* 0..100 */
     PL_LFO_RATE,    /* 0..100 */
     PL_LFO_DEPTH,   /* -100..+100 */
+    PL_FLT_ENV,     /* 0..100 (bipolar around 50) */
+    PL_FLT_DEC,     /* 0..100 */
+    PL_ATK,         /* 0..100 */
+    PL_HOLD,        /* 0..100 */
+    PL_BARK_LVL,    /* 0..100 */
+    PL_BARK_BIAS,   /* 0..100 */
+    PL_BARK_TONE,   /* 0..100 */
+    PL_BARK_RM,     /* 0..100 */
     PL_FX1_K1,      /* FX1 bus locks (lane BUS_FX1) */
     PL_FX1_K2,
     PL_FX1_K3,
@@ -239,20 +263,37 @@ typedef struct {
     int8_t  tune;        /* -24..+24 semitones */
     uint8_t base_note;   /* default MIDI note (e.g. 36 for kick, 60 for ride) */
     uint8_t k[4];        /* 0..100 machine params */
+    /* Per-track AMP Envelope (ENV screen) */
+    uint8_t env_mode;    /* EMODE_* */
+    uint8_t atk;         /* 0..100 */
+    uint8_t hold;        /* 0..100 */
+    uint8_t decay;       /* 0..100 */
+    uint8_t env_curve;   /* 0..100 (0=EXP, 50=LIN, 100=LOG) */
+    uint8_t choke;       /* 0=OFF, 1=G1, 2=G2 */
+    /* Per-track Filter (SEL screen) */
     uint8_t flt_type;    /* FLT_* */
     uint8_t cutoff;      /* 0..100 */
     uint8_t reso;        /* 0..100 */
-    uint8_t decay;       /* 0..100 */
-    uint8_t drive_type;  /* DRV_* */
-    uint8_t drive;       /* 0..100 */
     uint8_t flt_env;     /* 0..100 (bipolar around 50) */
-    uint8_t atk;         /* 0..100 */
-    uint8_t choke;       /* 0=OFF, 1=G1, 2=G2 */
+    uint8_t flt_dec;     /* 0..100 */
+    uint8_t flt_keytrk;  /* 0..100 */
+    /* Per-track Insert FX: Crescent BARK (FX screen) */
+    uint8_t bark_mode;   /* BARK_* */
+    uint8_t drive;       /* 0..100 (Bark K1 DRIVE / RATE) */
+    uint8_t bark_level;  /* 0..100 (Bark K2 LEVEL) */
+    uint8_t bark_bias;   /* 0..100 (Bark K3 BIAS / FOLD / BITS) */
+    uint8_t bark_tone;   /* 0..100 (Bark K4 TONE, 50=flat) */
+    uint8_t bark_rm_mix; /* 0..100 (ALGO Ring Mod mix) */
+    uint8_t bark_rm_freq;/* 0..100 (Bark P2 RM frequency) */
+    uint8_t bark_rm_wave;/* 0..100 (Bark P2 RM wave) */
+    uint8_t bark_flags;  /* bit0: Pre-Filter, bit1: RM Post-Dist */
+    /* Per-track LFO */
     uint8_t lfo_wave;    /* LW_* */
     uint8_t lfo_dest;    /* LD_* */
     uint8_t lfo_rate;    /* 0..100 */
     int8_t  lfo_depth;   /* -100..+100 */
     uint8_t lfo_mode;    /* LMODE_* */
+    /* Mixer & Sequencer */
     uint8_t level;       /* 0..100 */
     int8_t  pan;         /* -50..+50 */
     uint8_t send_a;      /* 0..100 */
@@ -290,7 +331,6 @@ typedef struct {
     uint8_t  swing;      /* 50..75 (%) */
     uint8_t  clock_src;  /* 0=INT, 1=MIDI, 2=TRS */
     uint8_t  midi_ch;    /* 0=OMNI, 1..16 */
-    uint8_t  bright;     /* 10..100 */
     uint8_t  visuals;    /* 0=LIVE, 1=STILL */
     uint8_t  large_ui;   /* 0/1 */
 } glo_cfg_t;
@@ -384,13 +424,27 @@ static inline void track_set_default(track_cfg_t *t, uint8_t mch, uint8_t sub, u
     t->sub = sub;
     t->base_note = base_note;
     t->k[0] = 50; t->k[1] = 50; t->k[2] = 50; t->k[3] = 35;
+    t->env_mode = EMODE_AHD;
+    t->atk = 0;
+    t->hold = 0;
+    t->decay = 60;
+    t->env_curve = 25;
+    t->choke = 0;
     t->flt_type = FLT_LP24;
     t->cutoff = 100;
     t->reso = 0;
-    t->decay = 60;
-    t->drive_type = DRV_TUBE;
-    t->drive = 0;
     t->flt_env = 50;
+    t->flt_dec = 45;
+    t->flt_keytrk = 0;
+    t->bark_mode = BARK_BYPASS;
+    t->drive = 0;
+    t->bark_level = 85;
+    t->bark_bias = 0;
+    t->bark_tone = 50;
+    t->bark_rm_mix = 0;
+    t->bark_rm_freq = 42;
+    t->bark_rm_wave = 0;
+    t->bark_flags = 0;
     t->lfo_wave = LW_TRI;
     t->lfo_dest = LD_NONE;
     t->lfo_rate = 35;
@@ -444,7 +498,7 @@ static inline void flare_load_factory(pattern_t *p, int idx)
     /* Default 8-track kit: BD, SD, FM PERC, CHH, SILKY RIDE, RAINS, DRYAD BASS, SWARMZ/RINGY */
     track_set_default(&p->trk[0], MCH_LXR_DRUM, 0, 36);
     p->trk[0].k[0] = 68; p->trk[0].k[1] = 24; p->trk[0].k[2] = 28; p->trk[0].k[3] = 45;
-    p->trk[0].decay = 58; p->trk[0].drive = 34; p->trk[0].level = 92;
+    p->trk[0].decay = 58; p->trk[0].bark_mode = BARK_DRYAD; p->trk[0].drive = 28; p->trk[0].level = 92;
 
     track_set_default(&p->trk[1], MCH_LXR_SNARE, 0, 48);
     p->trk[1].k[0] = 62; p->trk[1].k[1] = 58; p->trk[1].k[2] = 48; p->trk[1].k[3] = 44;
@@ -468,8 +522,8 @@ static inline void flare_load_factory(pattern_t *p, int idx)
 
     track_set_default(&p->trk[6], MCH_DRYAD, 0, 36);
     p->trk[6].k[0] = 35; p->trk[6].k[1] = 52; p->trk[6].k[2] = 45; p->trk[6].k[3] = 48;
-    p->trk[6].cutoff = 54; p->trk[6].reso = 38; p->trk[6].flt_env = 74; p->trk[6].decay = 52;
-    p->trk[6].drive = 48; p->trk[6].send_b = 14; p->trk[6].level = 78;
+    p->trk[6].cutoff = 54; p->trk[6].reso = 38; p->trk[6].flt_env = 74; p->trk[6].flt_dec = 42; p->trk[6].decay = 52;
+    p->trk[6].bark_mode = BARK_DRYAD; p->trk[6].drive = 42; p->trk[6].send_b = 14; p->trk[6].level = 78;
 
     track_set_default(&p->trk[7], MCH_SWARMZ, 0, 57);
     p->trk[7].k[0] = 38; p->trk[7].k[1] = 54; p->trk[7].k[2] = 44; p->trk[7].k[3] = 22;
@@ -515,7 +569,7 @@ static inline void flare_load_factory(pattern_t *p, int idx)
         p->trk[3].sub = 7; /* 909 CHH */
         p->trk[4].sub = 8; /* 909 OHH */
         p->trk[5].machine = MCH_LXR_CYM; p->trk[5].k[0] = 64; p->trk[5].k[1] = 78; p->trk[5].k[2] = 72;
-        p->trk[6].machine = MCH_PL_VA; p->trk[6].cutoff = 42; p->trk[6].reso = 68; p->trk[6].drive = 72;
+        p->trk[6].machine = MCH_PL_VA; p->trk[6].cutoff = 42; p->trk[6].reso = 68; p->trk[6].bark_mode = BARK_SCURVE; p->trk[6].drive = 72;
         p->trk[7].machine = MCH_TRYAD; p->trk[7].base_note = 48;
         p->fx.mst_drive = 52; p->fx.mst_thresh = 54;
         for (i = 0; i < 16; i += 4) step_put(p, 0, (uint8_t)i, 124, 34);

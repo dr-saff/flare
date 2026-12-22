@@ -900,3 +900,147 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_cloudy_loop_fl(float p
         cv_line(hx, cy + hmax - 4, hx, cy + hmax, C_GRAY);
     }
 }
+
+/* =================================================== BARK DISTORT (VERBATIM CRESCENT) === */
+static APP_MINSIZE __attribute__((noinline)) void draw_fx_bark_fl(uint8_t dt, float k0, float level, float k2,
+                                                                  float live_in)
+{
+    const int32_t cy = (FX_VIZ_Y0 + FX_VIZ_Y1) / 2;
+    const int32_t bw = 96, bh = 96;
+    const int32_t bx0 = FX_VIZ_X0, by0 = cy - bh / 2;
+    const int32_t bcx = bx0 + bw / 2, bcy = cy, bhalf = bw / 2 - 4;
+    const int32_t wx0 = bx0 + bw + 10, wx1 = FX_VIZ_X1, ww = wx1 - wx0, wh = bh / 2 - 2;
+    float mix = (dt == BARK_BYPASS) ? 0.0f : 1.0f;
+    float phase, amp;
+    int32_t i, px = 0, py = 0, rail;
+
+    /* Left: true-square transfer box with diagonal unity line + live operating dot */
+    outline(bx0, by0, bw, bh, C_LINE);
+    cv_line(bx0 + 1, bcy, bx0 + bw - 2, bcy, C_LINE);
+    cv_line(bcx, by0 + 1, bcx, by0 + bh - 2, C_LINE);
+    cv_line(bcx - bhalf, bcy + bhalf, bcx + bhalf, bcy - bhalf, C_DIM);
+
+    for (i = 0; i <= 48; i++) {
+        float x = -1.0f + 2.0f * (float)i / 48.0f;
+        float y = x * (1.0f - mix) + fl_bark_shape(dt, x, k0, k2) * level * mix;
+        int32_t sx = bcx + pv_irnd(x * (float)bhalf);
+        int32_t sy = bcy - pv_irnd(fm_clampf(y, -1.0f, 1.0f) * (float)bhalf);
+        if (i > 0) {
+            uint16_t col = (fl_bark_overdriven(dt, x, k0, k2) && mix > 0.05f) ? CR_GREEN : CR_YELLOW;
+            cv_line(px, py, sx, sy, col);
+        }
+        px = sx; py = sy;
+    }
+
+    {
+        float dx = live_in > 0.015f ? fm_clampf(live_in, 0.0f, 1.0f) : 0.55f;
+        float dy = dx * (1.0f - mix) + fl_bark_shape(dt, dx, k0, k2) * level * mix;
+        int32_t sx = bcx + pv_irnd(dx * (float)bhalf);
+        int32_t sy = bcy - pv_irnd(fm_clampf(dy, -1.0f, 1.0f) * (float)bhalf);
+        uint16_t dc = live_in > 0.015f ? CR_GREEN : CR_GREEN_DIM;
+        int32_t ox, oy;
+        for (oy = -1; oy <= 1; oy++)
+            for (ox = -1; ox <= 1; ox++)
+                fx_pset(sx + ox, sy + oy, dc);
+        if (live_in > 0.015f) fx_pset(sx, sy, CR_WHITE);
+    }
+
+    /* Right: zero line + dashed LEVEL ceiling rails */
+    cv_line(wx0, cy, wx1, cy, C_LINE);
+    rail = pv_irnd(level * (float)wh);
+    if (rail > 1) {
+        for (i = wx0; i <= wx1; i += 6) {
+            int32_t j;
+            for (j = 0; j < 3 && i + j <= wx1; j++) {
+                fx_pset(i + j, cy - rail, C_DIM);
+                fx_pset(i + j, cy + rail, C_DIM);
+            }
+        }
+    }
+
+    phase = (live_in > 0.015f && !glo.visuals) ? ((float)(plat_ms() % 4000u) * 0.001f * FM_TWO_PI * 1.25f) : 0.0f;
+    amp = live_in > 0.015f ? (0.45f + 0.55f * fm_clampf(live_in, 0.0f, 1.0f)) : 0.94f;
+
+    /* Dry reference wave (dim orange) */
+    for (i = 0; i <= ww; i += 2) {
+        float u = (float)i / (float)ww;
+        float dry = amp * (0.76f * fm_sinf(FM_TWO_PI * 2.0f * u + phase) +
+                           0.24f * fm_sinf(FM_TWO_PI * 4.0f * u + phase));
+        int32_t sx = wx0 + i;
+        int32_t sy = cy - pv_irnd(fm_clampf(dry, -1.05f, 1.05f) * (float)wh);
+        if (i > 0) cv_line(px, py, sx, sy, CR_YELLOW_DIM);
+        px = sx; py = sy;
+    }
+
+    /* Wet processed wave: FL_ORANGE normally, FL_YELLOW wherever drive/fold/shred/crush bites */
+    {
+        float hold_px = (dt == BARK_CRUSH && k0 >= 0.01f) ? (1.0f + k0 * k0 * 14.0f) : 1.0f;
+        int32_t step = (dt == BARK_CRUSH || dt == BARK_SHRED || dt == BARK_FOLD) ? 1 : 2;
+        for (i = 0; i <= ww; i += step) {
+            float u = (float)i / (float)ww;
+            float dry = amp * (0.76f * fm_sinf(FM_TWO_PI * 2.0f * u + phase) +
+                               0.24f * fm_sinf(FM_TWO_PI * 4.0f * u + phase));
+            float src = dry;
+            float shaped, wet;
+            int32_t sx = wx0 + i, sy;
+            if (dt == BARK_CRUSH && hold_px > 1.2f) {
+                float u_q = (fm_floorf((float)i / hold_px) * hold_px) / (float)ww;
+                src = amp * (0.76f * fm_sinf(FM_TWO_PI * 2.0f * u_q + phase) +
+                             0.24f * fm_sinf(FM_TWO_PI * 4.0f * u_q + phase));
+            }
+            shaped = fl_bark_shape(dt, src, k0, k2);
+            wet = dry * (1.0f - mix) + shaped * level * mix;
+            sy = cy - pv_irnd(fm_clampf(wet, -1.05f, 1.05f) * (float)wh);
+            if (i > 0) {
+                uint16_t col = (fl_bark_overdriven(dt, src, k0, k2) && mix > 0.05f) ? CR_GREEN : CR_YELLOW;
+                cv_line(px, py, sx, sy, col);
+            }
+            px = sx; py = sy;
+        }
+    }
+}
+
+/* =================================================== AMP ENVELOPE (VERBATIM CRESCENT CURVE) === */
+static float fl_env_curve_eval(float t, float shape01)
+{
+    float c_mix = (shape01 - 0.5f) * 2.0f;
+    float t2 = t * t;
+    return (c_mix < 0.0f) ? (t + (-c_mix) * (t2 - t))
+                          : (t + c_mix * ((2.0f * t - t2) - t));
+}
+
+static void draw_env_seg_fl(int32_t x0, int32_t y0, int32_t x1, int32_t y1, float shape01, uint16_t col)
+{
+    int32_t px = x0, py = y0, i;
+    for (i = 1; i <= 10; i++) {
+        float t = (float)i * 0.1f;
+        float f = fl_env_curve_eval(t, shape01);
+        int32_t x = x0 + (int32_t)((float)(x1 - x0) * t);
+        int32_t y = y0 + (int32_t)((float)(y1 - y0) * f);
+        cv_line(px, py, x, y, col);
+        px = x; py = y;
+    }
+}
+
+static APP_MINSIZE __attribute__((noinline)) void draw_env_ahd_fl(uint8_t emode, float atk01, float hold01,
+                                                                  float dec01, float curve01, float live_env)
+{
+    const int32_t x0 = 12, y0 = 42, y1 = 158;
+    float wa = 2.0f + atk01 * atk01 * 68.0f;
+    float wh = (emode == EMODE_AHD) ? (hold01 * 56.0f) : (emode == EMODE_GATE ? 42.0f : 0.0f);
+    float wd = 16.0f + dec01 * 90.0f;
+    int32_t xa = x0 + pv_irnd(wa);
+    int32_t xh = xa + pv_irnd(wh);
+    int32_t xd = xh + pv_irnd(wd);
+    if (xd > 228) xd = 228;
+    cv_line(x0, y1, 228, y1, C_LINE);
+    if (wa <= 4.0f) cv_line(x0, y1, xa, y0, CR_YELLOW);
+    else draw_env_seg_fl(x0, y1, xa, y0, curve01, CR_YELLOW);
+    if (xh > xa) cv_line(xa, y0, xh, y0, emode == EMODE_GATE ? CR_GREEN : CR_YELLOW);
+    draw_env_seg_fl(xh, y0, xd, y1, 1.0f - curve01, CR_YELLOW);
+    if (live_env > 0.01f) {
+        int32_t ly = y1 - pv_irnd(fm_clampf(live_env, 0.0f, 1.0f) * (float)(y1 - y0));
+        cv_line(x0, ly, 228, ly, CR_YELLOW_DIM);
+        cv_rect(xa - 2, ly - 2, 5, 5, CR_GREEN);
+    }
+}

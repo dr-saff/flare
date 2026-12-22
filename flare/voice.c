@@ -26,6 +26,8 @@ typedef struct {
     uint8_t  k[4];
     uint8_t  sub;
     uint8_t  cutoff, reso, decay, drive;
+    uint8_t  flt_env, flt_dec, atk, hold;
+    uint8_t  bark_level, bark_bias, bark_tone, bark_rm;
     uint8_t  level, send_a, send_b;
     int8_t   pan;
     uint8_t  lfo_rate;
@@ -41,15 +43,22 @@ typedef struct {
     uint8_t  sounding;
     float    note_f;
     float    vel;
+    /* Per-track AMP Envelope (AD/AHD/GATE) & dedicated Filter Envelope */
     float    env_amp;
     float    env_amp_mul;
     float    env_atk_rate;
-    uint8_t  in_atk;
+    uint32_t env_hold_left;
+    uint8_t  env_stage; /* 0=off, 1=atk, 2=hold/gate, 3=decay */
+    float    env_flt;
+    float    env_flt_mul;
     float    choke_gain;
     /* Per-track ZDF SVF (2 cascaded stages for LP24) */
     float    s1_ic1, s1_ic2;
     float    s2_ic1, s2_ic2;
+    /* Per-track Crescent BARK state (28 bytes/track!) */
+    float    bark_hp1, bark_hp2, bark_lp;
     float    crush_hold, crush_cnt;
+    float    bark_sag, rm_ph;
     /* Per-track LFO */
     float    lfo_ph;
     float    lfo_val;
@@ -228,6 +237,14 @@ static void load_step_locks(trk_lock_state_t *lk, const pattern_t *pat, int t, i
     lk->send_b    = c->send_b;
     lk->lfo_rate  = c->lfo_rate;
     lk->lfo_depth = c->lfo_depth;
+    lk->flt_env   = c->flt_env;
+    lk->flt_dec   = c->flt_dec;
+    lk->atk       = c->atk;
+    lk->hold      = c->hold;
+    lk->bark_level= c->bark_level;
+    lk->bark_bias = c->bark_bias;
+    lk->bark_tone = c->bark_tone;
+    lk->bark_rm   = c->bark_rm_mix;
     if (step_idx < 0) return;
     if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_TUNE, &v))      lk->tune = v;
     if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_K1, &v))        lk->k[0] = (uint8_t)v;
@@ -245,6 +262,14 @@ static void load_step_locks(trk_lock_state_t *lk, const pattern_t *pat, int t, i
     if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_SEND_B, &v))    lk->send_b = (uint8_t)v;
     if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_LFO_RATE, &v))  lk->lfo_rate = (uint8_t)v;
     if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_LFO_DEPTH, &v)) lk->lfo_depth = v;
+    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_FLT_ENV, &v))   lk->flt_env = (uint8_t)v;
+    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_FLT_DEC, &v))   lk->flt_dec = (uint8_t)v;
+    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_ATK, &v))       lk->atk = (uint8_t)v;
+    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_HOLD, &v))      lk->hold = (uint8_t)v;
+    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_BARK_LVL, &v))  lk->bark_level = (uint8_t)v;
+    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_BARK_BIAS, &v)) lk->bark_bias = (uint8_t)v;
+    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_BARK_TONE, &v)) lk->bark_tone = (uint8_t)v;
+    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_BARK_RM, &v))   lk->bark_rm = (uint8_t)v;
 }
 
 void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, int step_idx)
@@ -263,6 +288,7 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
                 trk_rt[o].choke_gain = 0.0f;
                 trk_rt[o].sounding = 0;
                 trk_rt[o].env_amp = 0.0f;
+                trk_rt[o].env_stage = 0u;
             }
         }
     }
@@ -270,7 +296,6 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     load_step_locks(&r->lk, pat, trk, step_idx);
     float n_st = note_st + (float)r->lk.tune;
     if (r->cur_mch == MCH_SAMPLE) {
-        /* For SAMPLE, K1 is fine/coarse tune centered at 50 (-12..+12 st) */
         n_st += ((float)r->lk.k[0] - 50.0f) * 0.24f;
     }
     r->note_f = fl_clamp(n_st, 12.0f, 116.0f);
@@ -280,18 +305,35 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     r->gate = 1;
     r->sounding = 1;
     r->choke_gain = 1.0f;
-    if (c->atk <= 2u) {
-        r->in_atk = 0;
+
+    /* AMP Envelope (AD / AHD / GATE) */
+    uint8_t atk_u = r->lk.atk;
+    uint8_t hold_u = (c->env_mode == EMODE_AHD) ? r->lk.hold : 0u;
+    float hold_s = (hold_u > 0u) ? (((float)hold_u * 0.01f) * ((float)hold_u * 0.01f) * 0.90f) : 0.0f;
+    r->env_hold_left = (uint32_t)(hold_s * 44100.0f);
+    if (atk_u <= 1u) {
         r->env_amp = 1.0f;
+        r->env_atk_rate = 1.0f;
+        r->env_stage = (r->env_hold_left > 0u || c->env_mode == EMODE_GATE) ? 2u : 3u;
     } else {
-        float atk_s = 0.002f + ((float)c->atk * 0.01f) * ((float)c->atk * 0.01f) * 0.35f;
+        float a01 = (float)atk_u * 0.01f;
+        float atk_s = 0.002f + a01 * a01 * 1.40f;
         r->env_atk_rate = 1.0f / (atk_s * 44100.0f);
-        r->in_atk = 1;
+        r->env_stage = 1u;
         r->env_amp = 0.0f;
     }
     float dec01 = (float)r->lk.decay * 0.01f;
-    float dec_s = 0.025f + dec01 * dec01 * 2.40f;
+    float dec_s = 0.025f + dec01 * dec01 * 3.20f;
     r->env_amp_mul = 1.0f - (1.0f / (dec_s * 44100.0f));
+
+    /* Dedicated Filter Envelope (stepped every 8 samples) */
+    r->env_flt = 1.0f;
+    {
+        float fd01 = (float)r->lk.flt_dec * 0.01f;
+        float fd_s = 0.015f + fd01 * fd01 * 2.20f;
+        r->env_flt_mul = 1.0f - (8.0f / (fd_s * 44100.0f));
+        if (r->env_flt_mul < 0.5f) r->env_flt_mul = 0.5f;
+    }
 
     if (c->lfo_mode == LMODE_TRIG || c->lfo_mode == LMODE_ONE) {
         r->lfo_ph = 0.0f;
@@ -349,9 +391,16 @@ void voice_panic(void)
         trk_rt[t].sounding = 0;
         trk_rt[t].gate = 0;
         trk_rt[t].env_amp = 0.0f;
+        trk_rt[t].env_flt = 0.0f;
+        trk_rt[t].env_stage = 0u;
+        trk_rt[t].env_hold_left = 0u;
         trk_rt[t].s1_ic1 = trk_rt[t].s1_ic2 = 0.0f;
         trk_rt[t].s2_ic1 = trk_rt[t].s2_ic2 = 0.0f;
+        trk_rt[t].bark_hp1 = trk_rt[t].bark_hp2 = trk_rt[t].bark_lp = 0.0f;
+        trk_rt[t].bark_sag = 0.0f;
         g_vviz.peak[t] = 0.0f;
+        g_vviz.env_amp[t] = 0.0f;
+        g_vviz.env_flt[t] = 0.0f;
     }
     g_vviz.active_mask = 0u;
 }
@@ -396,32 +445,229 @@ static inline float fl_finite(float x)
     return x;
 }
 
-static inline float apply_track_drive(float x, uint8_t dtype, float drv01, float drv_gain,
-                                      float drv_inv_comp, float crush_step, float crush_q,
-                                      float crush_inv_q, trk_rt_t *r)
+/* ---- Crescent BARK Per-Track Insert DSP (28 B/track state, 0% CPU when BYPASS) ---- */
+static inline float bark_soft_clip(float x)
 {
-    if (drv01 <= 0.01f) return x;
-    if (dtype == DRV_CRUSH) {
-        r->crush_cnt += 1.0f;
-        if (r->crush_cnt >= crush_step) {
-            r->crush_cnt -= crush_step;
-            r->crush_hold = (float)(int32_t)(x * crush_q) * crush_inv_q;
+    float ax = fm_fabsf(x);
+    if (ax < 2.5f) return x * (1.0f - ax * (0.32f - 0.032f * ax));
+    return (x > 0.0f) ? 1.0f : ((x < 0.0f) ? -1.0f : 0.0f);
+}
+
+static inline float bark_tri_fold(float xf)
+{
+    float y = fm_fabsf(xf + 1.0f);
+    y -= 4.0f * fm_floorf(y * 0.25f);
+    return y <= 2.0f ? (y - 1.0f) : (3.0f - y);
+}
+
+static float bark_drive_gain(uint8_t mode, float k0)
+{
+    switch (mode) {
+    case BARK_HARD:  return fm_exp2f(k0 * 6.5f);
+    case BARK_FOLD:  return fm_exp2f(k0 * 5.2f);
+    case BARK_TRI:   return fm_exp2f(k0 * 5.5f);
+    case BARK_SHRED: return fm_exp2f(k0 * 5.8f);
+    case BARK_DRYAD: return 1.0f + 3.0f * k0 + 5.2f * k0 * k0;
+    default:         return fm_exp2f(k0 * 6.0f); /* BARK_SCURVE */
+    }
+}
+
+static float bark_curve(uint8_t mode, float v)
+{
+    switch (mode) {
+    case BARK_HARD:
+        return fl_clamp(v, -1.0f, 1.0f);
+    case BARK_FOLD: {
+        float t = (v + 1.0f) * 0.25f;
+        t -= fm_floorf(t);
+        return 1.0f - 4.0f * fm_fabsf(t - 0.5f);
+    }
+    case BARK_TRI: {
+        float av = fm_fabsf(v);
+        if (av <= 1.0f) return v;
+        if (av < 2.0f) return v > 0.0f ? (2.0f - av) : (av - 2.0f);
+        return 0.0f;
+    }
+    case BARK_SHRED: {
+        float av = fm_fabsf(v);
+        if (av <= 0.65f) return v;
+        {
+            float w = v * 0.5f + 0.5f;
+            float saw = 2.0f * (w - fm_floorf(w)) - 1.0f;
+            float blend = fl_clamp((av - 0.65f) * 1.4f, 0.0f, 1.0f);
+            return bark_soft_clip(v) * (1.0f - 0.85f * blend) + saw * (0.85f * blend);
         }
-        return r->crush_hold;
     }
-    float y = x * drv_gain;
-    if (dtype == DRV_TUBE) {
-        /* Warm asymmetric tube triode bias */
-        y = fl_tanh(y + 0.18f * drv01) - 0.14f * drv01;
-    } else if (dtype == DRV_BITE) {
-        /* Hard fold / fuzz edge (division-free cubic wavefold) */
-        float c = fl_clamp(y, -1.5f, 1.5f);
-        y = fl_tanh(y * 1.4f) + 0.25f * drv01 * (c - 0.37f * c * c * c);
-    } else {
-        /* Tape soft saturation */
-        y = fl_tanh(y);
+    default: /* BARK_SCURVE */
+        return bark_soft_clip(v);
     }
-    return y * drv_inv_comp;
+}
+
+float fl_bark_shape(uint8_t mode, float x, float k0, float k2)
+{
+    if (mode == BARK_BYPASS) return fl_clamp(x, -1.0f, 1.0f);
+    if (mode == BARK_DRYAD) {
+        if (k0 < 0.005f && k2 < 0.005f) return x;
+        float d = bark_drive_gain(BARK_DRYAD, k0);
+        float bias = 0.34f * k0 + 0.14f * k2;
+        float dc = bark_soft_clip(bias);
+        float dr = x * d;
+        float tri = bark_soft_clip(dr + bias) - dc;
+        float fmix = fl_clamp(0.18f * k0 * k0 + 0.72f * k2, 0.0f, 0.85f);
+        float fld = fmix > 0.005f ? bark_soft_clip(bark_tri_fold(dr * 0.55f) * 1.45f) : 0.0f;
+        float norm = 1.0f - 0.28f * fm_fabsf(dc);
+        return bark_soft_clip((tri * (1.0f - 0.52f * fmix) + fld * (0.78f * fmix)) * norm);
+    }
+    if (mode == BARK_CRUSH) {
+        if (k2 < 0.01f) return fl_clamp(x, -1.0f, 1.0f);
+        float bits = 16.0f * fm_exp2f(-k2 * 3.8f);
+        float c_gain = 1.0f + k2 * 3.0f;
+        float levels = fm_exp2f(bits - 1.0f);
+        float xs = fl_clamp(x * c_gain, -1.0f, 1.0f);
+        return fl_clamp(fm_floorf(xs * levels + 0.5f) / levels, -1.0f, 1.0f);
+    }
+    {
+        float d = bark_drive_gain(mode, k0);
+        if (k2 <= 0.005f) return bark_curve(mode, x * d);
+        float b = 0.45f * k2;
+        return fl_clamp(bark_curve(mode, x * d + b) - bark_curve(mode, b), -1.0f, 1.0f);
+    }
+}
+
+int fl_bark_overdriven(uint8_t mode, float x, float k0, float k2)
+{
+    float ax = fm_fabsf(x);
+    if (mode == BARK_BYPASS) return 0;
+    if (mode == BARK_CRUSH) return k0 >= 0.02f || k2 >= 0.02f;
+    {
+        float d = bark_drive_gain(mode, k0);
+        switch (mode) {
+        case BARK_HARD:  return ax * d >= 0.98f;
+        case BARK_FOLD:  return ax * d > 1.0f;
+        case BARK_TRI:   return ax * d > 1.0f;
+        case BARK_SHRED: return ax * d > 0.65f;
+        case BARK_DRYAD: return (k0 >= 0.02f || k2 >= 0.02f) && (ax * d > 0.72f || k2 > 0.25f);
+        default:         return ax * d > 1.15f;
+        }
+    }
+}
+
+static inline float bark_rm_sample(float x, float ph, float wave01)
+{
+    /* Morph SIN (parabolic fast sine) -> TRI -> SQR */
+    float tri = 1.0f - 4.0f * fm_fabsf(ph - 0.5f);
+    float s = tri * (1.2732f - 0.2732f * fm_fabsf(tri)); /* smooth sine approx, 0 trig calls */
+    float sq = ph < 0.5f ? 1.0f : -1.0f;
+    float car = (wave01 < 0.5f) ? (s + (tri - s) * (wave01 * 2.0f))
+                                : (tri + (sq - tri) * ((wave01 - 0.5f) * 2.0f));
+    return x * car;
+}
+
+static void bark_process_track(trk_rt_t *__restrict r, uint8_t mode, float k0, float lvl, float k2,
+                               float tone, float rm_mix, float rm_freq01, float rm_wave,
+                               int rm_post, float *__restrict buf, uint32_t n)
+{
+    uint32_t i;
+    int has_rm = rm_mix > 0.005f;
+    float rm_inc = has_rm ? (20.0f * fm_exp2f(rm_freq01 * 7.6438f) * (1.0f / 44100.0f)) : 0.0f;
+    if (has_rm && !rm_post) {
+        float ph = r->rm_ph;
+        for (i = 0; i < n; i++) {
+            float x = buf[i];
+            buf[i] = x + (bark_rm_sample(x, ph, rm_wave) - x) * rm_mix;
+            ph += rm_inc;
+            if (ph >= 1.0f) ph -= fm_floorf(ph);
+        }
+        r->rm_ph = ph;
+    }
+
+    if (mode != BARK_BYPASS) {
+        int do_hp = (tone > 0.55f);
+        int do_lp = (tone < 0.45f);
+        float tone_a = 0.0f;
+        if (do_lp) {
+            float hz = 420.0f * fm_exp2f((tone / 0.45f) * 5.4f);
+            tone_a = fl_clamp(1.0f - fm_exp2f(-hz * (FM_TWO_PI * 1.442695f / 44100.0f)), 0.01f, 0.99f);
+        } else if (do_hp) {
+            float hz = 30.0f * fm_exp2f(((tone - 0.55f) / 0.45f) * 6.5f);
+            tone_a = fl_clamp(1.0f - fm_exp2f(-hz * (FM_TWO_PI * 1.442695f / 44100.0f)), 0.002f, 0.92f);
+        }
+        float drive = bark_drive_gain(mode, k0);
+        int has_asym = (mode != BARK_DRYAD && mode != BARK_CRUSH && k2 > 0.005f);
+        float asym_b = 0.45f * k2;
+        float asym_dc = has_asym ? bark_curve(mode, asym_b) : 0.0f;
+        float d_bias = 0.34f * k0 + 0.14f * k2;
+        float d_dc = bark_soft_clip(d_bias);
+        float d_fmix = fl_clamp(0.18f * k0 * k0 + 0.72f * k2, 0.0f, 0.85f);
+        float d_norm = 1.0f - 0.28f * fm_fabsf(d_dc);
+        float d_wtri = (1.0f - 0.52f * d_fmix) * d_norm;
+        float d_wfld = (0.78f * d_fmix) * d_norm;
+        int d_has_fld = d_fmix > 0.005f;
+        int dryad_clean = (k0 < 0.005f && k2 < 0.005f);
+        float c_step = (mode == BARK_CRUSH && k0 >= 0.01f) ? fm_exp2f(-k0 * 8.2f) : 1.0f;
+        float c_gain = 1.0f + k2 * 3.0f;
+        float c_levels = (mode == BARK_CRUSH && k2 >= 0.01f) ? fm_exp2f(16.0f * fm_exp2f(-k2 * 3.8f) - 1.0f) : 0.0f;
+        float c_inv_levels = c_levels > 0.0f ? (1.0f / c_levels) : 0.0f;
+
+        float hp1 = r->bark_hp1, hp2 = r->bark_hp2, lp = r->bark_lp;
+        float cph = r->crush_cnt, chold = r->crush_hold, sag = r->bark_sag;
+
+        for (i = 0; i < n; i++) {
+            float x = buf[i], wet;
+            if (do_hp) {
+                hp1 += tone_a * (x - hp1); x -= hp1;
+                hp2 += tone_a * (x - hp2); x -= hp2;
+            }
+            if (mode == BARK_DRYAD) {
+                if (dryad_clean) {
+                    wet = x;
+                } else {
+                    float ax = fm_fabsf(x);
+                    sag += (ax > sag ? 0.012f : 0.0005f) * (ax - sag);
+                    float sc = sag > 1.2f ? 1.2f : (sag < 0.0f ? 0.0f : sag);
+                    float dr = x * drive * (1.0f - 0.28f * sc);
+                    float tri = bark_soft_clip(dr + d_bias) - d_dc;
+                    float fld = d_has_fld ? bark_soft_clip(bark_tri_fold(dr * 0.55f) * 1.45f) : 0.0f;
+                    wet = bark_soft_clip(tri * d_wtri + fld * d_wfld);
+                }
+            } else if (mode == BARK_CRUSH) {
+                cph += c_step;
+                if (cph >= 1.0f) {
+                    cph -= 1.0f;
+                    if (cph >= 1.0f) cph = 0.0f;
+                    if (c_levels <= 0.0f) {
+                        chold = fl_clamp(x, -1.0f, 1.0f);
+                    } else {
+                        float xs = fl_clamp(x * c_gain, -1.0f, 1.0f);
+                        chold = fl_clamp(fm_floorf(xs * c_levels + 0.5f) * c_inv_levels, -1.0f, 1.0f);
+                    }
+                }
+                wet = chold;
+            } else if (has_asym) {
+                wet = fl_clamp(bark_curve(mode, x * drive + asym_b) - asym_dc, -1.0f, 1.0f);
+            } else {
+                wet = bark_curve(mode, x * drive);
+            }
+            if (do_lp) {
+                lp += tone_a * (wet - lp);
+                wet = lp;
+            }
+            buf[i] = wet * lvl;
+        }
+        r->bark_hp1 = fl_finite(hp1); r->bark_hp2 = fl_finite(hp2); r->bark_lp = fl_finite(lp);
+        r->crush_cnt = cph; r->crush_hold = fl_finite(chold); r->bark_sag = fl_finite(sag);
+    }
+
+    if (has_rm && rm_post) {
+        float ph = r->rm_ph;
+        for (i = 0; i < n; i++) {
+            float x = buf[i];
+            buf[i] = x + (bark_rm_sample(x, ph, rm_wave) - x) * rm_mix;
+            ph += rm_inc;
+            if (ph >= 1.0f) ph -= fm_floorf(ph);
+        }
+        r->rm_ph = ph;
+    }
 }
 
 /* Estimated AC7911B Core CPU weight (%) per machine for dynamic Core 1 / Core 2 balancing */
@@ -667,39 +913,100 @@ void voice_render_mask(const pattern_t *pat, uint8_t trk_mask, int sel_trk, floa
             memset(v_tmp, 0, n * sizeof(float));
         }
 
-        /* 2. Amplitude Envelope (clean release for non-self-enveloped & gentle decay gate for Dryad/Tryad/Ringy) */
+        /* 2. Per-track AMP Envelope (AD / AHD / GATE with Attack, Hold, Decay, Curve) */
         int self_enveloped = mch_is_lxr(r->cur_mch) || (r->cur_mch == MCH_SAMPLE) ||
                              r->cur_mch == MCH_PL_BD || r->cur_mch == MCH_PL_SD ||
                              r->cur_mch == MCH_PL_HH;
+        uint8_t emode = c->env_mode;
+        float curve01 = (float)c->env_curve * 0.01f;
+        /* Apply full AMP envelope to melodic/synth engines AND to drum/sample tracks whenever user shapes atk/decay/gate */
+        int shape_amp = (!self_enveloped) || (r->env_stage == 1u) || (emode == EMODE_GATE) ||
+                        ((lk->valid ? lk->decay : c->decay) < 96u) || (c->hold > 0u);
         {
             float ea = r->env_amp, emul = r->env_amp_mul, eatk = r->env_atk_rate, vel = r->vel;
-            uint8_t in_a = r->in_atk;
-            if (!self_enveloped) {
+            uint8_t stg = r->env_stage; /* 0=off, 1=atk, 2=hold/gate, 3=decay */
+            uint32_t hleft = r->env_hold_left;
+            if (shape_amp) {
+                float vel_g = self_enveloped ? 1.0f : vel;
+                int do_curve = (curve01 < 0.44f || curve01 > 0.56f);
+                float c_mix = (curve01 - 0.5f) * 2.0f; /* -1 = snappy EXP, 0 = LIN, +1 = plush LOG */
                 for (i = 0; i < n; i++) {
-                    if (in_a) { ea += eatk; if (ea >= 1.0f) { ea = 1.0f; in_a = 0; } }
-                    else      { ea *= emul; }
-                    v_tmp[i] *= ea * vel;
+                    if (stg == 1u) {
+                        ea += eatk;
+                        if (ea >= 1.0f) {
+                            ea = 1.0f;
+                            stg = (hleft > 0u || emode == EMODE_GATE) ? 2u : 3u;
+                        }
+                    } else if (stg == 2u) {
+                        if (emode == EMODE_GATE) {
+                            if (!r->gate) stg = 3u;
+                        } else if (hleft > 0u) {
+                            hleft--;
+                            if (hleft == 0u) stg = 3u;
+                        } else {
+                            stg = 3u;
+                        }
+                    } else if (stg == 3u) {
+                        ea *= emul;
+                    } else {
+                        ea = 0.0f;
+                    }
+                    float g = ea;
+                    if (do_curve) {
+                        /* Fast division-free curve shaper: EXP (g*g) <-> LIN (g) <-> LOG (2g - g*g) */
+                        float g2 = g * g;
+                        g = (c_mix < 0.0f) ? (g + (-c_mix) * (g2 - g))
+                                           : (g + c_mix * ((2.0f * g - g2) - g));
+                    }
+                    v_tmp[i] *= g * vel_g;
                 }
-                if (!in_a && ea < 0.0005f) r->sounding = 0;
-            } else if (in_a) {
-                for (i = 0; i < n; i++) {
-                    if (in_a) { ea += eatk; if (ea >= 1.0f) { ea = 1.0f; in_a = 0; } }
-                    v_tmp[i] *= ea;
+                if (stg == 3u && ea < 0.0005f) {
+                    ea = 0.0f;
+                    stg = 0u;
+                    r->sounding = 0;
                 }
             }
             r->env_amp = ea;
-            r->in_atk = in_a;
+            r->env_stage = stg;
+            r->env_hold_left = hleft;
+            g_vviz.env_amp[t] = ea;
         }
 
-        /* 3. Per-track Filter (ZERO-COST BYPASS when wide open; block-rate coefs when flt_env == 50!) */
-        float flt_env_amt = ((float)c->flt_env - 50.0f) * 0.015f;
+        /* Advance dedicated Filter Envelope (block-rate + live telemetry) */
+        {
+            float ef = r->env_flt;
+            uint32_t j;
+            for (j = 0u; j < n; j += 8u) ef *= r->env_flt_mul;
+            if (ef < 0.0005f) ef = 0.0f;
+            r->env_flt = ef;
+            g_vviz.env_flt[t] = ef;
+        }
+
+        /* Resolve BARK parameters (pre/post filter routing support) */
+        uint8_t bmode = c->bark_mode;
+        float b_lvl  = (float)(lk->valid ? lk->bark_level : c->bark_level) * 0.01f;
+        float b_bias = (float)(lk->valid ? lk->bark_bias  : c->bark_bias) * 0.01f;
+        float b_tone = (float)(lk->valid ? lk->bark_tone  : c->bark_tone) * 0.01f;
+        float b_rm   = (float)(lk->valid ? lk->bark_rm    : c->bark_rm_mix) * 0.01f;
+        int bark_on  = (bmode != BARK_BYPASS) || (b_rm > 0.005f);
+        int bark_pre = (c->bark_flags & 1u) != 0u;
+
+        if (bark_on && bark_pre) {
+            bark_process_track(r, bmode, drv01, b_lvl, b_bias, b_tone, b_rm,
+                               (float)c->bark_rm_freq * 0.01f, (float)c->bark_rm_wave * 0.01f,
+                               (c->bark_flags & 2u) != 0u, v_tmp, n);
+        }
+
+        /* 3. Per-track Filter (ZERO-COST BYPASS when wide open; dedicated Filter Env + Keytracking!) */
+        float flt_env_amt = ((float)(lk->valid ? lk->flt_env : c->flt_env) - 50.0f) * 0.016f;
+        float keytrk_off  = ((float)c->flt_keytrk * 0.01f) * ((r->note_f - 60.0f) * (1.0f / 48.0f));
         int has_fenv = (flt_env_amt > 0.01f || flt_env_amt < -0.01f);
         int flt_bypass = (c->flt_type == FLT_LP24 || c->flt_type == FLT_LP12) &&
-                         cut01 > 0.96f && res01 < 0.05f && !has_fenv;
+                         cut01 > 0.96f && res01 < 0.05f && !has_fenv && c->flt_keytrk == 0u;
         if (!flt_bypass) {
             float q_damp = 1.95f - res01 * 1.75f;
             if (q_damp < 0.16f) q_damp = 0.16f;
-            float c_eff = fl_clamp(cut01 + flt_env_amt * r->env_amp, 0.02f, 0.99f);
+            float c_eff = fl_clamp(cut01 + flt_env_amt * r->env_flt + keytrk_off, 0.02f, 0.99f);
             float hz = 32.0f * fm_exp2f(c_eff * 9.0f);
             if (hz > 17500.0f) hz = 17500.0f;
             float fg = hz * (FM_PI / 44100.0f);
@@ -755,18 +1062,11 @@ void voice_render_mask(const pattern_t *pat, uint8_t trk_mask, int sel_trk, floa
             r->s2_ic1 = fl_finite(ic3); r->s2_ic2 = fl_finite(ic4);
         }
 
-        /* 4. Per-track Analog Drive (ZERO-COST BYPASS when drive <= 1%!) */
-        if (drv01 > 0.01f) {
-            float drv_gain = 1.0f + drv01 * drv01 * 9.0f;
-            float drv_inv_comp = 1.0f / (1.0f + drv01 * 0.65f);
-            float crush_step = 1.0f + drv01 * drv01 * 18.0f;
-            float crush_q = (c->drive_type == DRV_CRUSH) ? fm_exp2f(15.0f - drv01 * 11.5f) : 32768.0f;
-            float crush_inv_q = 1.0f / crush_q;
-            uint8_t dt = c->drive_type;
-            for (i = 0; i < n; i++) {
-                v_tmp[i] = apply_track_drive(v_tmp[i], dt, drv01, drv_gain, drv_inv_comp,
-                                             crush_step, crush_q, crush_inv_q, r);
-            }
+        /* 4. Per-track Insert FX: Crescent BARK (Post-Filter default, 0% CPU when BYPASS!) */
+        if (bark_on && !bark_pre) {
+            bark_process_track(r, bmode, drv01, b_lvl, b_bias, b_tone, b_rm,
+                               (float)c->bark_rm_freq * 0.01f, (float)c->bark_rm_wave * 0.01f,
+                               (c->bark_flags & 2u) != 0u, v_tmp, n);
         }
 
         /* 5. Branch-hoisted Sidechain tap + Stereo Pan + Send A/B accumulation */

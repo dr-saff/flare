@@ -15,6 +15,8 @@ typedef struct {
 /* Per-track runtime telemetry for UI (read by app.c) */
 typedef struct {
     float peak[N_TRACKS];       /* live post-fader peak 0..1 */
+    float env_amp[N_TRACKS];    /* live amp envelope 0..1 */
+    float env_flt[N_TRACKS];    /* live filter envelope 0..1 */
     float note[N_TRACKS];       /* last triggered note (for Crescent visuals) */
     uint32_t trig_cnt[N_TRACKS];/* monotonic trigger counter per track */
     float wave[64];             /* selected track live oscilloscope snapshot */
@@ -32,6 +34,10 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
 void voice_note_off(int trk);
 void voice_panic(void);
 int  voice_poll_rains_events(int trk, uint32_t *cursor, voice_rains_ev_t *out, int max_n);
+
+/* Crescent BARK transfer curve helpers (1:1 shared by DSP & verbatim Crescent BARK visual) */
+float fl_bark_shape(uint8_t mode, float x, float k0, float k2);
+int   fl_bark_overdriven(uint8_t mode, float x, float k0, float k2);
 
 /* Dynamic Core 1 / Core 2 track balancer: returns bitmask of tracks to offload onto Core 2 alongside FX. */
 uint8_t voice_plan_core2_mask(const pattern_t *pat, uint32_t c2_fx_pct);

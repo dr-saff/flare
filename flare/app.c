@@ -34,6 +34,8 @@ enum {
     SCR_HOME = 0,
     SCR_EDIT,
     SCR_ENV,
+    SCR_FLT,
+    SCR_TFX,
     SCR_LFO,
     SCR_SEQ,
     SCR_FX,
@@ -46,11 +48,11 @@ enum {
 static uint8_t  screen       = SCR_HOME;
 static uint8_t  sel_bus      = 0u;        /* 0..7 = T1..T8, 8 = FX1, 9 = FX2, 10 = MASTER */
 static uint8_t  last_trk     = 0u;        /* 0..7 last voice track */
-static uint8_t  kmode        = KMODE_PLAY;/* PLAY / SEL / MUTE (cycled by B_SEL) */
+static uint8_t  kmode        = KMODE_PLAY;/* PLAY / SEL / MUTE (cycled by tapping HOME on HOME) */
 static uint8_t  chro_mode    = 0u;        /* 1 = all 27 keys chromatic piano (toggled by B_ARP) */
 static int8_t   chro_oct     = 0;         /* -3..+3 octave offset in CHRO mode */
 static uint8_t  step_page    = 0u;        /* 0..7 (pages 1..8 -> up to 128 steps) */
-static uint8_t  env_page     = 0u;        /* 0 = Cutoff/Reso/Decay/Drive, 1 = FltEnv/Atk/Choke/Sub */
+static uint8_t  tfx_page     = 0u;        /* 0 = BARK main, 1 = BARK Page 2 Ring Mod */
 static uint8_t  fx1_page     = 0u;        /* 0 = Main FX1, 1 = Tape Delay Page 2 (Speed/Width/Freeze/Wow) */
 static uint8_t  glo_sel      = 0u;        /* GLO menu row */
 static uint8_t  save_sel     = 0u;        /* SAVE pattern slot */
@@ -72,11 +74,13 @@ enum {
     HL_SAMPLE,
     HL_RINGY_SUB,
     HL_BODY_SUB,
+    HL_EMODE,
     HL_FLT,
-    HL_DRV,
+    HL_BARK,
     HL_LFO_WAVE,
     HL_LFO_DEST,
     HL_FX1,
+    HL_FX1_SUB,
     HL_FX2,
     HL_SC,
     HL_MDRV
@@ -224,8 +228,8 @@ static void show_toast(const char *msg)
 }
 
 /* ---------------------------------------------------------- Flash Save/Load --- */
-#define STATE_MAGIC 0x31544C46u /* "FLT1" */
-#define GLO_MAGIC   0x31474C46u /* "FLG1" */
+#define STATE_MAGIC 0x32544C46u /* "FLT2" */
+#define GLO_MAGIC   0x32474C46u /* "FLG2" */
 
 typedef struct {
     uint32_t magic;
@@ -600,7 +604,6 @@ void app_init(void)
     ui_ev_rd = ui_ev_wr = 0u;
     glo.tempo_bpm = 124u;
     glo.swing = 50u;
-    glo.bright = 80u;
     flare_load_factory(&pat, 0);
     voice_init();
     fx_init();
@@ -829,8 +832,7 @@ static void edit_s8_lockable(uint8_t lane, uint8_t pl_id, int8_t *base, int32_t 
 
 /* Alphabetical GLO menu rows (11 rows, exact Crescent PERF strip fit!) */
 enum {
-    GLO_BRIGHT = 0,
-    GLO_CLOCK,
+    GLO_CLOCK = 0,
     GLO_LARGE_UI,
     GLO_MIDI_CH,
     GLO_PANIC,
@@ -841,8 +843,18 @@ enum {
     N_GLO
 };
 static const char *const GLO_NAMES[N_GLO] = {
-    "BRIGHT", "CLOCK", "LARGE UI", "MIDI CH", "PANIC", "PERF", "SWING", "TEMPO", "VISUALS"
+    "CLOCK", "LARGE UI", "MIDI CH", "PANIC", "PERF", "SWING", "TEMPO", "VISUALS"
 };
+
+static int32_t knob_val_s8(uint8_t lane, uint8_t pl_id, int8_t base);
+
+static void show_tune_toast(int32_t st)
+{
+    char msg[16];
+    str_set(msg, "TUNE ");
+    fmt_signed(st, "st", msg + 5);
+    show_toast(msg);
+}
 
 static void handle_encoders(void)
 {
@@ -853,13 +865,15 @@ static void handle_encoders(void)
     int i;
     for (i = 0; i < 4; i++) e_k[i] = plat_enc(EN_K1 + i);
 
-    /* PRESET encoder: queue pattern change on HOME/SEQ, or scroll GLO/SAVE */
+    track_cfg_t *tc = &pat.trk[last_trk];
+
+    /* PRESET encoder: Pattern on HOME/SAVE, GLO scroll on GLO, Tempo on SEQ, Track Tune on EDIT/ENV/FLT/TFX/LFO */
     if (e_pre != 0) {
         if (screen == SCR_GLO) {
             glo_sel = (uint8_t)clamp((int32_t)glo_sel + e_pre, 0, N_GLO - 1);
         } else if (screen == SCR_SAVE) {
             save_sel = (uint8_t)clamp((int32_t)save_sel + e_pre, 0, N_FACTORY_PATS - 1);
-        } else {
+        } else if (screen == SCR_HOME) {
             int32_t np = clamp((int32_t)(queued_pat >= 0 ? queued_pat : cur_pat_idx) + e_pre, 0, N_FACTORY_PATS - 1);
             if (seq_running) {
                 queued_pat = (int8_t)np;
@@ -869,35 +883,51 @@ static void handle_encoders(void)
                 dirty = 0u;
             }
             dismiss_hot_list();
+        } else if (screen == SCR_SEQ || (screen == SCR_FX && sel_bus == BUS_MASTER)) {
+            glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + e_pre, 40, 240);
+            dismiss_hot_list();
+        } else if (screen == SCR_FX) {
+            if (sel_bus == BUS_FX1) pat.fx.fx1_ret = (uint8_t)clamp((int32_t)pat.fx.fx1_ret + e_pre * 2, 0, 100);
+            else if (sel_bus == BUS_FX2) pat.fx.fx2_ret = (uint8_t)clamp((int32_t)pat.fx.fx2_ret + e_pre * 2, 0, 100);
+            dirty = 1u;
+            dismiss_hot_list();
+        } else {
+            /* EDIT / ENV / FLT / TFX / LFO / CHRO: Track Tune (-24..+24 st, lockable when holding a step!) */
+            dismiss_hot_list();
+            edit_s8_lockable(last_trk, PL_TUNE, &tc->tune, e_pre, -24, 24);
+            show_tune_toast(knob_val_s8(last_trk, PL_TUNE, tc->tune));
         }
     }
 
     if (e_k[0] || e_k[1] || e_k[2] || e_k[3]) dismiss_hot_list();
 
-    track_cfg_t *tc = &pat.trk[last_trk];
-
     if (screen == SCR_HOME) {
-        if (e_alg != 0) {
-            tc->machine = (uint8_t)((tc->machine + N_MCH + (e_alg > 0 ? 1 : -1)) % N_MCH);
+        if (e_sel != 0) {
+            tc->machine = (uint8_t)((tc->machine + N_MCH + (e_sel > 0 ? 1 : -1)) % N_MCH);
             ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
             touch_hot_list(HL_MCH);
             dirty = 1u;
+        }
+        if (e_alg != 0) {
+            dismiss_hot_list();
+            edit_s8_lockable(last_trk, PL_TUNE, &tc->tune, e_alg, -24, 24);
+            show_tune_toast(knob_val_s8(last_trk, PL_TUNE, tc->tune));
         }
         if (e_k[0]) edit_u8_lockable(last_trk, PL_LEVEL,  &tc->level,  e_k[0] * 2, 0, 100);
         if (e_k[1]) edit_s8_lockable(last_trk, PL_PAN,    &tc->pan,    e_k[1] * 2, -50, 50);
         if (e_k[2]) edit_u8_lockable(last_trk, PL_SEND_A, &tc->send_a, e_k[2] * 2, 0, 100);
         if (e_k[3]) edit_u8_lockable(last_trk, PL_SEND_B, &tc->send_b, e_k[3] * 2, 0, 100);
     } else if (screen == SCR_EDIT) {
-        if (e_alg != 0) {
-            tc->machine = (uint8_t)((tc->machine + N_MCH + (e_alg > 0 ? 1 : -1)) % N_MCH);
+        if (e_sel != 0) {
+            tc->machine = (uint8_t)((tc->machine + N_MCH + (e_sel > 0 ? 1 : -1)) % N_MCH);
             ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
             touch_hot_list(HL_MCH);
             dirty = 1u;
         }
-        if (e_sel != 0) {
+        if (e_alg != 0) {
             if (tc->machine == MCH_SAMPLE) {
                 int32_t ns = (int32_t)(g_sbank.count ? g_sbank.count : 12u);
-                uint8_t v = (uint8_t)((tc->sub + ns + (e_sel > 0 ? 1 : -1)) % ns);
+                uint8_t v = (uint8_t)((tc->sub + ns + (e_alg > 0 ? 1 : -1)) % ns);
                 if (held_step >= 0) {
                     plock_set(&pat, last_trk, (uint8_t)held_step, PL_SUB, (int8_t)v);
                     held_step_plocked = 1u;
@@ -907,49 +937,79 @@ static void handle_encoders(void)
                 touch_hot_list(HL_SAMPLE);
                 dirty = 1u;
             } else if (tc->machine == MCH_RINGY) {
-                tc->sub = (uint8_t)((tc->sub + 4u + (e_sel > 0 ? 1 : -1)) % 4u);
+                tc->sub = (uint8_t)((tc->sub + 4u + (e_alg > 0 ? 1 : -1)) % 4u);
                 ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
                 touch_hot_list(HL_RINGY_SUB);
                 dirty = 1u;
-            } else if (tc->machine == MCH_RAINS || tc->machine == MCH_DRYAD) {
-                tc->sub = (uint8_t)((tc->sub + 5u + (e_sel > 0 ? 1u : 4u)) % 5u);
+            } else if (tc->machine == MCH_RAINS || tc->machine == MCH_DRYAD || tc->machine == MCH_TRYAD) {
+                tc->sub = (uint8_t)((tc->sub + 5u + (e_alg > 0 ? 1u : 4u)) % 5u);
                 touch_hot_list(HL_BODY_SUB);
                 dirty = 1u;
             } else {
                 dismiss_hot_list();
-                edit_s8_lockable(last_trk, PL_TUNE, &tc->tune, e_sel, -24, 24);
+                edit_u8_lockable(last_trk, PL_DECAY, &tc->decay, e_alg * 2, 0, 100);
             }
         }
         for (i = 0; i < 4; i++) {
             if (e_k[i]) edit_u8_lockable(last_trk, (uint8_t)(PL_K1 + i), &tc->k[i], e_k[i] * 2, 0, 100);
         }
     } else if (screen == SCR_ENV) {
+        if (e_sel != 0) {
+            tc->env_mode = (uint8_t)((tc->env_mode + N_EMODE + (e_sel > 0 ? 1 : -1)) % N_EMODE);
+            touch_hot_list(HL_EMODE);
+            dirty = 1u;
+        }
         if (e_alg != 0) {
-            tc->flt_type = (uint8_t)((tc->flt_type + N_FLT + (e_alg > 0 ? 1 : -1)) % N_FLT);
+            dismiss_hot_list();
+            tc->env_curve = (uint8_t)clamp((int32_t)tc->env_curve + e_alg * 3, 0, 100);
+            dirty = 1u;
+        }
+        if (e_k[0]) edit_u8_lockable(last_trk, PL_ATK,   &tc->atk,   e_k[0] * 2, 0, 100);
+        if (e_k[1]) edit_u8_lockable(last_trk, PL_HOLD,  &tc->hold,  e_k[1] * 2, 0, 100);
+        if (e_k[2]) edit_u8_lockable(last_trk, PL_DECAY, &tc->decay, e_k[2] * 2, 0, 100);
+        if (e_k[3]) { tc->choke = (uint8_t)clamp((int32_t)tc->choke + (e_k[3] > 0 ? 1 : -1), 0, 2); dirty = 1u; }
+    } else if (screen == SCR_FLT) {
+        if (e_sel != 0) {
+            tc->flt_type = (uint8_t)((tc->flt_type + N_FLT + (e_sel > 0 ? 1 : -1)) % N_FLT);
             touch_hot_list(HL_FLT);
             dirty = 1u;
         }
-        if (e_sel != 0) {
-            tc->drive_type = (uint8_t)((tc->drive_type + N_DRV + (e_sel > 0 ? 1 : -1)) % N_DRV);
-            touch_hot_list(HL_DRV);
+        if (e_alg != 0) {
+            dismiss_hot_list();
+            tc->flt_keytrk = (uint8_t)clamp((int32_t)tc->flt_keytrk + e_alg * 3, 0, 100);
             dirty = 1u;
         }
-        if (env_page == 0u) {
-            if (e_k[0]) edit_u8_lockable(last_trk, PL_CUTOFF, &tc->cutoff, e_k[0] * 2, 0, 100);
-            if (e_k[1]) edit_u8_lockable(last_trk, PL_RESO,   &tc->reso,   e_k[1] * 2, 0, 100);
-            if (e_k[2]) edit_u8_lockable(last_trk, PL_DECAY,  &tc->decay,  e_k[2] * 2, 0, 100);
-            if (e_k[3]) edit_u8_lockable(last_trk, PL_DRIVE,  &tc->drive,  e_k[3] * 2, 0, 100);
+        if (e_k[0]) edit_u8_lockable(last_trk, PL_CUTOFF,  &tc->cutoff,  e_k[0] * 2, 0, 100);
+        if (e_k[1]) edit_u8_lockable(last_trk, PL_RESO,    &tc->reso,    e_k[1] * 2, 0, 100);
+        if (e_k[2]) edit_u8_lockable(last_trk, PL_FLT_ENV, &tc->flt_env, e_k[2] * 2, 0, 100);
+        if (e_k[3]) edit_u8_lockable(last_trk, PL_FLT_DEC, &tc->flt_dec, e_k[3] * 2, 0, 100);
+    } else if (screen == SCR_TFX) {
+        if (e_sel != 0) {
+            tc->bark_mode = (uint8_t)((tc->bark_mode + N_BARK + (e_sel > 0 ? 1 : -1)) % N_BARK);
+            touch_hot_list(HL_BARK);
+            dirty = 1u;
+        }
+        if (e_alg != 0) {
+            dismiss_hot_list();
+            edit_u8_lockable(last_trk, PL_BARK_RM, &tc->bark_rm_mix, e_alg * 2, 0, 100);
+        }
+        if (!tfx_page) {
+            if (e_k[0]) edit_u8_lockable(last_trk, PL_DRIVE,     &tc->drive,      e_k[0] * 2, 0, 100);
+            if (e_k[1]) edit_u8_lockable(last_trk, PL_BARK_LVL,  &tc->bark_level, e_k[1] * 2, 0, 100);
+            if (e_k[2]) edit_u8_lockable(last_trk, PL_BARK_BIAS, &tc->bark_bias,  e_k[2] * 2, 0, 100);
+            if (e_k[3]) edit_u8_lockable(last_trk, PL_BARK_TONE, &tc->bark_tone,  e_k[3] * 2, 0, 100);
         } else {
-            if (e_k[0]) { tc->flt_env = (uint8_t)clamp((int32_t)tc->flt_env + e_k[0] * 2, 0, 100); dirty = 1u; }
-            if (e_k[1]) { tc->atk     = (uint8_t)clamp((int32_t)tc->atk     + e_k[1] * 2, 0, 100); dirty = 1u; }
-            if (e_k[2]) { tc->choke   = (uint8_t)clamp((int32_t)tc->choke   + (e_k[2] > 0 ? 1 : -1), 0, 2); dirty = 1u; }
-            if (e_k[3]) { edit_s8_lockable(last_trk, PL_TUNE, &tc->tune, e_k[3], -24, 24); }
+            if (e_k[0]) { tc->bark_rm_freq = (uint8_t)clamp((int32_t)tc->bark_rm_freq + e_k[0] * 2, 0, 100); dirty = 1u; }
+            if (e_k[1]) { tc->bark_rm_wave = (uint8_t)clamp((int32_t)tc->bark_rm_wave + e_k[1] * 3, 0, 100); dirty = 1u; }
+            if (e_k[2]) { tc->bark_flags ^= 1u; dirty = 1u; }
+            if (e_k[3]) edit_u8_lockable(last_trk, PL_BARK_RM, &tc->bark_rm_mix, e_k[3] * 2, 0, 100);
         }
     } else if (screen == SCR_LFO) {
-        if (e_alg != 0) { tc->lfo_wave = (uint8_t)((tc->lfo_wave + N_LW + (e_alg > 0 ? 1 : -1)) % N_LW); touch_hot_list(HL_LFO_WAVE); dirty = 1u; }
         if (e_sel != 0) { tc->lfo_dest = (uint8_t)((tc->lfo_dest + N_LDEST + (e_sel > 0 ? 1 : -1)) % N_LDEST); touch_hot_list(HL_LFO_DEST); dirty = 1u; }
+        if (e_alg != 0) { tc->lfo_wave = (uint8_t)((tc->lfo_wave + N_LW + (e_alg > 0 ? 1 : -1)) % N_LW); touch_hot_list(HL_LFO_WAVE); dirty = 1u; }
         if (e_k[0]) edit_u8_lockable(last_trk, PL_LFO_RATE,  &tc->lfo_rate,  e_k[0] * 2, 0, 100);
         if (e_k[1]) edit_s8_lockable(last_trk, PL_LFO_DEPTH, &tc->lfo_depth, e_k[1] * 3, -100, 100);
+        if (e_k[2]) { tc->lfo_dest = (uint8_t)((tc->lfo_dest + N_LDEST + (e_k[2] > 0 ? 1 : -1)) % N_LDEST); dirty = 1u; }
         if (e_k[3]) { tc->lfo_mode = (uint8_t)((tc->lfo_mode + N_LMODE + (e_k[3] > 0 ? 1 : -1)) % N_LMODE); dirty = 1u; }
     } else if (screen == SCR_SEQ) {
         if (e_sel != 0) {
@@ -991,21 +1051,36 @@ static void handle_encoders(void)
         }
     } else if (screen == SCR_FX) {
         if (sel_bus == BUS_FX2) {
-            if (e_alg != 0) { pat.fx.fx2_algo = (uint8_t)((pat.fx.fx2_algo + N_FXB + (e_alg > 0 ? 1 : -1)) % N_FXB); touch_hot_list(HL_FX2); dirty = 1u; }
-            if (e_sel != 0) { dismiss_hot_list(); pat.fx.fx2_ret  = (uint8_t)clamp((int32_t)pat.fx.fx2_ret + e_sel * 2, 0, 100); dirty = 1u; }
+            if (e_sel != 0) { pat.fx.fx2_algo = (uint8_t)((pat.fx.fx2_algo + N_FXB + (e_sel > 0 ? 1 : -1)) % N_FXB); touch_hot_list(HL_FX2); dirty = 1u; }
+            if (e_alg != 0) { dismiss_hot_list(); pat.fx.fx2_ret  = (uint8_t)clamp((int32_t)pat.fx.fx2_ret + e_alg * 2, 0, 100); dirty = 1u; }
             for (i = 0; i < 4; i++)
                 if (e_k[i]) edit_u8_lockable(BUS_FX2, (uint8_t)(PL_FX2_K1 + i), &pat.fx.fx2_k[i], e_k[i] * 2, 0, 100);
         } else if (sel_bus == BUS_MASTER) {
-            if (e_alg != 0) { pat.fx.mst_sc_src   = (uint8_t)((pat.fx.mst_sc_src + N_SC + (e_alg > 0 ? 1 : -1)) % N_SC); touch_hot_list(HL_SC); dirty = 1u; }
-            if (e_sel != 0) { pat.fx.mst_drv_type = (uint8_t)((pat.fx.mst_drv_type + N_MDRV + (e_sel > 0 ? 1 : -1)) % N_MDRV); touch_hot_list(HL_MDRV); dirty = 1u; }
+            if (e_sel != 0) { pat.fx.mst_sc_src   = (uint8_t)((pat.fx.mst_sc_src + N_SC + (e_sel > 0 ? 1 : -1)) % N_SC); touch_hot_list(HL_SC); dirty = 1u; }
+            if (e_alg != 0) { pat.fx.mst_drv_type = (uint8_t)((pat.fx.mst_drv_type + N_MDRV + (e_alg > 0 ? 1 : -1)) % N_MDRV); touch_hot_list(HL_MDRV); dirty = 1u; }
             if (e_k[0]) edit_u8_lockable(BUS_MASTER, PL_MST_DRIVE,  &pat.fx.mst_drive,  e_k[0] * 2, 0, 100);
             if (e_k[1]) edit_u8_lockable(BUS_MASTER, PL_MST_THRESH, &pat.fx.mst_thresh, e_k[1] * 2, 0, 100);
             if (e_k[2]) edit_u8_lockable(BUS_MASTER, PL_MST_REL,    &pat.fx.mst_rel,    e_k[2] * 2, 0, 100);
             if (e_k[3]) edit_u8_lockable(BUS_MASTER, PL_MST_MIX,    &pat.fx.mst_mix,    e_k[3] * 2, 0, 100);
         } else {
             /* BUS_FX1 (Send A) */
-            if (e_alg != 0) { pat.fx.fx1_algo = (uint8_t)((pat.fx.fx1_algo + N_FXA + (e_alg > 0 ? 1 : -1)) % N_FXA); fx1_page = 0u; touch_hot_list(HL_FX1); dirty = 1u; }
-            if (e_sel != 0) { pat.fx.fx1_sub  = (uint8_t)((pat.fx.fx1_sub + 5u + (e_sel > 0 ? 1u : 4u)) % 5u); dirty = 1u; }
+            if (e_sel != 0) { pat.fx.fx1_algo = (uint8_t)((pat.fx.fx1_algo + N_FXA + (e_sel > 0 ? 1 : -1)) % N_FXA); fx1_page = 0u; touch_hot_list(HL_FX1); dirty = 1u; }
+            if (e_alg != 0) {
+                if (pat.fx.fx1_algo == FXA_SAP || pat.fx.fx1_algo == FXA_TRYAD) {
+                    pat.fx.fx1_sub = (uint8_t)((pat.fx.fx1_sub + 5u + (e_alg > 0 ? 1u : 4u)) % 5u);
+                    touch_hot_list(HL_FX1_SUB);
+                } else if (pat.fx.fx1_algo == FXA_CLOUDY) {
+                    pat.fx.fx1_sub ^= 1u;
+                    touch_hot_list(HL_FX1_SUB);
+                } else if (pat.fx.fx1_algo == FXA_BEADY) {
+                    pat.fx.fx1_sub = (uint8_t)((pat.fx.fx1_sub + 3u + (e_alg > 0 ? 1u : 2u)) % 3u);
+                    touch_hot_list(HL_FX1_SUB);
+                } else {
+                    dismiss_hot_list();
+                    pat.fx.fx1_ret = (uint8_t)clamp((int32_t)pat.fx.fx1_ret + e_alg * 2, 0, 100);
+                }
+                dirty = 1u;
+            }
             if (pat.fx.fx1_algo == FXA_TAPE_DLY && fx1_page == 1u) {
                 for (i = 0; i < 4; i++)
                     if (e_k[i]) { pat.fx.fx1_p2[i] = (uint8_t)clamp((int32_t)pat.fx.fx1_p2[i] + e_k[i] * 3, 0, 100); dirty = 1u; }
@@ -1019,10 +1094,9 @@ static void handle_encoders(void)
         if (e_alg != 0) save_act = (uint8_t)((save_act + 4u + (e_alg > 0 ? 1u : 3u)) % 4u);
     } else if (screen == SCR_GLO) {
         if (e_sel != 0) glo_sel = (uint8_t)clamp((int32_t)glo_sel + e_sel, 0, N_GLO - 1);
-        int32_t d = e_k[3] ? e_k[3] : (e_k[0] ? e_k[0] : e_alg);
+        int32_t d = e_k[3] ? e_k[3] : (e_k[0] ? e_k[0] : (e_k[1] ? e_k[1] : (e_k[2] ? e_k[2] : e_alg)));
         if (d != 0) {
             switch (glo_sel) {
-            case GLO_BRIGHT:   glo.bright = (uint8_t)clamp((int32_t)glo.bright + d * 5, 10, 100); break;
             case GLO_CLOCK:    glo.clock_src = (uint8_t)((glo.clock_src + 3u + (d > 0 ? 1u : 2u)) % 3u); break;
             case GLO_LARGE_UI: glo.large_ui ^= 1u; break;
             case GLO_MIDI_CH:  glo.midi_ch = (uint8_t)((glo.midi_ch + 17u + (d > 0 ? 1u : 16u)) % 17u); break;
@@ -1050,51 +1124,31 @@ static void handle_inputs(void)
 
     if (b_rise || k_rise) dismiss_hot_list();
 
-    /* Button navigation (zero shift!) */
-    if (b_rise & (1u << B_HOME)) { screen = SCR_HOME; chro_mode = 0u; }
-    if (b_rise & (1u << B_EDIT)) { screen = SCR_EDIT; chro_mode = 0u; }
-    if (b_rise & (1u << B_ENV))  {
-        if (screen == SCR_ENV) env_page ^= 1u;
-        else { screen = SCR_ENV; env_page = 0u; }
-        chro_mode = 0u;
-    }
-    if (b_rise & (1u << B_LFO))  { screen = SCR_LFO;  chro_mode = 0u; }
-    if (b_rise & (1u << B_SEQ))  { screen = SCR_SEQ;  chro_mode = 0u; }
-    if (b_rise & (1u << B_GLO))  { screen = SCR_GLO;  chro_mode = 0u; }
-    if (b_rise & (1u << B_FX))   {
-        if (screen == SCR_FX) {
-            if (sel_bus == BUS_FX1 && pat.fx.fx1_algo == FXA_TAPE_DLY && fx1_page == 0u) {
-                fx1_page = 1u;
-            } else {
-                fx1_page = 0u;
-                sel_bus = (sel_bus == BUS_FX1) ? BUS_FX2 : ((sel_bus == BUS_FX2) ? BUS_MASTER : BUS_FX1);
-            }
-        } else {
-            screen = SCR_FX;
-            if (sel_bus < BUS_FX1) sel_bus = BUS_FX1;
-            fx1_page = 0u;
-        }
-        chro_mode = 0u;
-    }
-
-    /* B_SEL: cycle Analog Rytm black-key modes (PLAY -> SEL -> MUTE) or confirm on SAVE screen */
-    if (b_rise & (1u << B_SEL)) {
-        if (screen == SCR_SAVE) {
-            if (save_act == 0u) { ui_ev_push(UIEV_LOAD_FLASH, 0u, 0, 0u); show_toast("LOADED"); }
-            else if (save_act == 1u) { save_to_flash(); }
-            else if (save_act == 2u) { cur_pat_idx = save_sel; ui_ev_push(UIEV_LOAD_FACTORY, cur_pat_idx, 0, 0u); show_toast("FACTORY"); }
-            else {
-                memset(pat.steps[sel_bus], 0, sizeof(pat.steps[sel_bus]));
-                plock_clear_lane(&pat, sel_bus);
-                dirty = 1u; show_toast("CLEARED");
-            }
-        } else if (held_step >= 0) {
+    /* B_HOME: Go to HOME mixer; tap HOME again while on HOME to cycle PLAY -> SEL -> MUTE;
+     * when holding a step key, tap HOME to clear that step's P-locks! */
+    if (b_rise & (1u << B_HOME)) {
+        if (held_step >= 0) {
             plock_clear_step(&pat, sel_bus, (uint8_t)held_step);
             held_step_plocked = 1u;
             show_toast("LOCK CLR");
-        } else {
+        } else if (screen == SCR_HOME && !chro_mode) {
             kmode = (uint8_t)((kmode + 1u) % N_KMODE);
+        } else {
+            screen = SCR_HOME;
+            chro_mode = 0u;
         }
+    }
+    if (b_rise & (1u << B_EDIT)) { screen = SCR_EDIT; chro_mode = 0u; }
+    if (b_rise & (1u << B_ENV))  { screen = SCR_ENV;  chro_mode = 0u; }
+    if (b_rise & (1u << B_SEL))  { screen = SCR_FLT;  chro_mode = 0u; }
+    if (b_rise & (1u << B_LFO))  { screen = SCR_LFO;  chro_mode = 0u; }
+    if (b_rise & (1u << B_SEQ))  { screen = SCR_SEQ;  chro_mode = 0u; }
+    if (b_rise & (1u << B_GLO))  { screen = SCR_GLO;  chro_mode = 0u; }
+    /* B_FX: Per-Track Insert FX (Crescent BARK); second tap toggles BARK P1 <-> P2 (Ring Mod) */
+    if (b_rise & (1u << B_FX))   {
+        if (screen == SCR_TFX) tfx_page ^= 1u;
+        else { screen = SCR_TFX; tfx_page = 0u; }
+        chro_mode = 0u;
     }
 
     /* B_ARP: toggle Chromatic 27-key keyboard (CHRO) on/off */
@@ -1117,14 +1171,26 @@ static void handle_inputs(void)
     /* B_REC: Toggle Live Record */
     if (b_rise & (1u << B_REC)) live_rec ^= 1u;
 
-    /* B_SAVE: tap opens SAVE screen, long-press quick-saves (Crescent UX) */
+    /* B_SAVE: tap opens SAVE screen; tap again on SAVE executes action; long-press quick-saves */
     if (b_rise & (1u << B_SAVE)) { save_hold_t0 = now; save_long_fired = 0u; }
     if ((btns & (1u << B_SAVE)) && !save_long_fired && (now - save_hold_t0) >= 600u) {
         save_long_fired = 1u;
         save_to_flash();
     }
     if ((b_fall & (1u << B_SAVE)) && !save_long_fired) {
-        screen = (screen == SCR_SAVE) ? SCR_HOME : SCR_SAVE;
+        if (screen == SCR_SAVE) {
+            if (save_act == 0u) { ui_ev_push(UIEV_LOAD_FLASH, 0u, 0, 0u); show_toast("LOADED"); }
+            else if (save_act == 1u) { save_to_flash(); }
+            else if (save_act == 2u) { cur_pat_idx = save_sel; ui_ev_push(UIEV_LOAD_FACTORY, cur_pat_idx, 0, 0u); show_toast("FACTORY"); }
+            else {
+                memset(pat.steps[sel_bus], 0, sizeof(pat.steps[sel_bus]));
+                plock_clear_lane(&pat, sel_bus);
+                dirty = 1u; show_toast("CLEARED");
+            }
+            screen = SCR_HOME;
+        } else {
+            screen = SCR_SAVE;
+        }
         chro_mode = 0u;
     }
 
@@ -1139,7 +1205,6 @@ static void handle_inputs(void)
             uint8_t len = active_lane_len(sel_bus);
             if (step_page < 7u) {
                 step_page++;
-                /* Automatically expand track length if paging past current length (smooth Elektron paging!) */
                 uint8_t need = (uint8_t)((step_page + 1u) * 16u);
                 if (len < need) {
                     if (sel_bus < N_TRACKS) pat.trk[sel_bus].seq_len = need;
@@ -1177,6 +1242,7 @@ static void handle_inputs(void)
                         else if (bi == BUS_FX2) pat.fx.fx2_muted ^= 1u;
                         else pat.fx.mst_bypass ^= 1u;
                     } else {
+                        int same_bus = (sel_bus == (uint8_t)bi);
                         sel_bus = (uint8_t)bi;
                         if (bi < N_TRACKS) {
                             last_trk = (uint8_t)bi;
@@ -1190,8 +1256,12 @@ static void handle_inputs(void)
                                 }
                             }
                         } else {
-                            screen = SCR_FX;
-                            fx1_page = 0u;
+                            if (screen == SCR_FX && same_bus && bi == BUS_FX1 && pat.fx.fx1_algo == FXA_TAPE_DLY) {
+                                fx1_page ^= 1u;
+                            } else {
+                                screen = SCR_FX;
+                                fx1_page = 0u;
+                            }
                         }
                         clamp_step_page();
                     }
@@ -1212,7 +1282,6 @@ static void handle_inputs(void)
                     int sidx = (int)step_page * 16 + wi;
                     if (held_step == sidx) {
                         if (!held_step_plocked) {
-                            /* Plain tap toggles step trig on/off */
                             step_t *st = &pat.steps[sel_bus][sidx];
                             if (st->flags & SF_TRIG) {
                                 st->flags = 0u;
@@ -1243,18 +1312,18 @@ static void update_leds(void)
     if (screen == SCR_HOME) b_led |= 1u << B_HOME;
     if (screen == SCR_EDIT) b_led |= 1u << B_EDIT;
     if (screen == SCR_ENV)  b_led |= 1u << B_ENV;
+    if (screen == SCR_FLT)  b_led |= 1u << B_SEL;
+    if (screen == SCR_TFX)  b_led |= 1u << B_FX;
     if (screen == SCR_LFO)  b_led |= 1u << B_LFO;
     if (screen == SCR_SEQ)  b_led |= 1u << B_SEQ;
-    if (screen == SCR_FX)   b_led |= 1u << B_FX;
     if (screen == SCR_GLO)  b_led |= 1u << B_GLO;
     if (screen == SCR_SAVE) b_led |= 1u << B_SAVE;
     if (chro_mode)          b_led |= 1u << B_ARP;
     if (seq_running)        b_led |= 1u << B_PLAY;
     if (live_rec)           b_led |= 1u << B_REC;
-    if (kmode == KMODE_MUTE) b_led |= 1u << B_SEL;
+    if (kmode == KMODE_MUTE && ((plat_ms() >> 8) & 1u)) b_led |= 1u << B_HOME;
 
     if (!chro_mode) {
-        /* 11 Black key LEDs */
         for (i = 0; i < N_BUS; i++) {
             int on = 0;
             if (kmode == KMODE_MUTE) {
@@ -1267,7 +1336,6 @@ static void update_leds(void)
             }
             if (on) k_led |= 1u << BLACK_KEYS[i];
         }
-        /* 16 White key LEDs = steps on current page + live playhead blink */
         uint8_t cur_s = trk_step[sel_bus];
         uint8_t cur_prev = cur_s > 0u ? (uint8_t)(cur_s - 1u) : (uint8_t)(active_lane_len(sel_bus) - 1u);
         for (i = 0; i < 16; i++) {
@@ -1626,8 +1694,10 @@ static void refresh_sample_viz(uint8_t slot)
 
 static void draw_screen_edit(void)
 {
+    static const char *const RINGY_SHORT[4] = { "MODAL", "SYMPATH", "STRING", "FM" };
+    static const char *const BODY_SHORT[5]  = { "ICE", "METAL", "CRYSTAL", "GLASS", "WOOD" };
     const track_cfg_t *c = &pat.trk[last_trk];
-    char badge[6], title[20], vt[4][10];
+    char badge[6], title[20], rtxt[16], vt[4][10];
     int i;
     badge[0] = 'T'; badge[1] = (char)('1' + last_trk); badge[2] = 0;
     if (c->machine == MCH_SAMPLE) {
@@ -1636,7 +1706,21 @@ static void draw_screen_edit(void)
     } else {
         str_set(title, MCH_NAMES[c->machine]);
     }
-    draw_header(badge, title, KMODE_NAMES[kmode], kmode == KMODE_MUTE ? FL_YELLOW : C_GRAY);
+    /* Show ALGO's active parameter cleanly in top-right so nothing is hidden off-screen */
+    rtxt[0] = 0;
+    if (c->machine == MCH_SAMPLE) {
+        str_set(rtxt, "S");
+        itoa_dec((int32_t)(c->sub + 1u), rtxt + 1);
+    } else if (c->machine == MCH_RINGY) {
+        str_set(rtxt, RINGY_SHORT[c->sub & 3u]);
+    } else if (c->machine == MCH_RAINS || c->machine == MCH_DRYAD || c->machine == MCH_TRYAD) {
+        str_set(rtxt, BODY_SHORT[c->sub % 5u]);
+    } else {
+        int32_t dec = knob_val_u8(last_trk, PL_DECAY, c->decay);
+        str_set(rtxt, "DEC ");
+        fmt_u_suf(dec, "%", rtxt + 4);
+    }
+    draw_header(badge, title, rtxt, FL_WHITE);
 
     float k0 = (float)knob_val_u8(last_trk, PL_K1, c->k[0]) * 0.01f;
     float k1 = (float)knob_val_u8(last_trk, PL_K2, c->k[1]) * 0.01f;
@@ -1706,71 +1790,147 @@ static void draw_screen_edit(void)
     }
 }
 
+/* ENV button: Dedicated Track AMP Envelope (Attack / Hold / Decay / Choke + ALGO Curve) */
 static void draw_screen_env(void)
 {
     const track_cfg_t *c = &pat.trk[last_trk];
-    char badge[6], title[20], v0[10], v1[10], v2[10], v3[10];
-    int i;
+    char badge[6], title[20], rtxt[14], v0[10], v1[10], v2[10], v3[10];
+    int32_t atk = knob_val_u8(last_trk, PL_ATK,   c->atk);
+    int32_t hld = knob_val_u8(last_trk, PL_HOLD,  c->hold);
+    int32_t dec = knob_val_u8(last_trk, PL_DECAY, c->decay);
     badge[0] = 'T'; badge[1] = (char)('1' + last_trk); badge[2] = 0;
-    str_set(title, FLT_NAMES[c->flt_type]);
-    str_append(title, " ");
-    str_append(title, DRV_NAMES[c->drive_type]);
-    draw_header(badge, title, env_page ? "2/2" : KMODE_NAMES[kmode], kmode == KMODE_MUTE ? FL_YELLOW : C_GRAY);
+    str_set(title, "AMP ");
+    str_append(title, EMODE_NAMES[c->env_mode < N_EMODE ? c->env_mode : 0]);
+    if (c->env_curve < 14u) str_set(rtxt, "EXP");
+    else if (c->env_curve > 86u) str_set(rtxt, "LOG");
+    else if (c->env_curve >= 46u && c->env_curve <= 54u) str_set(rtxt, "LIN");
+    else { str_set(rtxt, "CRV "); fmt_u_suf(c->env_curve, "%", rtxt + 4); }
+    draw_header(badge, title, rtxt, FL_WHITE);
 
-    /* Clean filter response + driven harmonic ghost */
-    int32_t cut = knob_val_u8(last_trk, PL_CUTOFF, c->cutoff);
-    int32_t res = knob_val_u8(last_trk, PL_RESO,   c->reso);
-    int32_t drv = knob_val_u8(last_trk, PL_DRIVE,  c->drive);
+    draw_env_ahd_fl(c->env_mode, (float)atk * 0.01f, (float)hld * 0.01f, (float)dec * 0.01f,
+                    (float)c->env_curve * 0.01f, g_vviz.env_amp[last_trk]);
+
+    fmt_u_suf(atk, "%", v0);
+    fmt_u_suf(hld, "%", v1);
+    fmt_u_suf(dec, "%", v2);
+    if (c->choke == 0u) str_set(v3, "OFF");
+    else { v3[0] = 'G'; v3[1] = (char)('0' + c->choke); v3[2] = 0; }
+    draw_dial(34,  193, 15, (float)atk * 0.01f, 0, "ATTACK", v0, knob_col_for(last_trk, PL_ATK));
+    draw_dial(91,  193, 15, (float)hld * 0.01f, 0, "HOLD",   v1, knob_col_for(last_trk, PL_HOLD));
+    draw_dial(148, 193, 15, (float)dec * 0.01f, 0, "DECAY",  v2, knob_col_for(last_trk, PL_DECAY));
+    draw_dial(205, 193, 15, (float)c->choke * 0.5f, 0, "CHOKE", v3, FL_ORANGE);
+}
+
+/* SEL button: Dedicated Track FILTER (Cutoff / Reso / Flt Env / Flt Dec + ALGO Keytrack) */
+static void draw_screen_flt(void)
+{
+    const track_cfg_t *c = &pat.trk[last_trk];
+    char badge[6], title[20], rtxt[14], v0[10], v1[10], v2[10], v3[10];
+    int i;
+    int32_t cut  = knob_val_u8(last_trk, PL_CUTOFF,  c->cutoff);
+    int32_t res  = knob_val_u8(last_trk, PL_RESO,    c->reso);
+    int32_t fenv = knob_val_u8(last_trk, PL_FLT_ENV, c->flt_env);
+    int32_t fdec = knob_val_u8(last_trk, PL_FLT_DEC, c->flt_dec);
     float cut01 = 0.08f + (float)cut * 0.0086f;
     float res01 = (float)res * 0.01f;
-    cv_line(14, 140, 226, 140, C_LINE);
+    float env_off = ((float)fenv - 50.0f) * 0.014f * g_vviz.env_flt[last_trk];
+    float cut_live = fm_clampf(cut01 + env_off, 0.05f, 0.96f);
+
+    badge[0] = 'T'; badge[1] = (char)('1' + last_trk); badge[2] = 0;
+    str_set(title, "FLT ");
+    str_append(title, FLT_NAMES[c->flt_type < N_FLT ? c->flt_type : 0]);
+    str_set(rtxt, "KEY ");
+    fmt_u_suf(c->flt_keytrk, "%", rtxt + 4);
+    draw_header(badge, title, rtxt, FL_WHITE);
+
+    cv_line(14, 152, 226, 152, C_LINE);
     {
-        int32_t px = 14, py = 100, px2 = 14, py2 = 112;
+        int32_t px = 14, py = 110;
         for (i = 0; i <= 52; i++) {
             float u = (float)i / 52.0f;
             int32_t sx = 14 + i * 4;
-            float d = (u - cut01) * 4.5f;
+            float d = (u - cut_live) * 4.5f;
             float resp;
-            if (c->flt_type == FLT_HP) resp = u < cut01 ? 1.0f / (1.0f + d * d * 4.0f) : 1.0f;
-            else if (c->flt_type == FLT_BP) resp = 1.0f / (1.0f + d * d * 5.0f);
-            else resp = u > cut01 ? 1.0f / (1.0f + d * d * (c->flt_type == FLT_LP24 ? 6.0f : 3.0f)) : 1.0f;
+            if (c->flt_type == FLT_HP || (c->flt_type == FLT_DJ && cut_live >= 0.5f))
+                resp = u < cut_live ? 1.0f / (1.0f + d * d * 4.0f) : 1.0f;
+            else if (c->flt_type == FLT_BP)
+                resp = 1.0f / (1.0f + d * d * 5.0f);
+            else
+                resp = u > cut_live ? 1.0f / (1.0f + d * d * (c->flt_type == FLT_LP24 ? 6.0f : 3.0f)) : 1.0f;
             float peak = res01 * 1.15f / (1.0f + d * d * 18.0f);
             float mag = resp + peak;
             if (mag > 2.1f) mag = 2.1f;
-            int32_t sy = 138 - (int32_t)(mag * 42.0f);
-            int32_t sy2 = 138 - (int32_t)(mag * 32.0f) - (int32_t)((float)drv * 0.08f * fm_sinf(u * 20.0f));
-            if (sy < 40) sy = 40;
-            if (sy2 < 44) sy2 = 44;
-            if (i > 0) {
-                cv_line(px2, py2, sx, sy2, FL_ORANGE_DIM);
-                cv_line(px, py, sx, sy, FL_ORANGE);
-            }
-            px = sx; py = sy; px2 = sx; py2 = sy2;
+            int32_t sy = 150 - (int32_t)(mag * 48.0f);
+            if (sy < 42) sy = 42;
+            if (i > 0) cv_line(px, py, sx, sy, FL_ORANGE);
+            px = sx; py = sy;
         }
-        int32_t cx_dot = 14 + (int32_t)(cut01 * 208.0f);
-        int32_t cy_dot = 138 - (int32_t)((1.0f + res01 * 1.0f) * 42.0f);
+        int32_t cx_dot = 14 + (int32_t)(cut_live * 208.0f);
+        int32_t cy_dot = 150 - (int32_t)((1.0f + res01) * 48.0f);
         if (cy_dot < 44) cy_dot = 44;
         cv_rect(cx_dot - 2, cy_dot - 2, 5, 5, FL_YELLOW);
     }
 
-    if (env_page == 0u) {
-        int32_t dec = knob_val_u8(last_trk, PL_DECAY, c->decay);
-        fmt_u_suf(cut, "%", v0); fmt_u_suf(res, "%", v1); fmt_u_suf(dec, "%", v2); fmt_u_suf(drv, "%", v3);
-        draw_dial(34,  184, 17, (float)cut * 0.01f, 0, "CUTOFF", v0, knob_col_for(last_trk, PL_CUTOFF));
-        draw_dial(91,  184, 17, (float)res * 0.01f, 0, "RESO",   v1, knob_col_for(last_trk, PL_RESO));
-        draw_dial(148, 184, 17, (float)dec * 0.01f, 0, "DECAY",  v2, knob_col_for(last_trk, PL_DECAY));
-        draw_dial(205, 184, 17, (float)drv * 0.01f, 0, "DRIVE",  v3, knob_col_for(last_trk, PL_DRIVE));
+    fmt_u_suf(cut, "%", v0);
+    fmt_u_suf(res, "%", v1);
+    fmt_signed(fenv - 50, "", v2);
+    fmt_u_suf(fdec, "%", v3);
+    draw_dial(34,  193, 15, (float)cut  * 0.01f, 0, "CUTOFF",  v0, knob_col_for(last_trk, PL_CUTOFF));
+    draw_dial(91,  193, 15, (float)res  * 0.01f, 0, "RESO",    v1, knob_col_for(last_trk, PL_RESO));
+    draw_dial(148, 193, 15, (float)fenv * 0.01f, 1, "FLT ENV", v2, knob_col_for(last_trk, PL_FLT_ENV));
+    draw_dial(205, 193, 15, (float)fdec * 0.01f, 0, "FLT DEC", v3, knob_col_for(last_trk, PL_FLT_DEC));
+}
+
+/* FX button: Dedicated Per-Track Insert FX — Crescent BARK (7 modes + Ring Mod, verbatim Crescent visual!) */
+static void draw_screen_tfx(void)
+{
+    const track_cfg_t *c = &pat.trk[last_trk];
+    char badge[6], title[20], rtxt[14], v0[10], v1[10], v2[10], v3[10];
+    int32_t drv  = knob_val_u8(last_trk, PL_DRIVE,     c->drive);
+    int32_t lvl  = knob_val_u8(last_trk, PL_BARK_LVL,  c->bark_level);
+    int32_t bias = knob_val_u8(last_trk, PL_BARK_BIAS, c->bark_bias);
+    int32_t tone = knob_val_u8(last_trk, PL_BARK_TONE, c->bark_tone);
+    int32_t rm   = knob_val_u8(last_trk, PL_BARK_RM,   c->bark_rm_mix);
+    uint8_t bm   = c->bark_mode < N_BARK ? c->bark_mode : BARK_BYPASS;
+
+    badge[0] = 'T'; badge[1] = (char)('1' + last_trk); badge[2] = 0;
+    str_set(title, "BARK ");
+    str_append(title, BARK_NAMES[bm]);
+    if (tfx_page) {
+        str_set(rtxt, "2/2 RM");
     } else {
-        int32_t tn = knob_val_s8(last_trk, PL_TUNE, c->tune);
-        fmt_signed((int32_t)c->flt_env - 50, "", v0);
-        fmt_u_suf(c->atk, "%", v1);
-        if (c->choke == 0u) str_set(v2, "OFF");
-        else { v2[0] = 'G'; v2[1] = (char)('0' + c->choke); v2[2] = 0; }
-        fmt_signed(tn, "st", v3);
-        draw_dial(34,  184, 17, (float)c->flt_env * 0.01f, 1, "FLT ENV", v0, FL_ORANGE);
-        draw_dial(91,  184, 17, (float)c->atk     * 0.01f, 0, "ATTACK",  v1, FL_ORANGE);
-        draw_dial(148, 184, 17, (float)c->choke   * 0.5f,  0, "CHOKE",   v2, FL_ORANGE);
-        draw_dial(205, 184, 17, (float)(tn + 24) / 48.0f,  1, "TUNE",    v3, knob_col_for(last_trk, PL_TUNE));
+        str_set(rtxt, "RM ");
+        fmt_u_suf(rm, "%", rtxt + 3);
+    }
+    draw_header(badge, title, rtxt, rm > 0 ? FL_YELLOW : FL_WHITE);
+
+    draw_fx_bark_fl(bm, (float)drv * 0.01f, (float)lvl * 0.01f, (float)bias * 0.01f, g_vviz.peak[last_trk]);
+
+    if (!tfx_page) {
+        const char *l0 = (bm == BARK_CRUSH) ? "RATE" : "DRIVE";
+        const char *l2 = (bm == BARK_CRUSH) ? "BITS" : ((bm == BARK_DRYAD) ? "FOLD" : "BIAS");
+        fmt_u_suf(drv, "%", v0);
+        fmt_u_suf(lvl, "%", v1);
+        fmt_u_suf(bias, "%", v2);
+        if (tone < 45) { str_set(v3, "LP "); fmt_u_suf(tone, "", v3 + 3); }
+        else if (tone > 55) { str_set(v3, "HP "); fmt_u_suf(tone, "", v3 + 3); }
+        else str_set(v3, "FLAT");
+        draw_dial(34,  193, 15, (float)drv  * 0.01f, 0, l0,      v0, knob_col_for(last_trk, PL_DRIVE));
+        draw_dial(91,  193, 15, (float)lvl  * 0.01f, 0, "LEVEL", v1, knob_col_for(last_trk, PL_BARK_LVL));
+        draw_dial(148, 193, 15, (float)bias * 0.01f, 0, l2,      v2, knob_col_for(last_trk, PL_BARK_BIAS));
+        draw_dial(205, 193, 15, (float)tone * 0.01f, 1, "TONE",  v3, knob_col_for(last_trk, PL_BARK_TONE));
+    } else {
+        float r_hz = 20.0f * fm_exp2f(((float)c->bark_rm_freq * 0.01f) * 7.6438f);
+        fmt_u_suf((int32_t)(r_hz + 0.5f), "Hz", v0);
+        if (c->bark_rm_wave < 25u) str_set(v1, "SIN");
+        else if (c->bark_rm_wave < 75u) str_set(v1, "TRI");
+        else str_set(v1, "SQR");
+        str_set(v2, (c->bark_flags & 1u) ? "PRE FLT" : "PST FLT");
+        fmt_u_suf(rm, "%", v3);
+        draw_dial(34,  193, 15, (float)c->bark_rm_freq * 0.01f, 0, "RM FRQ", v0, FL_ORANGE);
+        draw_dial(91,  193, 15, (float)c->bark_rm_wave * 0.01f, 0, "RM WAV", v1, FL_ORANGE);
+        draw_dial(148, 193, 15, (c->bark_flags & 1u) ? 1.0f : 0.0f, 0, "ROUTE", v2, FL_ORANGE);
+        draw_dial(205, 193, 15, (float)rm * 0.01f, 0, "RM MIX", v3, knob_col_for(last_trk, PL_BARK_RM));
     }
 }
 
@@ -1785,9 +1945,9 @@ static void draw_screen_lfo(void)
     str_append(title, LDEST_NAMES[c->lfo_dest]);
     draw_header(badge, title, LMODE_NAMES[c->lfo_mode], C_GRAY);
 
-    cv_line(16, 96, 224, 96, C_LINE);
+    cv_line(16, 100, 224, 100, C_LINE);
     {
-        int32_t px = 16, py = 96;
+        int32_t px = 16, py = 100;
         for (i = 0; i <= 52; i++) {
             float p = (float)i / 52.0f;
             float w = 0.0f;
@@ -1801,7 +1961,7 @@ static void draw_screen_lfo(void)
             default:      w = ((i / 6) & 1) ? 0.6f : -0.7f; break;
             }
             int32_t sx = 16 + i * 4;
-            int32_t sy = 96 - (int32_t)(w * 38.0f);
+            int32_t sy = 100 - (int32_t)(w * 42.0f);
             if (i > 0) cv_line(px, py, sx, sy, FL_ORANGE);
             px = sx; py = sy;
         }
@@ -1810,15 +1970,15 @@ static void draw_screen_lfo(void)
     int32_t dp = knob_val_s8(last_trk, PL_LFO_DEPTH, c->lfo_depth);
     fmt_u_suf(rt, "%", v0);
     fmt_signed(dp, "%", v1);
-    draw_dial(34,  184, 17, (float)rt * 0.01f, 0, "RATE",  v0, knob_col_for(last_trk, PL_LFO_RATE));
-    draw_dial(91,  184, 17, (float)(dp + 100) * 0.005f, 1, "DEPTH", v1, knob_col_for(last_trk, PL_LFO_DEPTH));
-    draw_dial(148, 184, 17, (float)c->lfo_dest / (float)(N_LDEST - 1), 0, "DEST", LDEST_NAMES[c->lfo_dest], FL_ORANGE);
-    draw_dial(205, 184, 17, (float)c->lfo_mode / (float)(N_LMODE - 1), 0, "MODE", LMODE_NAMES[c->lfo_mode], FL_ORANGE);
+    draw_dial(34,  193, 15, (float)rt * 0.01f, 0, "RATE",  v0, knob_col_for(last_trk, PL_LFO_RATE));
+    draw_dial(91,  193, 15, (float)(dp + 100) * 0.005f, 1, "DEPTH", v1, knob_col_for(last_trk, PL_LFO_DEPTH));
+    draw_dial(148, 193, 15, (float)c->lfo_dest / (float)(N_LDEST - 1), 0, "DEST", LDEST_NAMES[c->lfo_dest], FL_ORANGE);
+    draw_dial(205, 193, 15, (float)c->lfo_mode / (float)(N_LMODE - 1), 0, "MODE", LMODE_NAMES[c->lfo_mode], FL_ORANGE);
 }
 
 static void draw_screen_seq(void)
 {
-    char badge[6], pg[8], v1[8], v2[8], v3[8];
+    char badge[6], pg[16], v1[8], v2[8], v3[8];
     int s;
     if (sel_bus < N_TRACKS) { badge[0] = 'T'; badge[1] = (char)('1' + sel_bus); badge[2] = 0; }
     else if (sel_bus == BUS_FX1) str_set(badge, "FX1");
@@ -1827,7 +1987,8 @@ static void draw_screen_seq(void)
 
     uint8_t len = active_lane_len(sel_bus);
     uint8_t npages = (uint8_t)(((len > 0u ? len : 1u) + 15u) >> 4);
-    pg[0] = (char)('1' + step_page); pg[1] = '/'; pg[2] = (char)('0' + npages); pg[3] = 0;
+    pg[0] = (char)('1' + step_page); pg[1] = '/'; pg[2] = (char)('0' + npages); pg[3] = ' '; pg[4] = 0;
+    { char bpm_t[10]; fmt_u_suf(glo.tempo_bpm, "B", bpm_t); str_append(pg, bpm_t); }
     draw_header(badge, "SEQ", pg, FL_WHITE);
 
     /* Minimal page dots */
@@ -1874,14 +2035,17 @@ static void draw_screen_seq(void)
     v2[0] = (char)('1' + rtrg); v2[1] = 'x'; v2[2] = 0;
     itoa_dec(st->vel, v3);
     uint16_t hc = held_step >= 0 ? FL_YELLOW : FL_ORANGE;
-    draw_dial(34,  184, 17, (float)cond / (float)(N_COND - 1), 0, "PROB",   COND_NAMES[cond], hc);
-    draw_dial(91,  184, 17, (float)(mic + 7) / 14.0f,          1, "MICRO",  v1,               hc);
-    draw_dial(148, 184, 17, (float)rtrg / 3.0f,                0, "RETRIG", v2,               hc);
-    draw_dial(205, 184, 17, (float)st->vel / 127.0f,           0, "VEL",    v3,               hc);
+    draw_dial(34,  193, 15, (float)cond / (float)(N_COND - 1), 0, "PROB",   COND_NAMES[cond], hc);
+    draw_dial(91,  193, 15, (float)(mic + 7) / 14.0f,          1, "MICRO",  v1,               hc);
+    draw_dial(148, 193, 15, (float)rtrg / 3.0f,                0, "RETRIG", v2,               hc);
+    draw_dial(205, 193, 15, (float)st->vel / 127.0f,           0, "VEL",    v3,               hc);
 }
 
 static void draw_screen_fx(void)
 {
+    static const char *const SAP_S[5]  = { "LATEX", "WOUND", "CONE", "SLICE", "BURL" };
+    static const char *const CLD_S[2]  = { "STRCH", "LOOP" };
+    static const char *const BDY_S[3]  = { "1X", "+12", "-12" };
     char v[4][10];
     int i;
     if (sel_bus == BUS_MASTER) {
@@ -1892,13 +2056,13 @@ static void draw_screen_fx(void)
                     pat.fx.mst_sc_src != SC_OFF ? FL_YELLOW : C_GRAY);
 
         /* Left: 2x Tube/Tape Drive transfer curve */
-        int32_t bcx = 62, bcy = 94;
+        int32_t bcx = 62, bcy = 100;
         cv_line(16, bcy, 108, bcy, C_LINE);
-        cv_line(bcx, 48, bcx, 140, C_LINE);
+        cv_line(bcx, 54, bcx, 146, C_LINE);
         float drv01 = (float)knob_val_u8(BUS_MASTER, PL_MST_DRIVE, pat.fx.mst_drive) * 0.01f;
         float gain = 1.0f + drv01 * drv01 * 4.5f;
         {
-            int32_t px = 16, py = 136;
+            int32_t px = 16, py = 142;
             for (i = 0; i <= 32; i++) {
                 float x = -1.0f + 2.0f * (float)i / 32.0f;
                 float s = x * gain;
@@ -1916,7 +2080,7 @@ static void draw_screen_fx(void)
         }
 
         /* Right: Sidechain Comp knee + slim Solar Yellow vertical GR bar */
-        int32_t rx0 = 124, ry0 = 48, rs = 86;
+        int32_t rx0 = 124, ry0 = 54, rs = 86;
         cv_line(rx0, ry0 + rs, rx0 + rs, ry0, C_DIM);
         int32_t thr = knob_val_u8(BUS_MASTER, PL_MST_THRESH, pat.fx.mst_thresh);
         float kpos = 1.0f - (float)thr * 0.0085f;
@@ -1927,11 +2091,11 @@ static void draw_screen_fx(void)
         cv_line(kx, ky, rx0 + rs, ey, FL_YELLOW);
         cv_rect(kx - 2, ky - 2, 5, 5, FL_WHITE);
         /* Vertical GR bar */
-        outline(218, 48, 8, 86, C_DIM);
+        outline(218, 54, 8, 86, C_DIM);
         {
             int32_t grh = (int32_t)(g_fviz.gr_norm * 82.0f);
             if (grh > 82) grh = 82;
-            if (grh > 0) cv_rect(220, 50, 4, grh, FL_YELLOW);
+            if (grh > 0) cv_rect(220, 56, 4, grh, FL_YELLOW);
         }
 
         int32_t dv = knob_val_u8(BUS_MASTER, PL_MST_DRIVE,  pat.fx.mst_drive);
@@ -1941,16 +2105,18 @@ static void draw_screen_fx(void)
         fmt_signed(-(thr * 36 / 100), "dB", v[1]);
         fmt_u_suf(25 + rl * 4, "ms", v[2]);
         fmt_u_suf(mx, "%", v[3]);
-        draw_dial(34,  184, 17, (float)dv  * 0.01f, 0, "DRIVE",  v[0], knob_col_for(BUS_MASTER, PL_MST_DRIVE));
-        draw_dial(91,  184, 17, (float)thr * 0.01f, 0, "THRESH", v[1], knob_col_for(BUS_MASTER, PL_MST_THRESH));
-        draw_dial(148, 184, 17, (float)rl  * 0.01f, 0, "REL",    v[2], knob_col_for(BUS_MASTER, PL_MST_REL));
-        draw_dial(205, 184, 17, (float)mx  * 0.01f, 0, "MIX",    v[3], knob_col_for(BUS_MASTER, PL_MST_MIX));
+        draw_dial(34,  193, 15, (float)dv  * 0.01f, 0, "DRIVE",  v[0], knob_col_for(BUS_MASTER, PL_MST_DRIVE));
+        draw_dial(91,  193, 15, (float)thr * 0.01f, 0, "THRESH", v[1], knob_col_for(BUS_MASTER, PL_MST_THRESH));
+        draw_dial(148, 193, 15, (float)rl  * 0.01f, 0, "REL",    v[2], knob_col_for(BUS_MASTER, PL_MST_REL));
+        draw_dial(205, 193, 15, (float)mx  * 0.01f, 0, "MIX",    v[3], knob_col_for(BUS_MASTER, PL_MST_MIX));
         return;
     }
 
     if (sel_bus == BUS_FX2) {
-        draw_header("FX2", FXB_NAMES[pat.fx.fx2_algo], pat.fx.fx2_muted ? "MUTED" : "REV",
-                    pat.fx.fx2_muted ? FL_YELLOW : C_GRAY);
+        char rtxt[12];
+        if (pat.fx.fx2_muted) str_set(rtxt, "MUTED");
+        else { str_set(rtxt, "RET "); fmt_u_suf(pat.fx.fx2_ret, "%", rtxt + 4); }
+        draw_header("FX2", FXB_NAMES[pat.fx.fx2_algo], rtxt, pat.fx.fx2_muted ? FL_YELLOW : FL_WHITE);
         fx_viz_tick_phases();
         {
             float dec  = (float)knob_val_u8(BUS_FX2, PL_FX2_K1, pat.fx.fx2_k[0]) * 0.01f;
@@ -1973,8 +2139,16 @@ static void draw_screen_fx(void)
     }
 
     /* BUS_FX1 (Send A) */
-    const char *rtag = (pat.fx.fx1_algo == FXA_TAPE_DLY && fx1_page) ? "2/2" : (pat.fx.fx1_muted ? "MUTED" : "SEND A");
-    draw_header("FX1", FXA_NAMES[pat.fx.fx1_algo], rtag, pat.fx.fx1_muted ? FL_YELLOW : C_GRAY);
+    {
+        char rtxt[12];
+        if (pat.fx.fx1_muted) str_set(rtxt, "MUTED");
+        else if (pat.fx.fx1_algo == FXA_TAPE_DLY && fx1_page) str_set(rtxt, "2/2");
+        else if (pat.fx.fx1_algo == FXA_SAP) str_set(rtxt, SAP_S[pat.fx.fx1_sub % 5u]);
+        else if (pat.fx.fx1_algo == FXA_CLOUDY) str_set(rtxt, CLD_S[pat.fx.fx1_sub & 1u]);
+        else if (pat.fx.fx1_algo == FXA_BEADY) str_set(rtxt, BDY_S[pat.fx.fx1_sub % 3u]);
+        else { str_set(rtxt, "RET "); fmt_u_suf(pat.fx.fx1_ret, "%", rtxt + 4); }
+        draw_header("FX1", FXA_NAMES[pat.fx.fx1_algo], rtxt, pat.fx.fx1_muted ? FL_YELLOW : FL_WHITE);
+    }
 
     fx_viz_tick_phases();
     {
@@ -2047,7 +2221,6 @@ static void draw_screen_chro(void)
     }
     for (i = 0; i < 11; i++) {
         int32_t wi = (int32_t)BLACK_KEYS[i];
-        /* locate preceding white key index */
         int w;
         for (w = 15; w >= 0; w--) if ((int32_t)WHITE_KEYS[w] < wi) break;
         int32_t bx = 12 + w * 13 + 7;
@@ -2063,7 +2236,7 @@ static void draw_screen_save(void)
 {
     static const char *const ACTS[4] = { "LOAD", "SAVE", "FACTORY", "CLEAR" };
     int i;
-    draw_header("MEM", ACTS[save_act], "SEL=OK", FL_YELLOW);
+    draw_header("MEM", ACTS[save_act], "SAVE=OK", FL_YELLOW);
     for (i = 0; i < N_FACTORY_PATS; i++) {
         int32_t y = 48 + i * 26;
         int on = (i == (int)save_sel);
@@ -2076,57 +2249,97 @@ static void draw_screen_save(void)
         if (on) cv_rect(10, y, 220, 22, FL_ORANGE);
         cv_text(16, y + 3, &FONT_S, row, on ? C_BLACK : FL_WHITE);
     }
-    cv_text(14, 194, &FONT_XS, "ALGO: ACTION   SELECT: SLOT", C_GRAY);
-    cv_text(14, 212, &FONT_XS, "HOLD SAVE: QUICK SAVE", C_GRAY);
+    cv_text(12, 194, &FONT_XS, "PRESET/SEL: SLOT   ALGO: ACT", C_GRAY);
+    cv_text(12, 212, &FONT_XS, "TAP SAVE: EXEC   HOLD: QUICK", C_GRAY);
+}
+
+static void draw_glo_perf_panel(void)
+{
+    char c1[8], c2[8], pk[8], lt[8], ar[12], bld[10], sb[8];
+    fmt_u_suf((int32_t)(prof_voice_q8 >> 8), "%", c1);
+    fmt_u_suf((int32_t)(prof_fx_q8 >> 8), "%", c2);
+    fmt_u_suf((int32_t)prof_peak_pct, "%", pk);
+    itoa_dec((int32_t)prof_late, lt);
+    itoa_dec(g_vviz.arena_used_kb, ar);
+    str_append(ar, "/");
+    { char tb[6]; itoa_dec(g_vviz.arena_total_kb, tb); str_append(ar, tb); str_append(ar, "K"); }
+    itoa_dec((int32_t)g_sbank.count, sb);
+    fmt_hex8(FM1B_BUILD, bld);
+
+    cv_line(8, 152, 232, 152, C_LINE);
+    cv_text(10,  158, &FONT_T, "CORE1", C_GRAY); cv_text(10,  171, &FONT_XS, c1, (prof_voice_q8 >> 8) > 90u ? FL_RED : FL_ORANGE);
+    cv_text(64,  158, &FONT_T, "CORE2", C_GRAY); cv_text(64,  171, &FONT_XS, c2, (prof_fx_q8 >> 8) > 90u ? FL_RED : FL_ORANGE);
+    cv_text(118, 158, &FONT_T, "PEAK",  C_GRAY); cv_text(118, 171, &FONT_XS, pk, prof_peak_pct > 90u ? FL_RED : FL_YELLOW);
+    cv_text(172, 158, &FONT_T, "LATE",  C_GRAY); cv_text(172, 171, &FONT_XS, lt, prof_late ? FL_RED : C_GRAY);
+
+    cv_text(10,  194, &FONT_T, "ARENA", C_GRAY); cv_text(10,  207, &FONT_XS, ar, FL_WHITE);
+    cv_text(86,  194, &FONT_T, "SMPL",  C_GRAY); cv_text(86,  207, &FONT_XS, sb, FL_WHITE);
+    cv_text(142, 194, &FONT_T, "DEV",   C_GRAY); cv_text(142, 207, &FONT_XS, bld, FL_WHITE);
+    cv_text(10,  225, &FONT_T, "TURN K1-K4 OR ALGO TO RESET PEAK", C_DIM);
 }
 
 static void draw_screen_glo(void)
 {
     int i;
-    char val[16];
+    char val[16], sel_val[16];
+    float sel_norm = 0.0f;
+    sel_val[0] = 0;
+
     for (i = 0; i < N_GLO; i++) {
-        int32_t y = 4 + i * 16;
+        int32_t y = 6 + i * 17;
         int on = (i == (int)glo_sel);
-        if (on) outline(6, y - 1, 228, 16, FL_ORANGE);
+        float nv = 0.0f;
+        if (on) outline(6, y - 1, 228, 17, FL_ORANGE);
         cv_text(12, y, &FONT_S, GLO_NAMES[i], on ? FL_ORANGE : FL_ORANGE_DIM);
         val[0] = 0;
         switch (i) {
-        case GLO_BRIGHT:   fmt_u_suf(glo.bright, "%", val); break;
-        case GLO_CLOCK:    str_set(val, glo.clock_src == 0 ? "INT" : (glo.clock_src == 1 ? "MIDI" : "TRS")); break;
-        case GLO_LARGE_UI: str_set(val, glo.large_ui ? "ON" : "OFF"); break;
-        case GLO_MIDI_CH:  if (glo.midi_ch == 0) str_set(val, "OMNI"); else fmt_u_suf(glo.midi_ch, "", val); break;
-        case GLO_PANIC:    str_set(val, "TURN"); break;
-        case GLO_PERF:     break;
-        case GLO_SWING:    fmt_u_suf(glo.swing, "%", val); break;
-        case GLO_TEMPO:    fmt_u_suf(glo.tempo_bpm, " BPM", val); break;
-        case GLO_VISUALS:  str_set(val, glo.visuals ? "STILL" : "LIVE"); break;
+        case GLO_CLOCK:
+            str_set(val, glo.clock_src == 0 ? "INT" : (glo.clock_src == 1 ? "MIDI" : "TRS"));
+            nv = (float)glo.clock_src * 0.5f;
+            break;
+        case GLO_LARGE_UI:
+            str_set(val, glo.large_ui ? "ON" : "OFF");
+            nv = (float)glo.large_ui;
+            break;
+        case GLO_MIDI_CH:
+            if (glo.midi_ch == 0) str_set(val, "OMNI"); else fmt_u_suf(glo.midi_ch, "", val);
+            nv = (float)glo.midi_ch / 16.0f;
+            break;
+        case GLO_PANIC:
+            str_set(val, "TURN");
+            break;
+        case GLO_PERF:
+            str_set(val, "VIEW");
+            break;
+        case GLO_SWING:
+            fmt_u_suf(glo.swing, "%", val);
+            nv = (float)(glo.swing - 50) / 25.0f;
+            break;
+        case GLO_TEMPO:
+            fmt_u_suf(glo.tempo_bpm, " BPM", val);
+            nv = (float)(glo.tempo_bpm - 40) / 200.0f;
+            break;
+        case GLO_VISUALS:
+            str_set(val, glo.visuals ? "STILL" : "LIVE");
+            nv = (float)glo.visuals;
+            break;
         default: break;
         }
         if (val[0]) cv_text(228 - text_w(&FONT_S, val), y, &FONT_S, val, on ? FL_WHITE : C_GRAY);
+        if (on) { str_set(sel_val, val); sel_norm = nv; }
     }
 
-    /* Crescent-style bottom PERF strip under the GLO list */
-    cv_line(8, 162, 232, 162, C_LINE);
-    {
-        char c1[8], c2[8], pk[8], lt[8], ar[12], bld[10];
-        fmt_u_suf((int32_t)(prof_voice_q8 >> 8), "%", c1);
-        fmt_u_suf((int32_t)(prof_fx_q8 >> 8), "%", c2);
-        fmt_u_suf((int32_t)prof_peak_pct, "%", pk);
-        itoa_dec((int32_t)prof_late, lt);
-        itoa_dec(g_vviz.arena_used_kb, ar);
-        str_append(ar, "/");
-        { char tb[6]; itoa_dec(g_vviz.arena_total_kb, tb); str_append(ar, tb); str_append(ar, "K"); }
+    /* Show PERF telemetry ONLY when PERF is selected (matches Crescent!) */
+    if (glo_sel == GLO_PERF) {
+        draw_glo_perf_panel();
+    } else {
+        char bld[10];
         fmt_hex8(FM1B_BUILD, bld);
-
-        cv_text(10,  168, &FONT_T, "CORE1", C_GRAY); cv_text(10,  181, &FONT_XS, c1, FL_ORANGE);
-        cv_text(62,  168, &FONT_T, "CORE2", C_GRAY); cv_text(62,  181, &FONT_XS, c2, FL_ORANGE);
-        cv_text(114, 168, &FONT_T, "PEAK",  C_GRAY); cv_text(114, 181, &FONT_XS, pk, FL_YELLOW);
-        cv_text(166, 168, &FONT_T, "LATE",  C_GRAY); cv_text(166, 181, &FONT_XS, lt, prof_late ? FL_RED : C_GRAY);
-
-        cv_text(10,  202, &FONT_T, "ARENA", C_GRAY); cv_text(10,  215, &FONT_XS, ar, FL_WHITE);
-        cv_text(86,  202, &FONT_T, "SMPL",  C_GRAY);
-        { char sb[8]; itoa_dec((int32_t)g_sbank.count, sb); cv_text(86, 215, &FONT_XS, sb, FL_WHITE); }
-        cv_text(142, 202, &FONT_T, "DEV",   C_GRAY); cv_text(142, 215, &FONT_XS, bld, FL_WHITE);
+        cv_line(8, 152, 232, 152, C_LINE);
+        cv_text(12, 174, &FONT_S, GLO_NAMES[glo_sel], FL_ORANGE);
+        cv_text(12, 198, &FONT_T, "FLARE DEV", C_GRAY);
+        cv_text(12, 212, &FONT_XS, bld, C_DIM);
+        draw_dial(198, 188, 16, sel_norm, 0, GLO_NAMES[glo_sel], sel_val, FL_ORANGE);
     }
 }
 
@@ -2172,6 +2385,9 @@ static void draw_hot_list(void)
 {
     static const char *const RINGY_SUBS[4] = { "FM VOICE", "MODAL", "STRING", "SYMPATH" };
     static const char *const BODY_SUBS[5]  = { "ICE", "METAL", "CRYSTAL", "GLASS", "WOOD" };
+    static const char *const SAP_SUBS[5]   = { "LATEX", "WOUND", "CONE", "SLICE", "BURL" };
+    static const char *const CLD_SUBS[2]   = { "STRETCH", "LOOP" };
+    static const char *const BDY_SUBS[3]   = { "1X", "+1 OCT", "-1 OCT" };
     const track_cfg_t *c = &pat.trk[last_trk];
     char tb[6];
     tb[0] = 'T'; tb[1] = (char)('1' + last_trk); tb[2] = 0;
@@ -2195,11 +2411,14 @@ static void draw_hot_list(void)
     case HL_BODY_SUB:
         draw_list_rows(tb, c->machine == MCH_DRYAD ? "MATERIAL" : "BODY", BODY_SUBS, 5, (int)(c->sub % 5u));
         break;
+    case HL_EMODE:
+        draw_list_rows(tb, "AMP ENV", EMODE_NAMES, N_EMODE, (int)c->env_mode);
+        break;
     case HL_FLT:
         draw_list_rows(tb, "FILTER", FLT_NAMES, N_FLT, (int)c->flt_type);
         break;
-    case HL_DRV:
-        draw_list_rows(tb, "DRIVE", DRV_NAMES, N_DRV, (int)c->drive_type);
+    case HL_BARK:
+        draw_list_rows(tb, "BARK FX", BARK_NAMES, N_BARK, (int)c->bark_mode);
         break;
     case HL_LFO_WAVE:
         draw_list_rows(tb, "LFO WAVE", LW_NAMES, N_LW, (int)c->lfo_wave);
@@ -2209,6 +2428,16 @@ static void draw_hot_list(void)
         break;
     case HL_FX1:
         draw_list_rows("FX1", "SEND A", FXA_NAMES, N_FXA, (int)pat.fx.fx1_algo);
+        break;
+    case HL_FX1_SUB:
+        if (pat.fx.fx1_algo == FXA_SAP)
+            draw_list_rows("FX1", "SAP MODE", SAP_SUBS, 5, (int)(pat.fx.fx1_sub % 5u));
+        else if (pat.fx.fx1_algo == FXA_CLOUDY)
+            draw_list_rows("FX1", "CLOUDY", CLD_SUBS, 2, (int)(pat.fx.fx1_sub & 1u));
+        else if (pat.fx.fx1_algo == FXA_BEADY)
+            draw_list_rows("FX1", "BEADY", BDY_SUBS, 3, (int)(pat.fx.fx1_sub % 3u));
+        else
+            draw_list_rows("FX1", "TRYAD", BODY_SUBS, 5, (int)(pat.fx.fx1_sub % 5u));
         break;
     case HL_FX2:
         draw_list_rows("FX2", "REVERB", FXB_NAMES, N_FXB, (int)pat.fx.fx2_algo);
@@ -2250,6 +2479,8 @@ void app_frame(void)
         case SCR_HOME: draw_screen_home(); break;
         case SCR_EDIT: draw_screen_edit(); break;
         case SCR_ENV:  draw_screen_env();  break;
+        case SCR_FLT:  draw_screen_flt();  break;
+        case SCR_TFX:  draw_screen_tfx();  break;
         case SCR_LFO:  draw_screen_lfo();  break;
         case SCR_SEQ:  draw_screen_seq();  break;
         case SCR_FX:   draw_screen_fx();   break;
@@ -2299,17 +2530,20 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "tempo"))      { *got = (int)glo.tempo_bpm; return 1; }
     if (fl_str_eq(what, "muted0"))     { *got = (int)pat.trk[0].muted; return 1; }
     if (fl_str_eq(what, "machine0"))   { *got = (int)pat.trk[0].machine; return 1; }
+    if (fl_str_eq(what, "bark_mode0")) { *got = (int)pat.trk[0].bark_mode; return 1; }
     if (fl_str_eq(what, "fx1_algo"))   { *got = (int)pat.fx.fx1_algo; return 1; }
     if (fl_str_eq(what, "sc_src"))     { *got = (int)pat.fx.mst_sc_src; return 1; }
     if (fl_str_eq(what, "step0_on"))   { *got = (pat.steps[sel_bus][0].flags & SF_TRIG) != 0; return 1; }
     if (fl_str_eq(what, "step0_plock")){ *got = plock_step_has(&pat, sel_bus, 0); return 1; }
     if (fl_str_eq(what, "hot_list"))   { *got = (int)hot_list; return 1; }
+    if (fl_str_eq(what, "glo_sel"))    { *got = (int)glo_sel; return 1; }
     if (fl_str_eq(what, "nan_cnt"))    { *got = (int)dbg_nan_cnt; return 1; }
     if (fl_str_eq(what, "max_steps_blk")) { *got = (int)dbg_max_steps_blk; return 1; }
     if (fl_str_eq(what, "menus_alpha")) {
         *got = list_is_alpha(MCH_NAMES, 0, N_MCH)
+            && list_is_alpha(EMODE_NAMES, 0, N_EMODE)
             && list_is_alpha(FLT_NAMES, 0, N_FLT)
-            && list_is_alpha(DRV_NAMES, 0, N_DRV)
+            && list_is_alpha(BARK_NAMES, 0, N_BARK)
             && list_is_alpha(LW_NAMES, 0, N_LW)
             && list_is_alpha(LMODE_NAMES, 0, N_LMODE)
             && list_is_alpha(LDEST_NAMES, 1, N_LDEST)

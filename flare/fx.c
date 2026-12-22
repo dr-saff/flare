@@ -15,10 +15,6 @@ fx_viz_t g_fviz;
 #define FXA_DLY_LEN 24000u /* 0.544 s stereo int16 delay line (96,000 B total) */
 #define FXA_GR_MAX  8
 
-typedef struct {
-    float pos, inc, age, len, pan;
-} bd_grain_t;
-
 typedef union {
     uint8_t      raw[96000u];
     struct {
@@ -40,7 +36,8 @@ static float    fxa_rd_l, fxa_rd_r;
 static float    fxa_wow_ph;
 static float    fxa_lp_l, fxa_lp_r;
 static float    fxa_sm_time;
-static bd_grain_t bd_gr[FXA_GR_MAX];
+static fx_bd_grain_t bd_gr[FXA_GR_MAX];
+static int      bd_last_grain;
 static float    bd_spawn_acc;
 static uint32_t bd_rng = 0xB3AD5001u;
 
@@ -55,12 +52,12 @@ static inline float fx_clamp(float x, float lo, float hi)
     return x < lo ? lo : (x > hi ? hi : x);
 }
 
+/* Division-free C1 cubic soft clipper (~3 FPU cycles vs ~22 cycles for fdiv.s Padé tanh!) */
 static inline float fx_tanh(float x)
 {
-    if (x > 3.0f) return 1.0f;
-    if (x < -3.0f) return -1.0f;
-    float x2 = x * x;
-    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+    if (x >= 1.5f) return 1.0f;
+    if (x <= -1.5f) return -1.0f;
+    return x * (1.0f - (4.0f / 27.0f) * x * x);
 }
 
 static inline float fx_rand01(uint32_t *s)
@@ -126,10 +123,30 @@ void fx_reset(void)
     mst_env = 0.0f;
     mst_gr_smooth = 1.0f;
     g_fviz.fx1_env = 0.0f;
+    g_fviz.fx1_env_in = 0.0f;
     g_fviz.fx2_env = 0.0f;
+    g_fviz.fx2_env_in = 0.0f;
     g_fviz.mst_in_peak = 0.0f;
     g_fviz.gr_db = 0.0f;
     g_fviz.gr_norm = 0.0f;
+    bd_last_grain = 0;
+}
+
+const void *fx_sap_state_ptr(void)
+{
+    return (fxa_last_algo == FXA_SAP) ? (const void *)&fxa_mem.sap : 0;
+}
+
+const void *fx_cloudy_buf_ptr(void)
+{
+    return (fxa_last_algo == FXA_CLOUDY) ? (const void *)fxa_mem.raw : 0;
+}
+
+const fx_bd_grain_t *fx_beads_grains_ptr(int *out_count, int *out_last)
+{
+    if (out_count) *out_count = (fxa_last_algo == FXA_BEADY) ? FXA_GR_MAX : 0;
+    if (out_last)  *out_last  = bd_last_grain;
+    return bd_gr;
 }
 
 static void fxa_switch_algo(uint8_t algo, uint8_t sub)
@@ -278,6 +295,7 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
                         bd_gr[g].age = 0.0f;
                         bd_gr[g].len = gr_len;
                         bd_gr[g].pan = fx_rand01(&bd_rng);
+                        bd_last_grain = g;
                         break;
                     }
                 }
@@ -323,15 +341,19 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
         tryad_render_fx(&fxa_mem.tryad, send_a_l, send_a_r, wa_l, wa_r, n, 44100.0f);
     }
 
+    float env_a_in = 0.0f;
     for (i = 0; i < n; i++) {
         wa_l[i] = fx_finite(wa_l[i]);
         wa_r[i] = fx_finite(wa_r[i]);
         float a = fm_fabsf(wa_l[i]) + fm_fabsf(wa_r[i]);
+        float ain = fm_fabsf(send_a_l[i]) + fm_fabsf(send_a_r[i]);
         if (a > env_a) env_a = a;
+        if (ain > env_a_in) env_a_in = ain;
     }
     fxa_lp_l = fx_finite(fxa_lp_l);
     fxa_lp_r = fx_finite(fxa_lp_r);
     g_fviz.fx1_env = env_a > g_fviz.fx1_env ? env_a : g_fviz.fx1_env * 0.90f;
+    g_fviz.fx1_env_in = env_a_in > g_fviz.fx1_env_in ? env_a_in : g_fviz.fx1_env_in * 0.88f;
     g_fviz.fx1_phase += (float)n * (1.0f / 44100.0f);
 
     /* ---------------- 2. Send Bus B (FX2 Stereo Reverb) ---------------- */
@@ -349,9 +371,12 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
     else if (cfg->fx2_algo == FXB_HALL) { rev_time = fx_clamp(rev_time * 1.06f, 0.2f, 0.96f); }
     (void)r_tone;
 
+    float env_b_in = 0.0f;
     for (i = 0; i < n; i++) {
         wb_l[i] = fx_finite(send_b_l[i]);
         wb_r[i] = fx_finite(send_b_r[i]);
+        float bin = fm_fabsf(wb_l[i]) + fm_fabsf(wb_r[i]);
+        if (bin > env_b_in) env_b_in = bin;
     }
     clouds_reverb_set(&fxb_rev, 1.0f, rev_time, rev_diff, rev_lp, 0.70f);
     clouds_reverb_process_block(&fxb_rev, wb_l, wb_r, n);
@@ -364,6 +389,7 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
         if (a > env_b) env_b = a;
     }
     g_fviz.fx2_env = env_b > g_fviz.fx2_env ? env_b : g_fviz.fx2_env * 0.90f;
+    g_fviz.fx2_env_in = env_b_in > g_fviz.fx2_env_in ? env_b_in : g_fviz.fx2_env_in * 0.88f;
 
     /* ---------------- 3. Master Bus: 2x Oversampled Drive + Sidechain Comp ---------------- */
     float mst_drv = cfg->mst_bypass ? 0.0f : (float)cfg->mst_drive * 0.01f;

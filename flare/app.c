@@ -7,6 +7,10 @@
 #include "fx.h"
 #include "logo_data.h"
 #include "fastmath.h"
+#include "osc_riftia.h"
+#include "rings_dsp.h"
+#include "cloudy_fx.h"
+#include "fx_sap.h"
 
 #ifndef FM1B_BUILD
 #define FM1B_BUILD 0u
@@ -149,8 +153,18 @@ static float    buf_out_l[2][256], buf_out_r[2][256];
 static fx_cfg_t fx_snap[2];
 static uint16_t fx_bpm_snap[2];
 static uint32_t fx_n_snap[2];
-static volatile uint32_t prof_voice_q8 = 0u, prof_fx_q8 = 0u, prof_peak_pct = 0u, prof_late = 0u;
-static volatile uint32_t fx_job_ticks = 0u;
+/* Core 1 / Core 2 parallel track offloading buffers (disjoint per-track masks -> zero races!) */
+static float    c1_vtmp[256], c2_vtmp[256];
+static float    c2_dry_l[256], c2_dry_r[256];
+static float    c2_sa_l[256],  c2_sa_r[256];
+static float    c2_sb_l[256],  c2_sb_r[256];
+static float    c2_sc[256];
+static uint8_t  c2_trk_mask  = 0u;
+static int      c2_sel_trk   = 0;
+static uint32_t c2_v_n       = 0u;
+static volatile uint32_t prof_voice_q8 = 0u, prof_fx_q8 = 0u, prof_fx_only_q8 = 25u << 8;
+static volatile uint32_t prof_peak_pct = 0u, prof_late = 0u;
+static volatile uint32_t fx_job_ticks = 0u, fx_only_ticks = 0u;
 static volatile uint8_t  backup_hold  = 0u;
 static volatile uint32_t dbg_nan_cnt  = 0u;
 static volatile uint32_t dbg_steps_in_blk = 0u;
@@ -459,7 +473,7 @@ static void seq_tick_block(uint32_t n)
     }
 }
 
-/* ---------------------------------------------------------- Core 2 FX Job --- */
+/* ---------------------------------------------------------- Core 2 FX + Offloaded Tracks Job --- */
 static void core2_fx_job(uint32_t slot)
 {
     uint32_t t0 = plat_ticks24();
@@ -472,6 +486,14 @@ static void core2_fx_job(uint32_t slot)
                          buf_sb_l[s],  buf_sb_r[s],
                          buf_sc[s],
                          buf_out_l[s], buf_out_r[s], fn);
+    }
+    fx_only_ticks = plat_ticks24() - t0;
+    if (c2_trk_mask && c2_v_n > 0u) {
+        voice_render_mask(&pat, c2_trk_mask, c2_sel_trk, c2_vtmp,
+                          c2_dry_l, c2_dry_r,
+                          c2_sa_l,  c2_sa_r,
+                          c2_sb_l,  c2_sb_r,
+                          c2_sc, c2_v_n);
     }
     fx_job_ticks = plat_ticks24() - t0;
 }
@@ -598,7 +620,8 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     int prev_valid;
     if (n > 256u) n = 256u;
 
-    /* Drain UI triggers / kit switches / panics strictly inside the audio ISR (zero races!) */
+    t0 = plat_ticks24();
+    /* 1. Drain UI triggers / kit switches / panics & advance sequencer BEFORE launching Core 2 */
     drain_ui_events();
     poll_midi_in();
     if (backup_hold) {
@@ -606,24 +629,57 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         return;
     }
 
-    prev_valid = (fx_n_snap[prev] == n);
-
-    /* Launch Core 2 on the PREVIOUS block's FX + Master Bus in parallel with Core 1 voices!
-     * (Exact Crescent handoff contract: Core 2 starts here and ALWAYS completes before return.) */
-    if (prev_valid && fx_two_cores && plat_cpu2_on()) {
-        handed = plat_cpu2_run(core2_fx_job, prev);
-    }
-
-    /* Core 1: advance sequencer & render 8 monophonic tracks into current buffer slot */
-    t0 = plat_ticks24();
     dbg_steps_in_blk = 0u;
     seq_tick_block(n);
     if (dbg_steps_in_blk > dbg_max_steps_blk) dbg_max_steps_blk = dbg_steps_in_blk;
-    voice_render_block(&pat, (int)last_trk,
-                       buf_dry_l[fx_cur], buf_dry_r[fx_cur],
-                       buf_sa_l[fx_cur],  buf_sa_r[fx_cur],
-                       buf_sb_l[fx_cur],  buf_sb_r[fx_cur],
-                       buf_sc[fx_cur], n);
+    voice_sync_kit(&pat);
+
+    prev_valid = (fx_n_snap[prev] == n);
+    c2_trk_mask = 0u;
+    c2_sel_trk  = (int)last_trk;
+    c2_v_n      = n;
+
+    /* 2. Plan Core 2 offload (FX(prev) + heaviest active tracks) and launch Core 2 in parallel! */
+    if (fx_two_cores && plat_cpu2_on()) {
+        c2_trk_mask = voice_plan_core2_mask(&pat, prof_fx_only_q8 >> 8);
+        if (prev_valid || c2_trk_mask) {
+            handed = plat_cpu2_run(core2_fx_job, prev);
+            if (!handed) c2_trk_mask = 0u;
+        }
+    }
+
+    /* 3. Core 1 renders its remaining tracks (~c2_trk_mask) in parallel with Core 2 */
+    voice_render_mask(&pat, (uint8_t)(~c2_trk_mask), (int)last_trk, c1_vtmp,
+                      buf_dry_l[fx_cur], buf_dry_r[fx_cur],
+                      buf_sa_l[fx_cur],  buf_sa_r[fx_cur],
+                      buf_sb_l[fx_cur],  buf_sb_r[fx_cur],
+                      buf_sc[fx_cur], n);
+    tv = plat_ticks24() - t0;
+
+    /* 4. Wait for Core 2 (or run locally on Core 1 if Core 2 wasn't running / dropped job) */
+    if (handed) {
+        if (plat_cpu2_wait() != 0) {
+            core2_fx_job(prev);
+            tv = plat_ticks24() - t0;
+        }
+    } else if (prev_valid) {
+        core2_fx_job(prev);
+        tv = plat_ticks24() - t0;
+    }
+
+    /* 5. Sum Core 2's offloaded tracks into current slot (fast linear pass) */
+    if (c2_trk_mask) {
+        float *dl = buf_dry_l[fx_cur], *dr = buf_dry_r[fx_cur];
+        float *al = buf_sa_l[fx_cur],  *ar = buf_sa_r[fx_cur];
+        float *bl = buf_sb_l[fx_cur],  *br = buf_sb_r[fx_cur];
+        float *sc = buf_sc[fx_cur];
+        for (i = 0; i < n; i++) {
+            dl[i] += c2_dry_l[i]; dr[i] += c2_dry_r[i];
+            al[i] += c2_sa_l[i];  ar[i] += c2_sa_r[i];
+            bl[i] += c2_sb_l[i];  br[i] += c2_sb_r[i];
+            sc[i] += c2_sc[i];
+        }
+    }
 
     /* Snapshot FX/Master config (with any active FX1/FX2/Master lane P-locks) for next block */
     fx_snap[fx_cur] = pat.fx;
@@ -634,13 +690,9 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     }
     fx_bpm_snap[fx_cur] = glo.tempo_bpm;
     fx_n_snap[fx_cur]   = n;
-    tv = plat_ticks24() - t0;
 
-    /* Finish Core 2 job (or fall back on Core 1 if Core 2 wasn't running / dropped it) */
+    /* 6. Commit previous block's completed FX + Master output to I2S/USB DMA */
     if (prev_valid) {
-        if (!handed || plat_cpu2_wait() != 0) {
-            core2_fx_job(prev);
-        }
         for (i = 0; i < n; i++) {
             float l = buf_out_l[prev][i] * gain;
             float r = buf_out_r[prev][i] * gain;
@@ -650,7 +702,6 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
             lr[2 * i + 1] = (int32_t)(r * 8000000.0f);
         }
     } else {
-        /* Very first block after boot or panic: output clean silence while slot 0 primes */
         for (i = 0; i < n; i++) { lr[2 * i] = 0; lr[2 * i + 1] = 0; }
     }
     fx_cur ^= 1u;
@@ -659,10 +710,12 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     {
         uint32_t budget = (uint32_t)((float)n * (float)PLAT_TICKS_PER_US * (1000000.0f / 44100.0f));
         if (budget) {
-            uint32_t v_q8 = (uint32_t)((float)tv * 25600.0f / (float)budget);
-            uint32_t f_q8 = (uint32_t)((float)fx_job_ticks * 25600.0f / (float)budget);
-            prof_voice_q8 = (prof_voice_q8 * 15u + v_q8) >> 4;
-            prof_fx_q8    = (prof_fx_q8    * 15u + f_q8) >> 4;
+            uint32_t v_q8  = (uint32_t)((float)tv * 25600.0f / (float)budget);
+            uint32_t f_q8  = (uint32_t)((float)fx_job_ticks * 25600.0f / (float)budget);
+            uint32_t fo_q8 = (uint32_t)((float)fx_only_ticks * 25600.0f / (float)budget);
+            prof_voice_q8   = (prof_voice_q8 * 15u + v_q8) >> 4;
+            prof_fx_q8      = (prof_fx_q8    * 15u + f_q8) >> 4;
+            prof_fx_only_q8 = (prof_fx_only_q8 * 15u + fo_q8) >> 4;
             uint32_t pct = (v_q8 > f_q8 ? v_q8 : f_q8) >> 8;
             if (pct > prof_peak_pct) prof_peak_pct = pct;
             if (pct >= 100u) prof_late++;
@@ -1280,11 +1333,11 @@ static void draw_dial(int32_t cx, int32_t cy, int32_t r, float v01, int bipolar,
     }
     if (label) {
         int32_t lw = text_w(&FONT_T, label);
-        cv_text(cx - lw / 2, cy + r + 6, &FONT_T, label, C_GRAY);
+        cv_text(cx - lw / 2, cy + r + 4, &FONT_T, label, C_GRAY);
     }
     if (valtxt) {
         int32_t vw = text_w(&FONT_XS, valtxt);
-        cv_text(cx - vw / 2, cy + r + 18, &FONT_XS, valtxt, FL_WHITE);
+        cv_text(cx - vw / 2, cy + r + 15, &FONT_XS, valtxt, FL_WHITE);
     }
 }
 
@@ -1310,6 +1363,180 @@ static int32_t knob_val_s8(uint8_t lane, uint8_t pl_id, int8_t base)
         return (int32_t)v;
     return (int32_t)base;
 }
+
+/* ---------------- Verbatim Crescent AA primitives & visual headers (Flare palette) ---------------- */
+#ifndef APP_MINSIZE
+#if defined(__clang__) && defined(__has_attribute)
+#if __has_attribute(minsize)
+#define APP_MINSIZE __attribute__((minsize))
+#endif
+#endif
+#endif
+#ifndef APP_MINSIZE
+#define APP_MINSIZE
+#endif
+
+static APP_MINSIZE __attribute__((noinline)) void cv_blend_ex(int32_t x, int32_t y, uint16_t c, uint32_t a16,
+                                                              int max_mode, int32_t cy0, int32_t cy1)
+{
+    cv_px_t *p;
+    uint32_t sr, sg, sb, bg, br, bgg, bb, nr, ng, nb;
+    if (!a16) return;
+    y += cv_oy;
+    if ((uint32_t)x >= cv_w || y < cy0 || y >= cy1) return;
+    p = &cv_px[(uint32_t)y * cv_w + (uint32_t)x];
+    if (a16 >= 16u && !max_mode) { *p = cv_pack(c); return; }
+    if (a16 > 16u) a16 = 16u;
+    sr = c >> 11; sg = (c >> 5) & 63u; sb = c & 31u;
+    bg = cv_unpack(*p);
+    br = bg >> 11; bgg = (bg >> 5) & 63u; bb = bg & 31u;
+    if (max_mode) {
+        nr = (sr * a16) >> 4; ng = (sg * a16) >> 4; nb = (sb * a16) >> 4;
+        if (br > nr) nr = br;
+        if (bgg > ng) ng = bgg;
+        if (bb > nb) nb = bb;
+    } else {
+        uint32_t inv = 16u - a16;
+        nr = (sr * a16 + br * inv) >> 4;
+        ng = (sg * a16 + bgg * inv) >> 4;
+        nb = (sb * a16 + bb * inv) >> 4;
+    }
+    *p = cv_pack((uint16_t)((nr << 11) | (ng << 5) | nb));
+}
+
+static inline int32_t aa_floor_i(float v) { int32_t i = (int32_t)v; return (v < (float)i) ? (i - 1) : i; }
+static inline uint32_t aa_cov16(float f)
+{
+    if (f <= 0.0f) return 0u;
+    if (f >= 1.0f) return 16u;
+    return (uint32_t)(f * 16.0f + 0.5f);
+}
+
+static APP_MINSIZE __attribute__((noinline)) void cv_dot_aa_clip(float cx, float cy, float r, uint16_t c,
+                                                                 int32_t cy0, int32_t cy1)
+{
+    int32_t icx = aa_floor_i(cx + 0.5f), icy = aa_floor_i(cy + 0.5f);
+    int32_t pad = (int32_t)(r + 1.5f), dx, dy;
+    float lim = r + 0.6f, lim2 = lim * lim;
+    for (dy = -pad; dy <= pad; dy++) {
+        float fy = (float)(icy + dy) - cy;
+        for (dx = -pad; dx <= pad; dx++) {
+            float fx = (float)(icx + dx) - cx;
+            float d2 = fx * fx + fy * fy;
+            if (d2 < lim2) {
+                uint32_t a = aa_cov16(r + 0.5f - fm_sqrtf(d2));
+                if (a) cv_blend_ex(icx + dx, icy + dy, c, a, 0, cy0, cy1);
+            }
+        }
+    }
+}
+
+static APP_MINSIZE __attribute__((noinline)) void cv_aa_pair(int32_t a, int32_t b, int steep, uint16_t c,
+                                                             float w0, float w1, int max_mode, int32_t cy0, int32_t cy1)
+{
+    int32_t x0 = steep ? b : a, y0 = steep ? a : b;
+    cv_blend_ex(x0, y0, c, aa_cov16(w0), max_mode, cy0, cy1);
+    cv_blend_ex(x0 + (steep ? 1 : 0), y0 + (steep ? 0 : 1), c, aa_cov16(w1), max_mode, cy0, cy1);
+}
+
+static APP_MINSIZE __attribute__((noinline)) void cv_line_aa_clip(float x0, float y0, float x1, float y1,
+                                                                  uint16_t c, int max_mode, int32_t cy0, int32_t cy1)
+{
+    float dx = x1 - x0, dy = y1 - y0, grad, xend, yend, xgap, intery, fp;
+    int steep = fm_fabsf(dy) > fm_fabsf(dx);
+    int32_t xpxl1, ypxl1, xpxl2, ypxl2, x, iy;
+    if (steep) { float t = x0; x0 = y0; y0 = t; t = x1; x1 = y1; y1 = t; }
+    if (x0 > x1) { float t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+    dx = x1 - x0; dy = y1 - y0;
+    grad = (dx < 1e-4f) ? 1.0f : (dy / dx);
+
+    xend = (float)aa_floor_i(x0 + 0.5f);
+    yend = y0 + grad * (xend - x0);
+    xgap = 1.0f - (x0 + 0.5f - xend);
+    xpxl1 = (int32_t)xend; ypxl1 = aa_floor_i(yend);
+    fp = yend - (float)ypxl1;
+    cv_aa_pair(xpxl1, ypxl1, steep, c, (1.0f - fp) * xgap, fp * xgap, max_mode, cy0, cy1);
+    intery = yend + grad;
+
+    xend = (float)aa_floor_i(x1 + 0.5f);
+    yend = y1 + grad * (xend - x1);
+    xgap = (x1 + 0.5f) - xend;
+    xpxl2 = (int32_t)xend; ypxl2 = aa_floor_i(yend);
+    fp = yend - (float)ypxl2;
+    cv_aa_pair(xpxl2, ypxl2, steep, c, (1.0f - fp) * xgap, fp * xgap, max_mode, cy0, cy1);
+    if (xpxl2 - xpxl1 > 340) xpxl2 = xpxl1 + 340;
+    for (x = xpxl1 + 1; x < xpxl2; x++) {
+        iy = aa_floor_i(intery);
+        fp = intery - (float)iy;
+        cv_aa_pair(x, iy, steep, c, 1.0f - fp, fp, max_mode, cy0, cy1);
+        intery += grad;
+    }
+}
+
+static void fl_sel_osc_k_now(float k[4])
+{
+    const track_cfg_t *c = &pat.trk[last_trk];
+    int i;
+    for (i = 0; i < 4; i++)
+        k[i] = (float)knob_val_u8(last_trk, (uint8_t)(PL_K1 + i), c->k[i]) * 0.01f;
+}
+
+static inline void voice_riftia_spectrum(float k0, float k1, float k2, float k3, float bumps,
+                                         float ratios[16], float amps[16])
+{
+    riftia_eval_spectrum(k0, k1, k2, k3, bumps, ratios, amps);
+}
+
+static inline int32_t clampi(int32_t v, int32_t lo, int32_t hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline float plaits_wavshp_sample(float ph, float k1, float k2, float k3, float k4, float note)
+{
+    (void)ph; (void)k1; (void)k2; (void)k3; (void)k4; (void)note; return 0.0f;
+}
+static inline float plaits_wavtbl_sample(float u, float k3, float r, float k2)
+{
+    (void)u; (void)k3; (void)r; (void)k2; return 0.0f;
+}
+
+#define CRESCENT_LOGO_W FLARE_LOGO_W
+#define CRESCENT_LOGO_H FLARE_LOGO_H
+static const uint8_t *crescent_logo_unpack(void)
+{
+    static uint8_t bits[(FLARE_LOGO_W * FLARE_LOGO_H + 7) / 8];
+    static uint8_t ready = 0u;
+    if (!ready) {
+        uint32_t i, idx = 0u;
+        int bit = 0;
+        memset(bits, 0, sizeof(bits));
+        for (i = 0; i < (uint32_t)sizeof(flare_logo_rle); i++) {
+            uint8_t cnt = flare_logo_rle[i];
+            while (cnt-- && idx < (uint32_t)(FLARE_LOGO_W * FLARE_LOGO_H)) {
+                if (bit) bits[idx >> 3] |= (uint8_t)(0x80u >> (idx & 7u));
+                idx++;
+            }
+            bit ^= 1;
+        }
+        ready = 1u;
+    }
+    return bits;
+}
+
+enum { SAP_LATEX = 0, SAP_WOUND = 1, SAP_CONE = 2, SAP_SLICE = 3, SAP_BURL = 4 };
+
+#define FLARE_BUILD    1
+#define CR_YELLOW      FL_ORANGE
+#define CR_YELLOW_DIM  FL_ORANGE_DIM
+#define CR_GREEN       FL_YELLOW
+#define CR_GREEN_DIM   FL_YELLOW_DIM
+#define CR_WHITE       FL_WHITE
+#define CR_RED         FL_RED
+
+#include "plaity_viz.h"
+#include "sap_viz.h"
+#include "crescent_fx_viz.h"
 
 static void draw_screen_home(void)
 {
@@ -1397,200 +1624,6 @@ static void refresh_sample_viz(uint8_t slot)
     }
 }
 
-static void draw_viz_rains(float k0, float k1, float k2, float k3, float peak, float t_s)
-{
-    int i;
-    int32_t wy = 128;
-    int nd = 4 + (int)(k3 * 7.0f);
-    cv_line(14, wy, 226, wy, FL_ORANGE_DIM);
-    for (i = 0; i < nd; i++) {
-        uint32_t h = (uint32_t)(i * 2654435761u) ^ 0x5241494Eu;
-        float u0 = (float)(h & 0xFFu) * (1.0f / 256.0f);
-        float ph = t_s * (0.7f + k3 * 2.2f + (float)((h >> 8) & 7u) * 0.14f) + u0 * 5.0f;
-        float f = ph - fm_floorf(ph);
-        int32_t dx = 22 + (int32_t)(u0 * 196.0f);
-        if (f < 0.62f) {
-            float fy = f * (1.0f / 0.62f);
-            int32_t y1 = 42 + (int32_t)(fy * (float)(wy - 42));
-            int32_t len = 5 + (int32_t)((1.0f - k0) * 8.0f + k2 * 5.0f);
-            int32_t y0 = y1 - len;
-            if (y0 < 40) y0 = 40;
-            cv_line(dx, y0, dx, y1, (i & 1) ? FL_ORANGE : FL_WHITE);
-            cv_pset(dx, y1, FL_YELLOW);
-        } else {
-            float rf = (f - 0.62f) * (1.0f / 0.38f);
-            int32_t rx = 4 + (int32_t)(rf * (18.0f + k1 * 18.0f + peak * 12.0f));
-            int32_t ry = 2 + (rx >> 2);
-            int32_t a, px = dx + rx, py = wy;
-            uint16_t rc = rf < 0.45f ? FL_YELLOW : FL_ORANGE_DIM;
-            for (a = 1; a <= 16; a++) {
-                float rad = (float)a * (FM_TWO_PI / 16.0f);
-                int32_t sx = clamp(dx + (int32_t)(fm_cosf(rad) * (float)rx), 12, 228);
-                int32_t sy = clamp(wy + (int32_t)(fm_sinf(rad) * (float)ry), 42, 146);
-                cv_line(px, py, sx, sy, rc);
-                px = sx; py = sy;
-            }
-        }
-    }
-}
-
-static void draw_viz_swarmz(float k0, float k1, float k2, float k3, float peak, float t_s)
-{
-    /* Crescent SWARMZ: 8 stacked harmonic/saw voices fanning out with SPREAD & XMOD */
-    int v, i;
-    float spread = 4.0f + k1 * 34.0f;
-    float morph = k2;
-    float chaos = k3;
-    for (v = 0; v < 8; v++) {
-        float u = ((float)v - 3.5f) / 3.5f;
-        int32_t by = 94 + (int32_t)(u * spread);
-        float freq = 1.5f + (float)v * (0.25f + morph * 0.65f);
-        float amp = (6.0f + (1.0f - fm_fabsf(u) * 0.55f) * (14.0f + peak * 16.0f));
-        uint16_t col = (v == 3 || v == 4) ? (peak > 0.06f ? FL_YELLOW : FL_ORANGE)
-                     : ((v == 2 || v == 5) ? FL_ORANGE : FL_ORANGE_DIM);
-        int32_t px = 16, py = by;
-        for (i = 0; i <= 36; i++) {
-            float x01 = (float)i * (1.0f / 36.0f);
-            float ph = x01 * freq + t_s * (0.4f + k0 * 1.4f) + (float)v * 0.37f;
-            float pf = ph - fm_floorf(ph);
-            float saw = 2.0f * pf - 1.0f;
-            float sn = fm_sinf(ph * FM_TWO_PI);
-            float w = saw * (1.0f - k0) + sn * k0;
-            if (chaos > 0.05f) w += 0.35f * chaos * fm_sinf(w * 4.5f + t_s * 3.0f);
-            float env = fm_sinf(x01 * FM_PI);
-            int32_t sx = 16 + (i * 208) / 36;
-            int32_t sy = clamp(by - (int32_t)(w * amp * env), 42, 146);
-            if (i > 0) cv_line(px, py, sx, sy, col);
-            px = sx; py = sy;
-        }
-    }
-}
-
-static void draw_viz_riftia(float k0, float k1, float k2, float k3, float peak, float t_s)
-{
-    /* Crescent RIFTIA: deep-sea harmonic vent tubes with rising spectral plumes */
-    int t;
-    cv_line(16, 142, 224, 142, FL_ORANGE_DIM);
-    for (t = 0; t < 12; t++) {
-        float u = (float)t / 11.0f;
-        int32_t cx = 24 + (int32_t)(u * 192.0f);
-        float odd_w = (t & 1) ? (0.45f + k1 * 0.55f) : (1.0f - k1 * 0.45f);
-        float h = (18.0f + (1.0f - u * 0.45f) * 62.0f * odd_w) * (0.65f + 0.35f * k0 + peak * 0.35f);
-        float sway = fm_sinf(t_s * (1.5f + k3 * 3.0f) + (float)t * (0.6f + k2)) * (2.0f + k3 * 8.0f);
-        int32_t y1 = 142;
-        int32_t y0 = clamp(y1 - (int32_t)h, 44, 136);
-        int32_t tx = clamp(cx + (int32_t)sway, 16, 224);
-        uint16_t col = (t % 3 == 0) ? FL_ORANGE : FL_ORANGE_DIM;
-        cv_line(cx - 2, y1, tx - 1, y0, col);
-        cv_line(cx + 2, y1, tx + 1, y0, col);
-        cv_rect(tx - 2, y0 - 2, 5, 4, peak > 0.06f ? FL_YELLOW : FL_ORANGE);
-    }
-}
-
-static void draw_viz_coupled(int is_tryad, float k0, float k1, float k2, float k3, float peak, float t_s)
-{
-    /* Crescent DRYAD (2-body) / TRYAD (3-body) coupled resonators + vibrating tension links */
-    int32_t nx[3], ny[3], nr[3];
-    int nb = is_tryad ? 3 : 2;
-    int b, j, a;
-    if (!is_tryad) {
-        int32_t sep = 46 - (int32_t)(k0 * 14.0f);
-        nx[0] = 120 - sep; ny[0] = 94; nr[0] = 24 + (int32_t)(k3 * 8.0f);
-        nx[1] = 120 + sep; ny[1] = 94; nr[1] = 20 + (int32_t)((1.0f - k2) * 10.0f);
-    } else {
-        int32_t rad = 36 - (int32_t)(k0 * 8.0f);
-        for (b = 0; b < 3; b++) {
-            float ang = -FM_PI * 0.5f + (float)b * (FM_TWO_PI / 3.0f) + t_s * 0.18f;
-            nx[b] = 120 + (int32_t)(fm_cosf(ang) * (float)rad * 1.35f);
-            ny[b] = 98  + (int32_t)(fm_sinf(ang) * (float)rad * 0.85f);
-            nr[b] = 16 + (int32_t)((b == 0 ? k3 : (1.0f - k2)) * 7.0f);
-        }
-    }
-    /* Vibrating coupling bridges */
-    for (b = 0; b < nb; b++) {
-        for (j = b + 1; j < nb; j++) {
-            int32_t px = nx[b], py = ny[b];
-            for (a = 1; a <= 16; a++) {
-                float u = (float)a * (1.0f / 16.0f);
-                float vib = fm_sinf(u * FM_PI) * fm_sinf(u * 14.0f + t_s * 9.0f) * (2.0f + k0 * 9.0f + peak * 10.0f);
-                int32_t sx = nx[b] + (int32_t)((float)(nx[j] - nx[b]) * u);
-                int32_t sy = ny[b] + (int32_t)((float)(ny[j] - ny[b]) * u + vib);
-                cv_line(px, py, sx, sy, peak > 0.05f ? FL_YELLOW : FL_ORANGE_DIM);
-                px = sx; py = sy;
-            }
-        }
-    }
-    /* Resonator rings */
-    for (b = 0; b < nb; b++) {
-        int32_t r = nr[b] + (int32_t)(peak * 5.0f);
-        int32_t px = nx[b] + r, py = ny[b];
-        uint16_t rc = (b == 0) ? FL_ORANGE : (peak > 0.06f ? FL_YELLOW : FL_ORANGE);
-        for (a = 1; a <= 24; a++) {
-            float ang = (float)a * (FM_TWO_PI / 24.0f);
-            float rip = 1.0f + (k1 * 0.14f + peak * 0.12f) * fm_sinf(ang * 4.0f + t_s * 5.0f);
-            int32_t sx = nx[b] + (int32_t)(fm_cosf(ang) * (float)r * rip);
-            int32_t sy = ny[b] + (int32_t)(fm_sinf(ang) * (float)r * rip);
-            cv_line(px, py, sx, sy, rc);
-            px = sx; py = sy;
-        }
-        cv_rect(nx[b] - 2, ny[b] - 2, 5, 5, FL_WHITE);
-    }
-}
-
-static void draw_viz_ringy(uint8_t sub, float k0, float k1, float k2, float peak, float t_s)
-{
-    /* Crescent RINGY: 3D planetary rings (Modal/FM) or taut vibrating strings (String/Sympath) */
-    int s, i;
-    if (sub == 1u || sub == 2u) {
-        int ns = (sub == 2u) ? 5 : 3;
-        cv_rect(20, 50, 4, 88, FL_ORANGE_DIM);
-        cv_rect(216, 50, 4, 88, FL_ORANGE_DIM);
-        for (s = 0; s < ns; s++) {
-            int32_t by = 58 + (s * 72) / (ns - 1);
-            int32_t px = 24, py = by;
-            for (i = 1; i <= 32; i++) {
-                float u = (float)i * (1.0f / 32.0f);
-                float vib = fm_sinf(u * FM_PI) * fm_sinf(u * FM_PI * (1.0f + (float)s) + t_s * 12.0f)
-                          * (1.5f + peak * 16.0f * (0.4f + k2 * 0.6f));
-                int32_t sx = 24 + (i * 192) / 32;
-                int32_t sy = by + (int32_t)vib;
-                cv_line(px, py, sx, sy, (s == 0 && peak > 0.05f) ? FL_YELLOW : FL_ORANGE);
-                px = sx; py = sy;
-            }
-        }
-    } else {
-        /* 3D planetary orbits around central Flare sun */
-        static const float TILT_K[5] = { 0.05f, 0.78f, -0.88f, 0.42f, -0.55f };
-        static const float SPD[5]    = { 1.4f, -0.95f, 0.72f, -0.52f, 0.36f };
-        int no = 2 + (int)(k1 * 3.0f);
-        float tilt_amp = 0.08f + k0 * 1.15f;
-        cv_rect(117, 91, 7, 7, FL_ORANGE);
-        cv_rect(119, 93, 3, 3, peak > 0.05f ? FL_YELLOW : FL_WHITE);
-        for (s = 0; s < no; s++) {
-            float rad = 22.0f + (float)s * 16.0f;
-            float inc = TILT_K[s] * tilt_amp;
-            float ci = fm_cosf(inc), si = fm_sinf(inc);
-            int32_t px = 0, py = 0;
-            for (i = 0; i <= 28; i++) {
-                float a = (float)i * (FM_TWO_PI / 28.0f);
-                float x0 = rad * fm_cosf(a), z0 = rad * fm_sinf(a);
-                float y1 = -z0 * si, z1 = z0 * ci;
-                float y2 = y1 * 0.94f + z1 * 0.34f;
-                int32_t sx = clamp(120 + (int32_t)x0, 14, 226);
-                int32_t sy = clamp(94  + (int32_t)y2, 42, 146);
-                if (i > 0) cv_line(px, py, sx, sy, z1 >= 0.0f ? FL_ORANGE : FL_ORANGE_DIM);
-                px = sx; py = sy;
-            }
-            float pa = t_s * SPD[s] * (0.4f + k2 * 2.0f) + (float)s * 1.4f;
-            float x0 = rad * fm_cosf(pa), z0 = rad * fm_sinf(pa);
-            float y1 = -z0 * si, z1 = z0 * ci;
-            int32_t psx = clamp(120 + (int32_t)x0, 14, 226);
-            int32_t psy = clamp(94  + (int32_t)(y1 * 0.94f + z1 * 0.34f), 42, 146);
-            cv_rect(psx - 1, psy - 1, 3, 3, peak > 0.05f ? FL_YELLOW : FL_WHITE);
-        }
-    }
-}
-
 static void draw_screen_edit(void)
 {
     const track_cfg_t *c = &pat.trk[last_trk];
@@ -1610,44 +1643,52 @@ static void draw_screen_edit(void)
     float k2 = (float)knob_val_u8(last_trk, PL_K3, c->k[2]) * 0.01f;
     float k3 = (float)knob_val_u8(last_trk, PL_K4, c->k[3]) * 0.01f;
     float pk = g_vviz.peak[last_trk];
-    float t_s = glo.visuals ? 0.0f : (float)(plat_ms() % 60000u) * 0.001f;
 
-    /* Generous Crescent-inspired pure-wireframe live visual in Flare palette */
+    /* Exact Crescent visualizers reused verbatim in Flare palette */
     if (c->machine == MCH_SAMPLE) {
-        cv_line(14, 96, 226, 96, C_LINE);
+        cv_line(14, 100, 226, 100, C_LINE);
         int32_t st_x = 14 + ((int32_t)c->k[1] * 106) / 100;
         int32_t dec_bin = 8 + ((int32_t)c->k[2] * 56) / 100;
         for (i = 0; i < 64; i++) {
             int32_t sx = 14 + (i * 212) / 63;
-            int32_t h = ((int32_t)smpl_viz_env[i] * 46) / 255;
+            int32_t h = ((int32_t)smpl_viz_env[i] * 52) / 255;
             if (h < 1) h = 1;
             uint16_t col = (i <= dec_bin) ? FL_ORANGE : FL_ORANGE_DIM;
-            cv_line(sx, 96 - h, sx, 96 + h, col);
+            cv_line(sx, 100 - h, sx, 100 + h, col);
         }
-        cv_line(st_x, 48, st_x, 144, pk > 0.04f ? FL_YELLOW : FL_WHITE);
+        cv_line(st_x, 44, st_x, 156, pk > 0.04f ? FL_YELLOW : FL_WHITE);
+    } else if (c->machine >= MCH_PL_BD && c->machine <= MCH_PL_VA) {
+        draw_plaity_viz(c->machine);
     } else if (c->machine == MCH_RAINS) {
-        draw_viz_rains(k0, k1, k2, k3, pk, t_s);
+        draw_rains_viz(1.0f - (float)c->atk * 0.01f, (float)(c->sub % 5u) * 0.25f);
     } else if (c->machine == MCH_SWARMZ) {
-        draw_viz_swarmz(k0, k1, k2, k3, pk, t_s);
+        draw_swarmz_viz(0.5f, (float)(c->sub % 4u) * 0.33f);
     } else if (c->machine == MCH_RIFTIA) {
-        draw_viz_riftia(k0, k1, k2, k3, pk, t_s);
-    } else if (c->machine == MCH_DRYAD || c->machine == MCH_TRYAD) {
-        draw_viz_coupled(c->machine == MCH_TRYAD, k0, k1, k2, k3, pk, t_s);
+        draw_riftia_viz(0.5f, 0.25f);
+    } else if (c->machine == MCH_DRYAD) {
+        (void)pv_begin_frame(0, 0, 0);
+        draw_dryad_viz(k0, k1, k2, k3, 0.35f, (float)(c->sub % 5u) * 0.25f, pv_hit_env, 0);
+    } else if (c->machine == MCH_TRYAD) {
+        (void)pv_begin_frame(0, 0, 0);
+        draw_tryad_viz(k0, k1, k2, k3, 0.35f, (float)(c->sub % 5u) * 0.25f, pv_hit_env, 0);
     } else if (c->machine == MCH_RINGY) {
-        draw_viz_ringy(c->sub, k0, k1, k2, pk, t_s);
+        (void)pv_begin_frame(0, 0, 0);
+        draw_rings_viz((uint8_t)(c->sub % N_RINGS_MODEL), k0, k1, k2, k3,
+                       pv_hit_env, pk > 0.015f, pv_anim_t, 2);
     } else {
-        cv_line(14, 96, 226, 96, C_LINE);
-        int32_t px = 14, py = 96;
+        /* LXR-02 drum machines: live oscilloscope */
+        cv_line(14, 100, 226, 100, C_LINE);
+        int32_t px = 14, py = 100;
         for (i = 0; i < 64; i++) {
             int32_t sx = 14 + (i * 212) / 63;
-            int32_t sy = 96 - (int32_t)(g_vviz.wave[i] * 46.0f);
-            if (sy < 44) sy = 44;
-            if (sy > 148) sy = 148;
+            int32_t sy = 100 - (int32_t)(g_vviz.wave[i] * 52.0f);
+            if (sy < 40) sy = 40;
+            if (sy > 160) sy = 160;
             if (i > 0) cv_line(px, py, sx, sy, FL_ORANGE);
             px = sx; py = sy;
         }
         if (pk > 0.05f) {
-            cv_line(14, 52, 14, 140, FL_YELLOW);
+            cv_line(14, 48, 14, 152, FL_YELLOW);
         }
     }
 
@@ -1655,11 +1696,11 @@ static void draw_screen_edit(void)
         int32_t kv = knob_val_u8(last_trk, (uint8_t)(PL_K1 + i), c->k[i]);
         if (c->machine == MCH_SAMPLE && i == 0) {
             fmt_signed((kv - 50) * 12 / 50, "st", vt[i]);
-            draw_dial(34 + i * 57, 184, 17, (float)kv * 0.01f, 1, MCH_K_LABELS[c->machine][i], vt[i],
+            draw_dial(34 + i * 57, 193, 15, (float)kv * 0.01f, 1, MCH_K_LABELS[c->machine][i], vt[i],
                       knob_col_for(last_trk, (uint8_t)(PL_K1 + i)));
         } else {
             fmt_u_suf(kv, "%", vt[i]);
-            draw_dial(34 + i * 57, 184, 17, (float)kv * 0.01f, 0, MCH_K_LABELS[c->machine][i], vt[i],
+            draw_dial(34 + i * 57, 193, 15, (float)kv * 0.01f, 0, MCH_K_LABELS[c->machine][i], vt[i],
                       knob_col_for(last_trk, (uint8_t)(PL_K1 + i)));
         }
     }
@@ -1910,50 +1951,22 @@ static void draw_screen_fx(void)
     if (sel_bus == BUS_FX2) {
         draw_header("FX2", FXB_NAMES[pat.fx.fx2_algo], pat.fx.fx2_muted ? "MUTED" : "REV",
                     pat.fx.fx2_muted ? FL_YELLOW : C_GRAY);
-        /* Crescent REVERB: 3D inclined planetary rings + orbiting cloud grains around central source */
-        static const float TILT_K[5] = { 0.08f, 0.85f, -0.92f, 0.52f, -0.68f };
-        static const float SPD[5]    = { 0.85f, -0.65f, 0.50f, -0.38f, 0.28f };
-        int32_t cx = 120, cy = 94;
-        float dec  = (float)knob_val_u8(BUS_FX2, PL_FX2_K1, pat.fx.fx2_k[0]) * 0.01f;
-        float damp = (float)knob_val_u8(BUS_FX2, PL_FX2_K2, pat.fx.fx2_k[1]) * 0.01f;
-        float diff = (float)knob_val_u8(BUS_FX2, PL_FX2_K3, pat.fx.fx2_k[2]) * 0.01f;
-        float t_s  = glo.visuals ? 0.0f : (float)(plat_ms() % 60000u) * 0.001f;
-        int live   = g_fviz.fx2_env > 0.02f;
-        int nr     = 2 + (int)(dec * 3.0f);
-        float tilt_amp = 0.25f + diff * 0.95f;
-        int r_idx, a;
-        for (r_idx = 0; r_idx < nr; r_idx++) {
-            float rad = (20.0f + (float)r_idx * 17.0f) * (0.72f + dec * 0.45f);
-            float ci = fm_cosf(TILT_K[r_idx] * tilt_amp);
-            float si = fm_sinf(TILT_K[r_idx] * tilt_amp);
-            int32_t px = 0, py = 0;
-            for (a = 0; a <= 24; a++) {
-                float ang = (float)a * (FM_TWO_PI / 24.0f);
-                float x0 = rad * fm_cosf(ang), z0 = rad * fm_sinf(ang);
-                float y1 = -z0 * si, z1 = z0 * ci;
-                int32_t sx = clamp(cx + (int32_t)x0, 14, 226);
-                int32_t sy = clamp(cy + (int32_t)(y1 * 0.94f + z1 * 0.34f), 42, 146);
-                if (a > 0) cv_line(px, py, sx, sy, z1 >= 0.0f ? (live ? FL_ORANGE : FL_ORANGE_DIM) : C_DIM);
-                px = sx; py = sy;
-            }
-            int ns = 2 + (int)((1.0f - damp) * 3.0f);
-            for (a = 0; a < ns; a++) {
-                float pa = t_s * SPD[r_idx] + (float)a * (FM_TWO_PI / (float)ns) + (float)r_idx;
-                float x0 = rad * fm_cosf(pa), z0 = rad * fm_sinf(pa);
-                float y1 = -z0 * si, z1 = z0 * ci;
-                int32_t sx = clamp(cx + (int32_t)x0, 14, 226);
-                int32_t sy = clamp(cy + (int32_t)(y1 * 0.94f + z1 * 0.34f), 42, 146);
-                cv_rect(sx - 1, sy - 1, 2, 2, (live && z1 >= 0.0f) ? FL_YELLOW : FL_ORANGE);
-            }
+        fx_viz_tick_phases();
+        {
+            float dec  = (float)knob_val_u8(BUS_FX2, PL_FX2_K1, pat.fx.fx2_k[0]) * 0.01f;
+            float damp = (float)knob_val_u8(BUS_FX2, PL_FX2_K2, pat.fx.fx2_k[1]) * 0.01f;
+            float diff = (float)knob_val_u8(BUS_FX2, PL_FX2_K3, pat.fx.fx2_k[2]) * 0.01f;
+            float tone = (float)knob_val_u8(BUS_FX2, PL_FX2_K4, pat.fx.fx2_k[3]) * 0.01f;
+            float mix  = pat.fx.fx2_muted ? 0.0f : (float)pat.fx.fx2_ret * 0.01f;
+            draw_fx_reverb_fl(dec, damp * 0.65f, 1.0f - tone * 0.85f, diff, 0.72f, mix,
+                              g_fviz.fx2_env_in, g_fviz.fx2_env);
         }
-        cv_rect(cx - 3, cy - 3, 7, 7, live ? FL_YELLOW : FL_ORANGE);
-        cv_rect(cx - 1, cy - 1, 3, 3, FL_WHITE);
 
         static const char *const RLBL[4] = { "DECAY", "DAMP", "DIFF", "TONE" };
         for (i = 0; i < 4; i++) {
             int32_t kv = knob_val_u8(BUS_FX2, (uint8_t)(PL_FX2_K1 + i), pat.fx.fx2_k[i]);
             fmt_u_suf(kv, "%", v[i]);
-            draw_dial(34 + i * 57, 184, 17, (float)kv * 0.01f, 0, RLBL[i], v[i],
+            draw_dial(34 + i * 57, 193, 15, (float)kv * 0.01f, 0, RLBL[i], v[i],
                       knob_col_for(BUS_FX2, (uint8_t)(PL_FX2_K1 + i)));
         }
         return;
@@ -1963,106 +1976,37 @@ static void draw_screen_fx(void)
     const char *rtag = (pat.fx.fx1_algo == FXA_TAPE_DLY && fx1_page) ? "2/2" : (pat.fx.fx1_muted ? "MUTED" : "SEND A");
     draw_header("FX1", FXA_NAMES[pat.fx.fx1_algo], rtag, pat.fx.fx1_muted ? FL_YELLOW : C_GRAY);
 
+    fx_viz_tick_phases();
     {
         float k0 = (float)knob_val_u8(BUS_FX1, PL_FX1_K1, pat.fx.fx1_k[0]) * 0.01f;
         float k1 = (float)knob_val_u8(BUS_FX1, PL_FX1_K2, pat.fx.fx1_k[1]) * 0.01f;
         float k2 = (float)knob_val_u8(BUS_FX1, PL_FX1_K3, pat.fx.fx1_k[2]) * 0.01f;
         float k3 = (float)knob_val_u8(BUS_FX1, PL_FX1_K4, pat.fx.fx1_k[3]) * 0.01f;
-        int live = g_fviz.fx1_env > 0.02f;
-        float t_s = glo.visuals ? 0.0f : (float)(plat_ms() % 60000u) * 0.001f;
+        float ret_a = pat.fx.fx1_muted ? 0.0f : (float)pat.fx.fx1_ret * 0.01f;
 
         if (pat.fx.fx1_algo == FXA_TAPE_DLY) {
-            /* Crescent TAPE DELAY: twin rotating 3-spoke reels + tape pack + sliding Write/Read heads */
-            int32_t lx = 68, rx = 172, cy = 88, R = 24, r_hub = 6;
-            int32_t pack_r = r_hub + 5 + (int32_t)(k1 * 9.0f);
-            int32_t head_y = 132;
-            int32_t half_sep = 10 + (int32_t)(fm_sqrtf(k0) * 28.0f);
-            int32_t wx = 120 - half_sep, rxh = 120 + half_sep;
-            float ang = -t_s * (1.2f + (1.0f - k0) * 2.5f);
-            int s_idx, a;
-            uint16_t reel_c = live ? FL_ORANGE : FL_ORANGE_DIM;
-            uint16_t loop_c = (k1 > 0.85f && live) ? FL_YELLOW : (live ? FL_ORANGE : C_GRAY);
-
-            for (s_idx = 0; s_idx < 2; s_idx++) {
-                int32_t rcx = s_idx ? rx : lx;
-                for (a = 0; a < 24; a++) {
-                    float a0 = (float)a * (FM_TWO_PI / 24.0f);
-                    float a1 = (float)(a + 1) * (FM_TWO_PI / 24.0f);
-                    cv_line(rcx + (int32_t)(fm_cosf(a0) * R), cy + (int32_t)(fm_sinf(a0) * R),
-                            rcx + (int32_t)(fm_cosf(a1) * R), cy + (int32_t)(fm_sinf(a1) * R), reel_c);
-                    if ((a & 1) == 0)
-                        cv_pset(rcx + (int32_t)(fm_cosf(a0) * pack_r), cy + (int32_t)(fm_sinf(a0) * pack_r), loop_c);
-                    if ((a & 3) == 0)
-                        cv_pset(rcx + (int32_t)(fm_cosf(a0) * r_hub), cy + (int32_t)(fm_sinf(a0) * r_hub), FL_WHITE);
-                }
-                for (a = 0; a < 3; a++) {
-                    float sa = ang + (s_idx ? 0.55f : 0.0f) + (float)a * (FM_TWO_PI / 3.0f);
-                    cv_line(rcx + (int32_t)(fm_cosf(sa) * (r_hub + 1)), cy + (int32_t)(fm_sinf(sa) * (r_hub + 1)),
-                            rcx + (int32_t)(fm_cosf(sa) * (R - 4)), cy + (int32_t)(fm_sinf(sa) * (R - 4)),
-                            live ? FL_WHITE : C_GRAY);
-                }
-            }
-            cv_line(lx, cy - R, rx, cy - R, loop_c);
-            cv_line(lx - 4, head_y, rx + 4, head_y, live ? FL_ORANGE : FL_ORANGE_DIM);
-            cv_line(lx - R, cy + 8, lx - 4, head_y, FL_ORANGE_DIM);
-            cv_line(rx + R, cy + 8, rx + 4, head_y, FL_ORANGE_DIM);
-            cv_rect(wx - 4,  head_y - 5, 9, 10, FL_ORANGE);
-            cv_rect(rxh - 4, head_y - 5, 9, 10, live ? FL_YELLOW : FL_WHITE);
+            float wear = (float)pat.fx.fx1_p2[3] * 0.01f;
+            draw_fx_tape_delay_fl(k0, k1, k2, k3, wear, glo.tempo_bpm,
+                                  g_fviz.fx1_env_in, g_fviz.fx1_env);
         } else if (pat.fx.fx1_algo == FXA_PING_PONG) {
-            /* Crescent PING PONG: stereo alternating echo bars around center dry line */
-            int32_t cy = 94, hmax = 44;
-            int32_t gap = 9 + (int32_t)(k0 * 18.0f);
-            float fb = 0.20f + k1 * 0.72f;
-            float a = 1.0f;
-            int now = live ? ((int)(t_s * (2.5f + (1.0f - k0) * 4.5f)) % 8) : -1;
-            int k;
-            cv_line(120, cy - hmax, 120, cy + hmax, C_LINE);
-            for (k = 1; k <= 8; k++) {
-                int side = (k & 1) ? -1 : 1;
-                int32_t x = 120 + side * (gap * ((k + 1) / 2) + 4);
-                if (k > 1) a *= fb;
-                int32_t h = (int32_t)(a * (float)hmax);
-                if (x < 16 || x > 224 || h < 2) break;
-                uint16_t col = ((k - 1) == now) ? FL_YELLOW : (k < 4 ? FL_ORANGE : FL_ORANGE_DIM);
-                cv_rect(x - 2, cy - h, 4, h * 2 + 1, col);
-            }
-        } else if (pat.fx.fx1_algo == FXA_BEADY || pat.fx.fx1_algo == FXA_CLOUDY) {
-            /* Crescent BEADY / CLOUDY: granular buffer bar + floating stereo grain capsules */
-            int g;
-            cv_line(16, 94, 224, 94, C_LINE);
-            int ng = 6 + (int)(k2 * 10.0f);
-            for (g = 0; g < ng; g++) {
-                uint32_t h = (uint32_t)(g * 2654435761u) ^ 0xC10D5001u;
-                float u = (float)(h & 0xFFu) * (1.0f / 256.0f);
-                float vpos = (float)((h >> 8) & 0xFFu) * (1.0f / 256.0f) - 0.5f;
-                float drift = fm_sinf(t_s * (0.9f + u) + (float)g) * 10.0f;
-                int32_t gx = clamp(24 + (int32_t)(u * 184.0f + drift), 16, 214);
-                int32_t gy = clamp(94 + (int32_t)(vpos * (30.0f + k3 * 52.0f)), 46, 140);
-                int32_t gw = 6 + (int32_t)(k1 * 22.0f);
-                int32_t gh = 4 + (int32_t)((1.0f - u) * 5.0f);
-                uint16_t col = (live && (g % 3 == 0)) ? FL_YELLOW : ((g & 1) ? FL_ORANGE : FL_ORANGE_DIM);
-                outline(gx, gy - gh / 2, gw, gh, col);
-            }
-            int32_t head_x = 18 + (int32_t)(k0 * 204.0f);
-            cv_line(head_x, 48, head_x, 140, FL_WHITE);
+            draw_fx_pingpong_fl(k0, k1, k2, 0.5f + k3 * 0.5f, glo.tempo_bpm, g_fviz.fx1_env);
+        } else if (pat.fx.fx1_algo == FXA_BEADY) {
+            draw_fx_beads_fl(k0, k1, k2, k3, ret_a, g_fviz.fx1_env_in, g_fviz.fx1_env);
+        } else if (pat.fx.fx1_algo == FXA_CLOUDY) {
+            if (pat.fx.fx1_sub & 1u)
+                draw_fx_cloudy_loop_fl(k0, k1, k2, k3, g_fviz.fx1_env_in, g_fviz.fx1_env);
+            else
+                draw_fx_cloudy_stretch_fl(k0, k1, k2, g_fviz.fx1_env_in, g_fviz.fx1_env);
         } else if (pat.fx.fx1_algo == FXA_TRYAD) {
-            draw_viz_coupled(1, k0, k1, k2, k3, g_fviz.fx1_env, t_s);
+            float env = fm_clampf(g_fviz.fx1_env * 4.5f, 0.0f, 1.0f);
+            (void)pv_begin_frame(0, 0, 0);
+            draw_tryad_viz(k0, k1, k2, k3, ret_a * 0.85f, (float)(pat.fx.fx1_sub % 5u) * 0.25f, env, 1);
         } else {
-            /* Crescent SAP: pure wireframe organic filament arcs */
-            int f;
-            for (f = 0; f < 4; f++) {
-                int32_t px = 22, py = 94;
-                uint16_t col = (f == 0 && live) ? FL_YELLOW : (f < 2 ? FL_ORANGE : FL_ORANGE_DIM);
-                for (i = 0; i <= 36; i++) {
-                    float u = (float)i * (1.0f / 36.0f);
-                    int32_t sx = 22 + (i * 196) / 36;
-                    float wave = fm_sinf(u * FM_PI) *
-                                 fm_sinf(u * (5.0f + k0 * 10.0f + (float)f * 2.0f) + t_s * (1.5f + k1 * 3.0f));
-                    int32_t sy = clamp(94 + (int32_t)(wave * (16.0f + k2 * 26.0f) + ((float)f - 1.5f) * 8.0f), 44, 144);
-                    if (i > 0) cv_line(px, py, sx, sy, col);
-                    px = sx; py = sy;
-                }
-            }
+            uint8_t sm = (uint8_t)(pat.fx.fx1_sub % 5u);
+            float hit = fm_clampf((g_fviz.fx1_env + g_fviz.fx1_env_in) * 3.5f, 0.0f, 1.0f);
+            float t = fx_wet_phase[0] + fx_in_phase[0] * 0.35f;
+            const sap_state_t *sap = (const sap_state_t *)fx_sap_state_ptr();
+            draw_sap_viz(sm, sap, t, k0, k1, k2, k3, hit);
         }
     }
 
@@ -2079,7 +2023,7 @@ static void draw_screen_fx(void)
             str_set(v[i], kv >= 50 ? "ON" : "OFF");
         else
             fmt_u_suf(kv, "%", v[i]);
-        draw_dial(34 + i * 57, 184, 17, (float)kv * 0.01f, 0, lbls[i], v[i],
+        draw_dial(34 + i * 57, 193, 15, (float)kv * 0.01f, 0, lbls[i], v[i],
                   (pat.fx.fx1_algo == FXA_TAPE_DLY && fx1_page) ? FL_ORANGE : knob_col_for(BUS_FX1, (uint8_t)(PL_FX1_K1 + i)));
     }
 }

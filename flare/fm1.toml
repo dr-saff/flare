@@ -18,10 +18,14 @@ credits = "Built on fm1-base (Charles Vestal) and felucca-bsp (Leo Kuroshita / H
 
 o2 = ["voice.c", "fx.c"]
 unity_opt = "z"
-cxx_opt = "z"
+cxx_opt = "s"
 cxx_os = [
+    "flare/plaits_wrap.cc",
     "flare/clouds_reverb_wrap.cc",
+    "flare/cloudy_wrap.cc",
+    "flare/rings_wrap.cc",
     "third_party/vendor/mutable-instruments/rings/dsp/resonator.cc",
+    "third_party/vendor/mutable-instruments/rings/dsp/string.cc",
 ]
 font_trim = true
 font_pack = true
@@ -31,7 +35,12 @@ ram_layout = "packed"
 cpu2 = true
 cpu2_fallback = true
 cpu2_stack = 5120
-usb_audio = true
+input_hz = 10000
+audio_aside = true
+audio_ahead = true
+usb_audio_in = true
+usb_audio_out = false
+headphones = true
 ble = false
 backup = true
 reader = true

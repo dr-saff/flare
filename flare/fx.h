@@ -9,14 +9,23 @@ typedef struct {
     float gr_norm;        /* 0..1 normalized GR for vertical meter */
     float mst_in_peak;    /* live master drive operating dot */
     float fx1_env;        /* Send A activity 0..1 */
+    float fx1_env_in;     /* Send A input activity 0..1 */
     float fx2_env;        /* Send B activity 0..1 */
+    float fx2_env_in;     /* Send B input activity 0..1 */
     float fx1_phase;      /* animation phase for Beady/Tape/Cloudy */
 } fx_viz_t;
+
+typedef struct {
+    float pos, inc, age, len, pan;
+} fx_bd_grain_t;
 
 extern fx_viz_t g_fviz;
 
 void fx_init(void);
 void fx_reset(void);
+const void *fx_sap_state_ptr(void);
+const void *fx_cloudy_buf_ptr(void);
+const fx_bd_grain_t *fx_beads_grains_ptr(int *out_count, int *out_last);
 
 /* Core 2 block processor: Send Bus A + Send Bus B + 2x Oversampled Analog Drive + Sidechain Comp -> stereo out */
 void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,

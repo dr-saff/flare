@@ -19,12 +19,11 @@ typedef struct {
     uint8_t  active;
     uint32_t rng;
     float    base_hz;
-    float    ph_c, ph_m1, ph_m2;
+    uint32_t ph_c, ph_m1, ph_m2, click_ph;
     float    env_amp, env_amp_mul;
     float    env_pitch, env_pitch_mul;
     float    env_snap, env_snap_mul;
     float    env_click, env_click_mul;
-    float    click_ph;
     float    svf_ic1, svf_ic2;
     float    noise_hold, noise_cnt;
     float    k[4];
@@ -39,37 +38,12 @@ static inline float lxr_randf(uint32_t *st)
     return (float)((int32_t)x >> 8) * (1.0f / 8388608.0f);
 }
 
-/* Pure-register -60 dB parabolic sine on ph in [0, 1) (zero Flash LUT hits, ~6 cycles) */
-static inline float lxr_sin01(float ph)
+/* Pure-register -60 dB parabolic sine on 32-bit unsigned phase (ZERO wrap, ZERO Flash LUT!) */
+static inline float lxr_sin32(uint32_t p)
 {
-    float x = ph * 2.0f - 1.0f; /* -1..+1 */
+    float x = (float)(int32_t)p * (1.0f / 2147483648.0f);
     float y = 4.0f * x * (1.0f - fm_fabsf(x));
     return y * (0.775f + 0.225f * fm_fabsf(y));
-}
-
-static inline float lxr_wrap01(float ph)
-{
-    while (ph >= 1.0f) ph -= 1.0f;
-    while (ph < 0.0f)  ph += 1.0f;
-    return ph;
-}
-
-static inline float lxr_osc_shape(float ph, float shape01)
-{
-    /* Morph Sine -> Triangle -> Saw -> Square cleanly */
-    if (shape01 < 0.333f) {
-        float s = lxr_sin01(ph);
-        float tri = 1.0f - 4.0f * fm_fabsf(ph - 0.5f);
-        return s + (tri - s) * (shape01 * 3.0f);
-    } else if (shape01 < 0.666f) {
-        float tri = 1.0f - 4.0f * fm_fabsf(ph - 0.5f);
-        float saw = 2.0f * ph - 1.0f;
-        return tri + (saw - tri) * ((shape01 - 0.333f) * 3.0f);
-    } else {
-        float saw = 2.0f * ph - 1.0f;
-        float sqr = ph < 0.5f ? 1.0f : -1.0f;
-        return saw + (sqr - saw) * ((shape01 - 0.666f) * 3.0f);
-    }
 }
 
 static inline void lxr_voice_init(lxr_voice_t *v, uint8_t kind, uint32_t seed)
@@ -77,7 +51,7 @@ static inline void lxr_voice_init(lxr_voice_t *v, uint8_t kind, uint32_t seed)
     v->kind = kind;
     v->active = 0;
     v->rng = seed ? seed : 0x4C585232u;
-    v->ph_c = v->ph_m1 = v->ph_m2 = 0.0f;
+    v->ph_c = v->ph_m1 = v->ph_m2 = v->click_ph = 0u;
     v->svf_ic1 = v->svf_ic2 = 0.0f;
     v->noise_hold = v->noise_cnt = 0.0f;
     v->k[0] = 0.5f; v->k[1] = 0.5f; v->k[2] = 0.5f; v->k[3] = 0.4f;
@@ -95,14 +69,14 @@ static inline void lxr_voice_trigger(lxr_voice_t *v, float note_st, float decay0
     if (v->base_hz > 8000.0f) v->base_hz = 8000.0f;
     v->vel = vel;
     v->active = 1;
-    v->ph_c = 0.0f;
-    v->ph_m1 = 0.0f;
-    v->ph_m2 = 0.25f;
+    v->ph_c = 0u;
+    v->ph_m1 = 0u;
+    v->ph_m2 = 0x40000000u;
+    v->click_ph = 0u;
     v->env_amp = 1.0f;
     v->env_pitch = 1.0f;
     v->env_snap = 1.0f;
     v->env_click = 1.0f;
-    v->click_ph = 0.0f;
     v->clap_t = 0.0f;
     v->svf_ic1 = v->svf_ic2 = 0.0f;
 
@@ -114,9 +88,9 @@ static inline void lxr_voice_trigger(lxr_voice_t *v, float note_st, float decay0
     v->env_click_mul = 1.0f - (1.0f / (0.0030f * 44100.0f));
 }
 
-static inline void lxr_voice_render(lxr_voice_t *v, float *out, uint32_t n)
+static inline void lxr_voice_render(lxr_voice_t *__restrict v, float *__restrict out, uint32_t n)
 {
-    const float inv_sr = 1.0f / 44100.0f;
+    const float hz_to_u32 = 4294967296.0f / 44100.0f;
     uint32_t i;
     if (!v->active) {
         for (i = 0; i < n; i++) out[i] = 0.0f;
@@ -124,32 +98,37 @@ static inline void lxr_voice_render(lxr_voice_t *v, float *out, uint32_t n)
     }
 
     if (v->kind == LXR_KIND_DRUM) {
+        float base_inc = v->base_hz * hz_to_u32;
         float fm_rat = 0.5f + v->k[2] * 3.5f;
-        float fm_base = v->k[1] * v->k[1] * 2.2f;
+        float fm_u32 = v->k[1] * v->k[1] * (0.55f * 4294967296.0f);
         float shp = v->k[2] * 0.65f;
-        float clk_inc = (1100.0f + v->k[3] * 2400.0f) * inv_sr;
+        uint32_t clk_inc = (uint32_t)((1100.0f + v->k[3] * 2400.0f) * hz_to_u32);
         float k0s = 0.5f + v->k[0] * 5.5f;
         float k3s = v->k[3] * 3.0f;
         float k3g = v->k[3] * 0.85f;
+        float vel = v->vel * 0.92f;
+        uint32_t pc = v->ph_c, pm = v->ph_m1, pk = v->click_ph, rng = v->rng;
+        float ea = v->env_amp, ep = v->env_pitch, es = v->env_snap, ec = v->env_click;
+        float ma = v->env_amp_mul, mp = v->env_pitch_mul, ms = v->env_snap_mul, mc = v->env_click_mul;
         for (i = 0; i < n; i++) {
-            float sweep = 1.0f + v->env_pitch * k0s + v->env_snap * k3s;
-            float fc = v->base_hz * sweep;
-            float fm_amt = fm_base * (0.25f + 0.75f * v->env_pitch);
-            v->ph_m1 = lxr_wrap01(v->ph_m1 + (fc * fm_rat) * inv_sr);
-            float mod = lxr_sin01(v->ph_m1);
-            v->ph_c = lxr_wrap01(v->ph_c + fc * inv_sr);
-            float cph = lxr_wrap01(v->ph_c + mod * fm_amt * 0.25f);
-            float body = lxr_osc_shape(cph, shp);
-            v->click_ph += clk_inc;
-            if (v->click_ph >= 1.0f) v->click_ph -= 1.0f;
-            float click = (lxr_sin01(v->click_ph) + 0.5f * lxr_randf(&v->rng)) * v->env_click * k3g;
-            out[i] = (body * v->env_amp + click) * 0.92f * v->vel;
-            v->env_amp   *= v->env_amp_mul;
-            v->env_pitch *= v->env_pitch_mul;
-            v->env_snap  *= v->env_snap_mul;
-            v->env_click *= v->env_click_mul;
+            float inc = base_inc * (1.0f + ep * k0s + es * k3s);
+            pm += (uint32_t)(inc * fm_rat);
+            pc += (uint32_t)inc;
+            uint32_t cph = pc + (uint32_t)(int32_t)(lxr_sin32(pm) * fm_u32 * (0.25f + 0.75f * ep));
+            float body = lxr_sin32(cph);
+            if (shp > 0.05f) {
+                float saw = (float)(int32_t)cph * (1.0f / 2147483648.0f);
+                body += (saw - body) * shp;
+            }
+            pk += clk_inc;
+            float click = (lxr_sin32(pk) + 0.5f * lxr_randf(&rng)) * ec * k3g;
+            out[i] = (body * ea + click) * vel;
+            ea *= ma; ep *= mp; es *= ms; ec *= mc;
         }
+        v->ph_c = pc; v->ph_m1 = pm; v->click_ph = pk; v->rng = rng;
+        v->env_amp = ea; v->env_pitch = ep; v->env_snap = es; v->env_click = ec;
     } else if (v->kind == LXR_KIND_SNARE) {
+        float base_inc = v->base_hz * 1.8f * hz_to_u32;
         float k2s = 0.4f + v->k[2] * 2.8f;
         float n_inc = 0.15f + v->k[1] * 0.85f;
         float g = 0.08f + v->k[1] * v->k[1] * 0.65f;
@@ -158,87 +137,90 @@ static inline void lxr_voice_render(lxr_voice_t *v, float *out, uint32_t n)
         float rg = r + g;
         float inv = 1.0f / (1.0f + g * rg);
         float mix = v->k[0];
-        float b_mix = 1.0f - mix * 0.65f;
-        float w_mix = 0.35f + mix * 1.15f;
+        float b_mix = (1.0f - mix * 0.65f) * v->vel;
+        float w_mix = (0.35f + mix * 1.15f) * v->vel;
         int do_clap = v->k[3] > 0.55f;
+        uint32_t pc = v->ph_c, rng = v->rng;
+        float ic1 = v->svf_ic1, ic2 = v->svf_ic2;
+        float nh = v->noise_hold, nc = v->noise_cnt, ct = v->clap_t;
+        float ea = v->env_amp, ep = v->env_pitch, es = v->env_snap;
+        float ma = v->env_amp_mul, mp = v->env_pitch_mul, ms = v->env_snap_mul;
         for (i = 0; i < n; i++) {
-            float sweep = 1.0f + v->env_pitch * k2s + v->env_snap * 1.5f;
-            float fc = v->base_hz * 1.8f * sweep;
-            v->ph_c = lxr_wrap01(v->ph_c + fc * inv_sr);
-            float ph2 = lxr_wrap01(v->ph_c * 1.58f);
-            float body = (lxr_sin01(v->ph_c) + 0.25f * lxr_sin01(ph2)) * v->env_amp;
-            v->noise_cnt += n_inc;
-            if (v->noise_cnt >= 1.0f) {
-                v->noise_cnt -= 1.0f;
-                v->noise_hold = lxr_randf(&v->rng);
+            uint32_t inc = (uint32_t)(base_inc * (1.0f + ep * k2s + es * 1.5f));
+            pc += inc;
+            float body = (lxr_sin32(pc) + 0.25f * lxr_sin32(pc + (pc >> 1))) * ea;
+            nc += n_inc;
+            if (nc >= 1.0f) { nc -= 1.0f; nh = lxr_randf(&rng); }
+            float hp = (nh - rg * ic1 - ic2) * inv;
+            float bp = g * hp + ic1;
+            ic1 = g * hp + bp;
+            float lp = g * bp + ic2;
+            ic2 = g * bp + lp;
+            ct += (1.0f / 44100.0f);
+            float we = ea;
+            if (do_clap && ct < 0.036f) {
+                float cyc = ct * 95.0f;
+                we *= (1.0f - (cyc - (float)(int)cyc) * 0.7f);
             }
-            float hp = (v->noise_hold - rg * v->svf_ic1 - v->svf_ic2) * inv;
-            float bp = g * hp + v->svf_ic1;
-            v->svf_ic1 = g * hp + bp;
-            float lp = g * bp + v->svf_ic2;
-            v->svf_ic2 = g * bp + lp;
-            v->clap_t += inv_sr;
-            float wire_env = v->env_amp;
-            if (do_clap && v->clap_t < 0.036f) {
-                float cyc = v->clap_t * 95.0f;
-                float frac = cyc - (float)(int)cyc;
-                wire_env *= (1.0f - frac * 0.7f);
-            }
-            float wire = (bp * 0.7f + hp * 0.5f) * wire_env;
-            out[i] = (body * b_mix + wire * w_mix) * v->vel;
-            v->env_amp   *= v->env_amp_mul;
-            v->env_pitch *= v->env_pitch_mul;
-            v->env_snap  *= v->env_snap_mul;
-            v->env_click *= v->env_click_mul;
+            out[i] = body * b_mix + (bp * 0.7f + hp * 0.5f) * we * w_mix;
+            ea *= ma; ep *= mp; es *= ms;
         }
+        v->ph_c = pc; v->rng = rng; v->svf_ic1 = ic1; v->svf_ic2 = ic2;
+        v->noise_hold = nh; v->noise_cnt = nc; v->clap_t = ct;
+        v->env_amp = ea; v->env_pitch = ep; v->env_snap = es;
+        v->env_click *= 0.5f;
     } else if (v->kind == LXR_KIND_FM) {
+        float base_inc = v->base_hz * hz_to_u32;
         float ratio = 0.5f + v->k[0] * 7.5f;
-        float idx_base = v->k[1] * v->k[1] * 5.5f;
+        float idx_u32 = v->k[1] * v->k[1] * (1.1f * 4294967296.0f);
         float k2s = v->k[2] * 4.5f;
         float k3s = v->k[3] * 2.5f;
         float k3g = v->k[3] * 0.6f;
+        float vel = v->vel * 0.88f;
+        uint32_t pc = v->ph_c, pm = v->ph_m1, rng = v->rng;
+        float ea = v->env_amp, ep = v->env_pitch, es = v->env_snap, ec = v->env_click;
+        float ma = v->env_amp_mul, mp = v->env_pitch_mul, ms = v->env_snap_mul, mc = v->env_click_mul;
         for (i = 0; i < n; i++) {
-            float sweep = 1.0f + v->env_pitch * k2s + v->env_snap * k3s;
-            float fc = v->base_hz * sweep;
-            float idx = idx_base * (0.2f + 0.8f * v->env_amp);
-            v->ph_m1 = lxr_wrap01(v->ph_m1 + fc * ratio * inv_sr);
-            float m = lxr_sin01(v->ph_m1);
-            v->ph_c = lxr_wrap01(v->ph_c + fc * inv_sr);
-            float cph = lxr_wrap01(v->ph_c + m * idx * 0.20f);
-            float s = lxr_sin01(cph);
-            float snap = lxr_randf(&v->rng) * v->env_click * k3g;
-            out[i] = (s * v->env_amp + snap) * 0.88f * v->vel;
-            v->env_amp   *= v->env_amp_mul;
-            v->env_pitch *= v->env_pitch_mul;
-            v->env_snap  *= v->env_snap_mul;
-            v->env_click *= v->env_click_mul;
+            float inc = base_inc * (1.0f + ep * k2s + es * k3s);
+            pm += (uint32_t)(inc * ratio);
+            pc += (uint32_t)inc;
+            uint32_t cph = pc + (uint32_t)(int32_t)(lxr_sin32(pm) * idx_u32 * (0.2f + 0.8f * ea));
+            float snap = lxr_randf(&rng) * ec * k3g;
+            out[i] = (lxr_sin32(cph) * ea + snap) * vel;
+            ea *= ma; ep *= mp; es *= ms; ec *= mc;
         }
+        v->ph_c = pc; v->ph_m1 = pm; v->rng = rng;
+        v->env_amp = ea; v->env_pitch = ep; v->env_snap = es; v->env_click = ec;
     } else {
         float fc = v->base_hz * 3.2f;
-        float r1_inc = fc * (1.13f + v->k[0] * 3.87f) * inv_sr;
-        float r2_inc = fc * (1.71f + v->k[1] * 4.93f) * inv_sr;
-        float fc_inc = fc * inv_sr;
-        float mod_g = 0.125f * (0.3f + v->k[2] * 3.2f);
+        uint32_t r1_inc = (uint32_t)(fc * (1.13f + v->k[0] * 3.87f) * hz_to_u32);
+        uint32_t r2_inc = (uint32_t)(fc * (1.71f + v->k[1] * 4.93f) * hz_to_u32);
+        uint32_t fc_inc = (uint32_t)(fc * hz_to_u32);
+        uint32_t mod_u32 = (uint32_t)((0.125f * (0.3f + v->k[2] * 3.2f)) * 4294967296.0f);
         float g = 0.22f + v->k[3] * 0.68f;
         float rg = 0.55f + g;
         float inv = 1.0f / (1.0f + g * rg);
+        float vel = v->vel * 0.85f;
+        uint32_t pc = v->ph_c, pm1 = v->ph_m1, pm2 = v->ph_m2, rng = v->rng;
+        float ic1 = v->svf_ic1, ic2 = v->svf_ic2;
+        float ea = v->env_amp, ma = v->env_amp_mul;
         for (i = 0; i < n; i++) {
-            v->ph_m1 = lxr_wrap01(v->ph_m1 + r1_inc);
-            v->ph_m2 = lxr_wrap01(v->ph_m2 + r2_inc);
-            float mod = ((v->ph_m1 < 0.5f ? 1.0f : -1.0f) + (v->ph_m2 < 0.5f ? 1.0f : -1.0f)) * mod_g;
-            v->ph_c = lxr_wrap01(v->ph_c + fc_inc);
-            float cph = lxr_wrap01(v->ph_c + mod);
-            float raw = (cph < 0.5f ? 0.7f : -0.7f) + 0.3f * lxr_randf(&v->rng);
-            float hp = (raw - rg * v->svf_ic1 - v->svf_ic2) * inv;
-            float bp = g * hp + v->svf_ic1;
-            v->svf_ic1 = g * hp + bp;
-            v->svf_ic2 = g * bp + (g * bp + v->svf_ic2);
-            out[i] = (hp * 0.75f + bp * 0.45f) * v->env_amp * 0.85f * v->vel;
-            v->env_amp   *= v->env_amp_mul;
-            v->env_pitch *= v->env_pitch_mul;
-            v->env_snap  *= v->env_snap_mul;
-            v->env_click *= v->env_click_mul;
+            pm1 += r1_inc;
+            pm2 += r2_inc;
+            pc += fc_inc;
+            int32_t m = ((int32_t)pm1 < 0 ? -1 : 1) + ((int32_t)pm2 < 0 ? -1 : 1);
+            uint32_t cph = pc + (uint32_t)(m * (int32_t)mod_u32);
+            float raw = ((int32_t)cph < 0 ? -0.7f : 0.7f) + 0.3f * lxr_randf(&rng);
+            float hp = (raw - rg * ic1 - ic2) * inv;
+            float bp = g * hp + ic1;
+            ic1 = g * hp + bp;
+            ic2 = g * bp + (g * bp + ic2);
+            out[i] = (hp * 0.75f + bp * 0.45f) * ea * vel;
+            ea *= ma;
         }
+        v->ph_c = pc; v->ph_m1 = pm1; v->ph_m2 = pm2; v->rng = rng;
+        v->svf_ic1 = ic1; v->svf_ic2 = ic2;
+        v->env_amp = ea; v->env_click *= 0.5f;
     }
 
     if (v->env_amp < 0.0004f && v->env_click < 0.0004f) v->active = 0;

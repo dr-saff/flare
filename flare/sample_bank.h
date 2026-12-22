@@ -152,12 +152,74 @@ static inline float sample_voice_step(sample_voice_t *sv)
             break;
         }
     }
-    /* High-shelf shimmer (~5.5 kHz 1-pole split) */
     sv->shim_lp += 0.56f * (y - sv->shim_lp);
-    float hi = y - sv->shim_lp;
-    y += hi * sv->shim_amt;
+    y += (y - sv->shim_lp) * sv->shim_amt;
     y *= sv->env * sv->vel;
     sv->env *= sv->env_mul;
     if (sv->env < 0.0005f) sv->active = 0;
     return y;
+}
+
+static inline void sample_voice_render(sample_voice_t *__restrict sv, float *__restrict out, uint32_t n)
+{
+    uint32_t i;
+    if (!sv->active) {
+        for (i = 0; i < n; i++) out[i] = 0.0f;
+        return;
+    }
+    float env = sv->env, mul = sv->env_mul, vel = sv->vel;
+    float slp = sv->shim_lp, samt = sv->shim_amt;
+    int do_shim = (samt > 0.03f || samt < -0.03f);
+    /* Fast unity-pitch path (no fractional interpolation / phase loop!) */
+    if (sv->rate > 0.999f && sv->rate < 1.001f) {
+        for (i = 0; i < n; i++) {
+            float y = sv->s0;
+            sv->s0 = sv->s1;
+            if (sv->dec_pos < sv->nframes) {
+                sv->s1 = ima_step_one(sv);
+            } else {
+                sv->s1 = 0.0f;
+                sv->active = 0;
+                for (; i < n; i++) out[i] = 0.0f;
+                break;
+            }
+            if (do_shim) {
+                slp += 0.56f * (y - slp);
+                y += (y - slp) * samt;
+            }
+            out[i] = y * env * vel;
+            env *= mul;
+        }
+    } else {
+        float ph = sv->phase, rt = sv->rate;
+        for (i = 0; i < n; i++) {
+            float y = sv->s0 + (sv->s1 - sv->s0) * ph;
+            ph += rt;
+            while (ph >= 1.0f) {
+                ph -= 1.0f;
+                sv->s0 = sv->s1;
+                if (sv->dec_pos < sv->nframes) {
+                    sv->s1 = ima_step_one(sv);
+                } else {
+                    sv->s1 = 0.0f;
+                    sv->active = 0;
+                    break;
+                }
+            }
+            if (do_shim) {
+                slp += 0.56f * (y - slp);
+                y += (y - slp) * samt;
+            }
+            out[i] = y * env * vel;
+            env *= mul;
+            if (!sv->active) {
+                for (i++; i < n; i++) out[i] = 0.0f;
+                break;
+            }
+        }
+        sv->phase = ph;
+    }
+    sv->shim_lp = slp;
+    sv->env = env;
+    if (env < 0.0005f) sv->active = 0;
 }

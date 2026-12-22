@@ -385,11 +385,11 @@ static inline void track_set_default(track_cfg_t *t, uint8_t mch, uint8_t sub, u
     t->base_note = base_note;
     t->k[0] = 50; t->k[1] = 50; t->k[2] = 50; t->k[3] = 35;
     t->flt_type = FLT_LP24;
-    t->cutoff = 92;
-    t->reso = 12;
+    t->cutoff = 100;
+    t->reso = 0;
     t->decay = 60;
     t->drive_type = DRV_TUBE;
-    t->drive = 15;
+    t->drive = 0;
     t->flt_env = 50;
     t->lfo_wave = LW_TRI;
     t->lfo_dest = LD_NONE;

@@ -120,28 +120,33 @@ static const char *const LW_NAMES[N_LW] = { "EXP", "RAMP", "S&H", "SAW", "SIN", 
 enum { LMODE_FREE = 0, LMODE_HOLD, LMODE_ONE, LMODE_TRIG, N_LMODE };
 static const char *const LMODE_NAMES[N_LMODE] = { "FREE", "HOLD", "ONE", "TRIG" };
 
-/* LFO destinations (alphabetical after NONE) */
+/* LFO destinations (alphabetical after NONE, Crescent-style GROUP: PARAM labels) */
 enum {
     LD_NONE = 0,
-    LD_CUTOFF,
-    LD_DECAY,
-    LD_DRIVE,
+    LD_BARK,
     LD_K1,
     LD_K2,
     LD_K3,
     LD_K4,
+    LD_DECAY,
+    LD_CUTOFF,
+    LD_RESO,
     LD_LEVEL,
     LD_PAN,
-    LD_RESO,
     LD_SEND_A,
     LD_SEND_B,
-    LD_TUNE,
+    LD_PITCH,
     N_LDEST
 };
 static const char *const LDEST_NAMES[N_LDEST] = {
-    "NONE", "CUTOFF", "DECAY", "DRIVE", "K1", "K2", "K3", "K4",
-    "LEVEL", "PAN", "RESO", "SEND A", "SEND B", "TUNE"
+    "NONE", "BARK", "EDIT K1", "EDIT K2", "EDIT K3", "EDIT K4",
+    "ENV DEC", "FLT CUT", "FLT RES", "MIX LVL", "MIX PAN",
+    "MIX SA", "MIX SB", "PITCH"
 };
+
+/* Sequencer modes (foundation for STEP / EUCLID / TURING) */
+enum { SEQM_STEP = 0, N_SEQM };
+static const char *const SEQM_NAMES[N_SEQM] = { "STEP" };
 
 /* FX1 Send Bus A algorithms (alphabetical) */
 enum {
@@ -290,15 +295,18 @@ typedef struct {
     /* Per-track LFO */
     uint8_t lfo_wave;    /* LW_* */
     uint8_t lfo_dest;    /* LD_* */
-    uint8_t lfo_rate;    /* 0..100 */
+    uint8_t lfo_rate;    /* 0..100 (or sync div when lfo_sync=1) */
     int8_t  lfo_depth;   /* -100..+100 */
     uint8_t lfo_mode;    /* LMODE_* */
+    uint8_t lfo_sync;    /* 0=FREE Hz, 1=TEMPO SYNC */
+    uint8_t lfo_phase;   /* 0..100 start phase */
     /* Mixer & Sequencer */
     uint8_t level;       /* 0..100 */
     int8_t  pan;         /* -50..+50 */
     uint8_t send_a;      /* 0..100 */
     uint8_t send_b;      /* 0..100 */
     uint8_t muted;       /* 0/1 */
+    uint8_t seq_mode;    /* SEQM_* (STEP now; EUCLID / TURING later) */
     uint8_t seq_len;     /* 1..128 */
     uint8_t clk_div;     /* DIV_* */
 } track_cfg_t;
@@ -316,7 +324,7 @@ typedef struct {
     uint8_t fx2_k[4];    /* decay, damp, diffuse, tone */
     uint8_t fx2_ret;     /* 0..100 return level */
     uint8_t fx2_muted;
-    /* Master Bus (2x Analog Drive + Sidechain Comp) */
+    /* Master Bus (Analog Drive + Sidechain Comp) */
     uint8_t mst_drv_type;/* MDRV_* */
     uint8_t mst_drive;   /* 0..100 */
     uint8_t mst_sc_src;  /* SC_* */
@@ -333,6 +341,7 @@ typedef struct {
     uint8_t  midi_ch;    /* 0=OMNI, 1..16 */
     uint8_t  visuals;    /* 0=LIVE, 1=STILL */
     uint8_t  large_ui;   /* 0/1 */
+    uint8_t  def_slot;   /* 0=INIT, 1..16 default template pattern slot */
 } glo_cfg_t;
 
 #define N_FACTORY_PATS 4
@@ -448,10 +457,13 @@ static inline void track_set_default(track_cfg_t *t, uint8_t mch, uint8_t sub, u
     t->lfo_wave = LW_TRI;
     t->lfo_dest = LD_NONE;
     t->lfo_rate = 35;
-    t->lfo_depth = 0;
+    t->lfo_depth = 50;
     t->lfo_mode = LMODE_FREE;
+    t->lfo_sync = 0;
+    t->lfo_phase = 0;
     t->level = 82;
     t->pan = 0;
+    t->seq_mode = SEQM_STEP;
     t->seq_len = 16;
     t->clk_div = DIV_1_1;
 }
@@ -597,5 +609,20 @@ static inline void flare_load_factory(pattern_t *p, int idx)
         step_put(p, 5, 2, 92, 60); step_put(p, 5, 5, 86, 65); step_put(p, 5, 11, 90, 67);
         step_put(p, 6, 0, 96, 45); step_put(p, 6, 8, 92, 48);
         step_put(p, 7, 4, 88, 57); step_put(p, 7, 12, 84, 64);
+    }
+}
+
+static inline void flare_load_init(pattern_t *p)
+{
+    int i, s;
+    flare_load_factory(p, 0);
+    memcpy(p->name, "INIT PATCH", 11);
+    memset(p->steps, 0, sizeof(p->steps));
+    plock_clear_all(p);
+    for (i = 0; i < N_BUS; i++) {
+        for (s = 0; s < (int)MAX_STEPS; s++) {
+            p->steps[i][s].vel = 100;
+            p->steps[i][s].cond_micro = (7u << 4) | COND_100;
+        }
     }
 }

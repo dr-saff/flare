@@ -153,17 +153,21 @@ static void fxa_switch_algo(uint8_t algo, uint8_t sub)
 {
     fxa_last_algo = algo;
     fxa_last_sub = sub;
-    memset(&fxa_mem, 0, sizeof(fxa_mem));
     fxa_wr = 0u;
     fxa_lp_l = fxa_lp_r = 0.0f;
     memset(bd_gr, 0, sizeof(bd_gr));
     if (algo == FXA_CLOUDY) {
         int cm = (sub & 1u) ? CLOUDY_MODE_LOOP : CLOUDY_MODE_STRETCH;
+        memset(fxa_mem.raw, 0, sizeof(fxa_mem.raw));
         cloudy_fx_init(fxa_mem.raw, sizeof(fxa_mem.raw), cm);
     } else if (algo == FXA_SAP) {
+        memset(&fxa_mem.sap, 0, sizeof(fxa_mem.sap));
         sap_init(&fxa_mem.sap, 0x53415001u);
     } else if (algo == FXA_TRYAD) {
+        memset(&fxa_mem.tryad, 0, sizeof(fxa_mem.tryad));
         tryad_init(&fxa_mem.tryad, 0x54525946u);
+    } else {
+        memset(&fxa_mem.dly, 0, sizeof(fxa_mem.dly));
     }
 }
 
@@ -181,9 +185,8 @@ static inline float master_drive_sample(float x, uint8_t curve, float drv01, flo
         s = fx_clamp(s * 1.25f, -1.0f, 1.0f);
         s = s - (1.0f / 3.0f) * s * s * s * 0.35f;
     } else {
-        /* Warm console saturation */
-        float a = fm_fabsf(s);
-        s = s / (1.0f + a * 0.65f);
+        /* Division-free warm console saturation (replaces 1,024 fdiv.s/block!) */
+        s = fx_tanh(s * 0.78f) * 1.18f;
     }
     return s * inv_comp;
 }
@@ -213,8 +216,19 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
     float k3 = (float)cfg->fx1_k[3] * 0.01f;
     float ret_a = cfg->fx1_muted ? 0.0f : (float)cfg->fx1_ret * 0.01f;
     float env_a = 0.0f;
+    float env_a_in = 0.0f;
+    for (i = 0; i < n; i++) {
+        float ain = fm_fabsf(send_a_l[i]) + fm_fabsf(send_a_r[i]);
+        if (ain > env_a_in) env_a_in = ain;
+    }
+    int fxa_idle = (env_a_in < 1e-5f && g_fviz.fx1_env < 1e-4f &&
+                    (cfg->fx1_algo == FXA_TAPE_DLY || cfg->fx1_algo == FXA_PING_PONG || cfg->fx1_algo == FXA_BEADY) &&
+                    !(cfg->fx1_algo == FXA_TAPE_DLY && cfg->fx1_p2[2] >= 50u));
 
-    if (cfg->fx1_algo == FXA_TAPE_DLY) {
+    if (fxa_idle) {
+        memset(wa_l, 0, n * sizeof(float));
+        memset(wa_r, 0, n * sizeof(float));
+    } else if (cfg->fx1_algo == FXA_TAPE_DLY) {
         /* Stereo Tape Delay with Page 2 Varispeed SPEED, WIDTH, FREEZE, WOW */
         float bpm_s = 60.0f / (float)tempo_bpm;
         float speed = 0.25f + ((float)cfg->fx1_p2[0] * 0.01f) * 1.75f;
@@ -274,9 +288,10 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
             if (++fxa_wr >= FXA_DLY_LEN) fxa_wr = 0u;
         }
     } else if (cfg->fx1_algo == FXA_BEADY) {
-        /* Granular Beads Send Bus (parabolic Hann window: 4*u*(1-u), zero fm_sinf!) */
+        /* Granular Beads Send Bus (parabolic Hann window using precomputed inv_len, zero fdiv.s!) */
         float time_samp = 400.0f + k0 * (float)(FXA_DLY_LEN - 1024u);
         float gr_len = 900.0f + k1 * 6800.0f;
+        float gr_inv_len = 1.0f / gr_len;
         float dens_hz = 2.0f + k2 * 36.0f;
         float fb = k3 * 0.78f;
         float pitch_inc = (cfg->fx1_sub == 1u) ? 2.0f : ((cfg->fx1_sub == 2u) ? 0.5f : 1.0f);
@@ -294,6 +309,7 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
                         bd_gr[g].inc = pitch_inc;
                         bd_gr[g].age = 0.0f;
                         bd_gr[g].len = gr_len;
+                        bd_gr[g].inv_len = gr_inv_len;
                         bd_gr[g].pan = fx_rand01(&bd_rng);
                         bd_last_grain = g;
                         break;
@@ -304,7 +320,7 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
             int g;
             for (g = 0; g < FXA_GR_MAX; g++) {
                 if (bd_gr[g].len > 1.0f && bd_gr[g].age < bd_gr[g].len) {
-                    float u = bd_gr[g].age / bd_gr[g].len;
+                    float u = bd_gr[g].age * bd_gr[g].inv_len;
                     float w = 4.0f * u * (1.0f - u);
                     float s = dly_read_i16(fxa_mem.dly.l, bd_gr[g].pos) * w;
                     al += s * (1.0f - bd_gr[g].pan);
@@ -341,14 +357,13 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
         tryad_render_fx(&fxa_mem.tryad, send_a_l, send_a_r, wa_l, wa_r, n, 44100.0f);
     }
 
-    float env_a_in = 0.0f;
-    for (i = 0; i < n; i++) {
-        wa_l[i] = fx_finite(wa_l[i]);
-        wa_r[i] = fx_finite(wa_r[i]);
-        float a = fm_fabsf(wa_l[i]) + fm_fabsf(wa_r[i]);
-        float ain = fm_fabsf(send_a_l[i]) + fm_fabsf(send_a_r[i]);
-        if (a > env_a) env_a = a;
-        if (ain > env_a_in) env_a_in = ain;
+    if (!fxa_idle) {
+        for (i = 0; i < n; i++) {
+            wa_l[i] = fx_finite(wa_l[i]);
+            wa_r[i] = fx_finite(wa_r[i]);
+            float a = fm_fabsf(wa_l[i]) + fm_fabsf(wa_r[i]);
+            if (a > env_a) env_a = a;
+        }
     }
     fxa_lp_l = fx_finite(fxa_lp_l);
     fxa_lp_r = fx_finite(fxa_lp_r);
@@ -378,20 +393,24 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
         float bin = fm_fabsf(wb_l[i]) + fm_fabsf(wb_r[i]);
         if (bin > env_b_in) env_b_in = bin;
     }
-    clouds_reverb_set(&fxb_rev, 1.0f, rev_time, rev_diff, rev_lp, 0.70f);
-    clouds_reverb_process_block(&fxb_rev, wb_l, wb_r, n);
-
     float env_b = 0.0f;
-    for (i = 0; i < n; i++) {
-        wb_l[i] = fx_finite(wb_l[i]);
-        wb_r[i] = fx_finite(wb_r[i]);
-        float a = fm_fabsf(wb_l[i]) + fm_fabsf(wb_r[i]);
-        if (a > env_b) env_b = a;
+    if (env_b_in >= 1e-5f || g_fviz.fx2_env >= 1e-4f) {
+        clouds_reverb_set(&fxb_rev, 1.0f, rev_time, rev_diff, rev_lp, 0.70f);
+        clouds_reverb_process_block(&fxb_rev, wb_l, wb_r, n);
+        for (i = 0; i < n; i++) {
+            wb_l[i] = fx_finite(wb_l[i]);
+            wb_r[i] = fx_finite(wb_r[i]);
+            float a = fm_fabsf(wb_l[i]) + fm_fabsf(wb_r[i]);
+            if (a > env_b) env_b = a;
+        }
+    } else {
+        memset(wb_l, 0, n * sizeof(float));
+        memset(wb_r, 0, n * sizeof(float));
     }
     g_fviz.fx2_env = env_b > g_fviz.fx2_env ? env_b : g_fviz.fx2_env * 0.90f;
     g_fviz.fx2_env_in = env_b_in > g_fviz.fx2_env_in ? env_b_in : g_fviz.fx2_env_in * 0.88f;
 
-    /* ---------------- 3. Master Bus: 2x Oversampled Drive + Sidechain Comp ---------------- */
+    /* ---------------- 3. Master Bus: Analog Drive + Sidechain Comp ---------------- */
     float mst_drv = cfg->mst_bypass ? 0.0f : (float)cfg->mst_drive * 0.01f;
     float drv_gain = 1.0f + mst_drv * mst_drv * 5.5f;
     float drv_inv_comp = 1.0f / (1.0f + mst_drv * 0.52f);
@@ -408,30 +427,24 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
     float in_pk = 0.0f;
     float min_gr = 1.0f;
     float cur_gr = 1.0f;
+    int do_drv = (mst_drv > 0.01f);
+    int do_comp = (comp_mix > 0.005f);
+    uint8_t dcurve = cfg->mst_drv_type;
 
     for (i = 0; i < n; i++) {
         float ml = fx_finite(dry_l[i]) + wa_l[i] * ret_a + wb_l[i] * ret_b;
         float mr = fx_finite(dry_r[i]) + wa_r[i] * ret_a + wb_r[i] * ret_b;
 
-        /* 2x Oversampled Analog Drive (keeps pushed cymbals & silky rides alias-free!) */
-        if (mst_drv > 0.01f) {
-            float mid_l = 0.5f * (mst_prev_l + ml);
-            float mid_r = 0.5f * (mst_prev_r + mr);
-            mst_prev_l = ml; mst_prev_r = mr;
-            float dl0 = master_drive_sample(mid_l, cfg->mst_drv_type, mst_drv, drv_gain, drv_inv_comp);
-            float dl1 = master_drive_sample(ml,    cfg->mst_drv_type, mst_drv, drv_gain, drv_inv_comp);
-            float dr0 = master_drive_sample(mid_r, cfg->mst_drv_type, mst_drv, drv_gain, drv_inv_comp);
-            float dr1 = master_drive_sample(mr,    cfg->mst_drv_type, mst_drv, drv_gain, drv_inv_comp);
-            ml = 0.5f * (dl0 + dl1);
-            mr = 0.5f * (dr0 + dr1);
-        } else {
-            mst_prev_l = ml; mst_prev_r = mr;
+        /* Clean 1x C1 cubic analog drive (halves Master Bus CPU while preserving warmth!) */
+        if (do_drv) {
+            ml = master_drive_sample(ml, dcurve, mst_drv, drv_gain, drv_inv_comp);
+            mr = master_drive_sample(mr, dcurve, mst_drv, drv_gain, drv_inv_comp);
         }
         float pk = fm_fabsf(ml) > fm_fabsf(mr) ? fm_fabsf(ml) : fm_fabsf(mr);
         if (pk > in_pk) in_pk = pk;
 
         /* Sidechain Master Compressor (gain-reduction curve updated every 8 samples = 0.18 ms!) */
-        if (comp_mix > 0.005f) {
+        if (do_comp) {
             float sc_in;
             if (cfg->mst_sc_src == SC_HPF) {
                 float m = 0.5f * (ml + mr);
@@ -465,6 +478,8 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
         out_r[i] = fx_tanh(fx_finite(mr));
     }
 
+    mst_prev_l = out_l[n - 1u];
+    mst_prev_r = out_r[n - 1u];
     mst_env = fx_finite(mst_env);
     mst_sc_hp_x = fx_finite(mst_sc_hp_x);
     mst_sc_hp_y = fx_finite(mst_sc_hp_y);

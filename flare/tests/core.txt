@@ -1,21 +1,28 @@
 # Flare core groovebox host test
-# Tests boot, 12-sample CC0 bank load, alphabetical menus, HOME PLAY/SEL/MUTE cycle,
-# ENV (Amp Env), SEL (Filter), FX (Per-track BARK), SELECT hot-list, ALGO extra param,
-# PRESET tune/tempo/pattern, 128-step paging, Elektron P-locking, FX1/FX2/MASTER, and GLO PERF on-demand.
+# Tests boot, 12-sample bank, alphabetical menus, HOME PLAY/SEL/MUTE cycle,
+# NO pattern switching on HOME, Crescent-aligned PRESET/SELECT/ALGO + left KA/KS stack,
+# ENV / FLT / BARK, working LFO + Crescent destination picker, ARP=TRIG, SEQ=Step Length,
+# Crescent-exact 16-slot SAVE/LOAD/RENAME screen, FX1/FX2/MASTER, and per-core GLO PERF.
 
 wait 100
 shot flare_boot.png
 wait 1600
 
-# Verify CC0 44.1 kHz sample bank loaded (12 samples), alphabetical menus, and initial state
+# Verify sample bank, alphabetical menus, and initial state
 expect samples 12
 expect menus_alpha 1
 expect screen 0
 expect kmode 0
 expect playing 0
 expect sc_src 2
+expect active_slot 1
 
-# Trigger RAINS (b5) and SWARMZ (b7) directly in PLAY mode and verify clean audio + zero NaNs
+# Verify PRESET on HOME does NOT switch patterns (patterns only on SAVE screen!)
+turn PRESET 1
+wait 40
+expect active_slot 1
+
+# Trigger RAINS (b5) and SWARMZ (b7) on EDIT and verify clean audio + zero NaNs
 tap EDIT
 wait 40
 peakreset
@@ -34,46 +41,61 @@ expect peak_db_min -35
 expect nan_cnt 0
 shot flare_swarmz.png
 
-# Start transport and confirm live audio is playing cleanly (non-silent, zero NaNs, max 1 step/block!)
+# Start transport on HOME and confirm clean playback
 tap HOME
 wait 40
 peakreset
 tap PLAY
-wait 1000
+wait 900
 expect playing 1
 expect peak_db_min -30
 expect nan_cnt 0
 expect max_steps_blk 1
 shot flare_home.png
 
-# Cycle Analog Rytm black-key modes by tapping HOME while on HOME: PLAY(0) -> SEL(1) -> MUTE(2)
+# Cycle black-key modes via HOME tap while on HOME: PLAY(0) -> SEL(1) -> MUTE(2) -> PLAY(0)
 tap HOME
 wait 40
 expect kmode 1
 tap HOME
 wait 40
 expect kmode 2
-
-# In MUTE mode, tap black key b0 to mute T1, then unmute
 tapkey b0
 wait 40
 expect muted0 1
 tapkey b0
 wait 40
 expect muted0 0
-
-# Back to PLAY mode and switch to T5 (Silky Flat Ride = black key b4)
 tap HOME
 wait 40
 expect kmode 0
+
+# EDIT screen: PRESET picks instrument, SELECT sets pitch, ALGO picks sub-instrument (sample)
 tap EDIT
 wait 40
+tapkey b0
+wait 40
+turn PRESET 1
+wait 40
+expect hot_list 1
+shot flare_hotlist.png
+turn PRESET -1
+wait 1050
+expect hot_list 0
+turn SELECT 3
+wait 40
+expect tune0 3
+turn SELECT -3
+wait 40
+expect tune0 0
+
+# Switch to T5 (Silky Flat Ride = b4) and inspect EDIT with left KA/KS stack
 tapkey b4
 wait 140
 expect track 4
 shot flare_edit.png
 
-# Inspect dedicated AMP Envelope (ENV) and FILTER (SEL) on T7 (Dryad Bass = black key b6)
+# Inspect dedicated AMP Envelope (ENV), FILTER (SEL), and Per-Track BARK (FX)
 tap ENV
 wait 40
 expect screen 2
@@ -88,31 +110,39 @@ expect screen 3
 wait 80
 shot flare_flt.png
 
-# Inspect Per-Track Insert FX: Crescent BARK (FX button) on T1 (b0) and test SELECT picking BARK mode
 tapkey b0
 wait 40
 tap FX
 wait 40
 expect screen 4
 expect bark_mode0 2
-turn SELECT 1
+turn PRESET 1
 wait 40
 expect bark_mode0 3
 expect hot_list 7
 wait 1050
 expect hot_list 0
 shot flare_bark.png
-# Toggle BARK Page 2 (Ring Mod) via second FX tap, then return to Page 1
-tap FX
-wait 40
-shot flare_bark_p2.png
-tap FX
-wait 40
 
-# Switch to SEQ, test 128-step paging via OCT+ and Tempo via PRESET encoder
-tap SEQ
+# LFO: SELECT opens Crescent-style DESTINATION list and modulates live immediately!
+tap LFO
 wait 40
-expect screen 6
+expect screen 5
+turn SELECT 7
+wait 40
+expect lfo_dest0 7
+expect hot_list 9
+shot flare_lfo_dest.png
+wait 1050
+expect hot_list 0
+wait 120
+expect lfo_active0 1
+shot flare_lfo.png
+
+# ARP button -> TRIG screen (4x4 grid + 128-step paging via OCT+/OCT-)
+tap ARP
+wait 40
+expect screen 8
 tap OCT+
 wait 40
 expect page 1
@@ -120,26 +150,20 @@ expect seq_len 32
 tap OCT-
 wait 40
 expect page 0
-turn PRESET 2
+shot flare_trig.png
+
+# SEQ button -> Step Sequencer screen (SELECT edits sequence length)
+tap SEQ
 wait 40
-expect tempo 126
-turn PRESET -2
+expect screen 6
+turn SELECT -16
 wait 40
-expect tempo 124
+expect seq_len 16
 shot flare_seq.png
 
-# Test Crescent-style hot-list menu when scrolling instrument types on SELECT
+# Elektron P-Lock: hold white key w0 on EDIT and turn K1
 tap EDIT
 wait 40
-turn SELECT 1
-wait 40
-expect hot_list 1
-shot flare_hotlist.png
-turn SELECT -1
-wait 1050
-expect hot_list 0
-
-# Test Elektron P-Lock: hold white key w0 on EDIT and turn K1
 key w0 down
 wait 40
 turn K1 4
@@ -149,7 +173,7 @@ wait 40
 expect step0_on 1
 expect step0_plock 1
 
-# Test Send A (b8), Send B Reverb (b9), MASTER (b10)
+# Send A (b8), Send B Reverb (b9), MASTER (b10)
 tapkey b8
 wait 60
 expect track 8
@@ -164,42 +188,59 @@ wait 60
 expect track 10
 shot flare_master.png
 
-# Test CHRO toggle on ARP
-tap ARP
-wait 40
-expect chro 1
-tap ARP
-wait 40
-expect chro 0
-
-# Stop and test all 4 factory patterns via PRESET on HOME
+# Crescent-exact 16-slot SAVE (PATTERNS) screen: open via SAVE tap, load slots 02, 03, 04, test RENAME!
 tap PLAY
 wait 60
 expect playing 0
-tap HOME
-wait 40
-turn PRESET 1
+tap SAVE
 wait 60
+expect screen 9
+expect save_cursor 1
+shot flare_save.png
+
+# Test RENAME editor UI on slot 01, then commit via SAVE
+turn K3 1
+wait 60
+shot flare_rename.png
+tap SAVE
+wait 60
+
+# Load slot 02 (SILKY JAZZ) via PRESET + K2> and verify playback
+turn PRESET 1
+wait 40
+expect save_cursor 2
+turn K2 1
+wait 60
+expect active_slot 2
 tap PLAY
 wait 500
 expect nan_cnt 0
 tap PLAY
 wait 40
+
+# Load slot 03 (LXR ACID) and slot 04 (DRIFT RAIN) via SAVE screen
 turn PRESET 1
+wait 40
+turn K2 1
 wait 60
+expect active_slot 3
 tap PLAY
 wait 500
 expect nan_cnt 0
 tap PLAY
 wait 40
+
 turn PRESET 1
+wait 40
+turn K2 1
 wait 60
+expect active_slot 4
 tap PLAY
 wait 500
 expect nan_cnt 0
 expect max_steps_blk 1
 
-# Test GLO screen: default CLOCK row (no PERF strip) vs PERF row (PERF strip shown on-demand!)
+# GLO screen: default CLOCK row (no PERF strip) vs PERF row (per-core C1/PK1 + C2/PK2!)
 tap GLO
 wait 60
 expect screen 10

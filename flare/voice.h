@@ -17,8 +17,11 @@ typedef struct {
     float peak[N_TRACKS];       /* live post-fader peak 0..1 */
     float env_amp[N_TRACKS];    /* live amp envelope 0..1 */
     float env_flt[N_TRACKS];    /* live filter envelope 0..1 */
+    float lfo_val[N_TRACKS];    /* live LFO output -1..+1 (scaled by depth) */
+    float lfo_ph[N_TRACKS];     /* live LFO phase 0..1 */
     float note[N_TRACKS];       /* last triggered note (for Crescent visuals) */
     uint32_t trig_cnt[N_TRACKS];/* monotonic trigger counter per track */
+    uint16_t trk_cpu_q8[N_TRACKS]; /* measured per-track CPU % (Q8.8) */
     float wave[64];             /* selected track live oscilloscope snapshot */
     uint8_t active_mask;        /* bitmask of tracks currently sounding */
     uint8_t arena_used_kb;      /* shared engine arena usage in KB */
@@ -29,7 +32,7 @@ extern sample_bank_t g_sbank;
 extern voice_viz_t   g_vviz;
 
 void voice_init(void);
-void voice_sync_kit(const pattern_t *pat);
+int  voice_sync_kit(const pattern_t *pat);
 void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, int step_idx);
 void voice_note_off(int trk);
 void voice_panic(void);
@@ -39,18 +42,18 @@ int  voice_poll_rains_events(int trk, uint32_t *cursor, voice_rains_ev_t *out, i
 float fl_bark_shape(uint8_t mode, float x, float k0, float k2);
 int   fl_bark_overdriven(uint8_t mode, float x, float k0, float k2);
 
-/* Dynamic Core 1 / Core 2 track balancer: returns bitmask of tracks to offload onto Core 2 alongside FX. */
+/* Dynamic Core 1 / Core 2 track balancer using measured per-track & FX CPU % */
 uint8_t voice_plan_core2_mask(const pattern_t *pat, uint32_t c2_fx_pct);
 
 /* Renders tracks selected by trk_mask using caller-owned scratch buffer tmp_buf[256] (safe to run Core 1 || Core 2!). */
-void voice_render_mask(const pattern_t *pat, uint8_t trk_mask, int sel_trk, float *tmp_buf,
+void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mask, int sel_trk, float *tmp_buf,
                        float *dry_l, float *dry_r,
                        float *send_a_l, float *send_a_r,
                        float *send_b_l, float *send_b_r,
                        float *sc_mono, uint32_t n);
 
 /* Convenience single-core render of all 8 tracks. */
-void voice_render_block(const pattern_t *pat, int sel_trk,
+void voice_render_block(const pattern_t *pat, uint16_t tempo_bpm, int sel_trk,
                         float *dry_l, float *dry_r,
                         float *send_a_l, float *send_a_r,
                         float *send_b_l, float *send_b_r,

@@ -16,7 +16,7 @@ typedef struct {
 } fx_viz_t;
 
 typedef struct {
-    float pos, inc, age, len, pan;
+    float pos, inc, age, len, inv_len, pan;
 } fx_bd_grain_t;
 
 extern fx_viz_t g_fviz;

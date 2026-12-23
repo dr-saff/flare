@@ -200,7 +200,7 @@ static inline float fx_td_time_s(float k1, float bpm)
     return fx_hybrid_time_s(k1, bpm, 0.025f, 1.000f);
 }
 
-static inline float fx_td_drive(float k3)
+float fx_td_drive(float k3)
 {
     float d = fx_clamp(k3, 0.0f, 1.0f);
     return 1.0f + 11.0f * d * d; /* 1.0x (0 dB) .. 12.0x (+22 dB) */
@@ -226,7 +226,7 @@ static inline float fx_beads_time_s(float k1, float bpm, uint8_t qual)
     return fx_hybrid_time_s(k1, bpm, 0.010f, fx_beads_max_s(qual));
 }
 
-static inline float fx_cloud_size_s(float k2)
+float fx_cloud_size_s(float k2)
 {
     return 0.02f * fm_exp2f(fx_clamp(k2, 0.0f, 1.0f) * 5.75f); /* 20 ms .. ~1.07 s */
 }

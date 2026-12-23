@@ -147,7 +147,7 @@ static const char *const MCH_K_LABELS[N_MCH][4] = {
 static const char *const RIFTIA_TUNING_NAMES[18] = {
     "12-TET", "JUST",   "PYTHAG", "MEANTN", "MINOR",  "FIFTHS",
     "WHOLE",  "DIMIN",  "CHROM",  "J.CHRM", "GOURD",  "PELOG",
-    "SLENDR", "OASIS",  "BOHLEN", "CHLDNI", "PRIME",  "GOLDEN"
+    "SLENDRO", "OASIS",  "BOHLEN", "CHLADNI", "PRIME",  "GOLDEN"
 };
 
 /* Per-track / per-step Note Length values (TRIG = one-shot drum, 1/8..64 = steps, INF = latched) */

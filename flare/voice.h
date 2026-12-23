@@ -47,6 +47,7 @@ const marbles_rseq_t *voice_lfo_viz_info(int trk, uint8_t *out_st_pos, float *ou
 int  voice_poll_rains_events(int trk, uint32_t *cursor, voice_rains_ev_t *out, int max_n);
 
 /* Crescent BARK transfer curve helpers (1:1 shared by DSP & verbatim Crescent BARK visual) */
+float fl_bark_drive_gain(uint8_t mode, float k0);
 float fl_bark_shape(uint8_t mode, float x, float k0, float k2);
 int   fl_bark_overdriven(uint8_t mode, float x, float k0, float k2);
 

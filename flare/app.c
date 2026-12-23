@@ -12,6 +12,7 @@
 #include "cloudy_fx.h"
 #include "fx_sap.h"
 #include "filter_multi.h"
+extern float plaits_fm_ratio(float harmonics01);
 
 #ifndef FM1B_BUILD
 #define FM1B_BUILD 0u
@@ -2087,12 +2088,12 @@ static void draw_header(const char *badge, const char *title, const char *right_
 
 /* Uniform 4-column knob geometry aligned vertically with left-side SELECT (top) / ALGO (bottom) above K1! */
 #define KNOB_COL(i) (30 + (i) * 60) /* K1=30, K2=90, K3=150, K4=210 */
-#define KNOB_Y      191
+#define KNOB_Y      188
 #define KNOB_RAD    14
 #define SIDE_X      30
-#define SIDE_KS_Y   48
-#define SIDE_KA_Y   114
-#define SIDE_RAD    13
+#define SIDE_KS_Y   45
+#define SIDE_KA_Y   113
+#define SIDE_RAD    12
 
 static void draw_dial(int32_t cx, int32_t cy, int32_t r, float v01, int bipolar,
                       const char *label, const char *valtxt, uint16_t arc_col)
@@ -2122,12 +2123,193 @@ static void draw_dial(int32_t cx, int32_t cy, int32_t r, float v01, int bipolar,
         cv_rect(cx - 1, cy - 1, 3, 3, FL_WHITE);
     }
     if (label) {
-        int32_t lw = text_w(&FONT_T, label);
-        cv_text(cx - lw / 2, cy + r + 3, &FONT_T, label, C_GRAY);
+        int32_t lw = text_w(&FONT_XS, label);
+        int32_t lx = cx - lw / 2;
+        if (lx < 2) lx = 2;
+        else if (lx + lw > 238) lx = 238 - lw;
+        cv_text(lx, cy + r + 4, &FONT_XS, label, C_GRAY);
     }
     if (valtxt) {
         int32_t vw = text_w(&FONT_XS, valtxt);
-        cv_text(cx - vw / 2, cy + r + 14, &FONT_XS, valtxt, FL_WHITE);
+        int32_t vx = cx - vw / 2;
+        if (vx < 2) vx = 2;
+        else if (vx + vw > 238) vx = 238 - vw;
+        cv_text(vx, cy + r + 18, &FONT_XS, valtxt, FL_WHITE);
+    }
+}
+
+/* ---------------- Verbatim Crescent Parameter Unit Formatters ---------------- */
+static void fmt_time_fl(char *t, float sec)
+{
+    if (sec < 0.0f) sec = 0.0f;
+    if (sec < 0.995f) {
+        itoa_dec((int32_t)(sec * 1000.0f + 0.5f), t);
+        str_append(t, "ms");
+        return;
+    }
+    int32_t d = (int32_t)(sec * 10.0f + 0.5f);
+    char f[4];
+    itoa_dec(d / 10, t); str_append(t, ".");
+    itoa_dec(d % 10, f); str_append(t, f); str_append(t, "s");
+}
+
+static void fmt_dec1_fl(char *out, float v, const char *sfx)
+{
+    int32_t neg = v < 0.0f;
+    float av = neg ? -v : v;
+    int32_t d10 = (int32_t)fm_floorf(av * 10.0f + 0.5f);
+    char f[4];
+    out[0] = 0;
+    if (neg && d10 > 0) str_append(out, "-");
+    itoa_dec(d10 / 10, out + (neg && d10 > 0 ? 1 : 0));
+    str_append(out, ".");
+    f[0] = (char)('0' + (d10 % 10));
+    f[1] = 0;
+    str_append(out, f);
+    if (sfx) str_append(out, sfx);
+}
+
+static void fmt_hz_short_fl(char *t, float hz)
+{
+    if (hz < 995.0f) {
+        itoa_dec((int32_t)(hz + 0.5f), t);
+        str_append(t, "Hz");
+        return;
+    }
+    int32_t d = (int32_t)(hz * 0.01f + 0.5f);
+    char f[4];
+    itoa_dec(d / 10, t); str_append(t, ".");
+    itoa_dec(d % 10, f); str_append(t, f); str_append(t, "k");
+}
+
+static void fmt_hz_dec1_fl(char *out, float hz)
+{
+    if (hz < 9.95f) fmt_dec1_fl(out, hz, "Hz");
+    else fmt_hz_short_fl(out, hz);
+}
+
+static void fmt_filter_hz_fl(char *t, int is_hp, float fc)
+{
+    char hz[12];
+    t[0] = is_hp ? 'H' : 'L'; t[1] = 'P'; t[2] = ' '; t[3] = 0;
+    if (fc < 995.0f) {
+        itoa_dec((int32_t)(fc + 0.5f), hz);
+    } else {
+        int32_t d = (int32_t)(fc * 0.01f + 0.5f);
+        char f[4];
+        itoa_dec(d / 10, hz); str_append(hz, ".");
+        itoa_dec(d % 10, f); str_append(hz, f); str_append(hz, "k");
+    }
+    str_append(t, hz);
+}
+
+static void fmt_st_ex_fl(char *t, float st, const char *zero_str, const char *uc, const char *ust)
+{
+    int32_t cents = (int32_t)(st * 100.0f + (st >= 0.0f ? 0.5f : -0.5f));
+    if (cents == 0 && zero_str) { str_set(t, zero_str); return; }
+    if (cents > -100 && cents < 100) {
+        fmt_signed(cents, uc, t);
+        return;
+    }
+    {
+        int32_t s = (int32_t)(st >= 0.0f ? st + 0.5f : st - 0.5f);
+        fmt_signed(s, ust, t);
+    }
+}
+
+static void fmt_fx_width_fl(char *t, int is_rev, float w)
+{
+    if (w <= 0.02f) { str_set(t, "MONO"); return; }
+    if (w >= 0.96f) { str_set(t, "WIDE"); return; }
+    if (is_rev) {
+        if (w >= 0.46f && w <= 0.54f) { str_set(t, "STEREO"); return; }
+        itoa_dec((int32_t)(w * 200.0f + 0.5f), t);
+    } else {
+        itoa_dec((int32_t)(w * 100.0f + 0.5f), t);
+    }
+    str_append(t, "%");
+}
+
+static void fmt_tape_tone_fl(char *t, float tone)
+{
+    if (tone < 0.45f) fmt_filter_hz_fl(t, 0, 310.0f * fm_exp2f((tone / 0.45f) * 2.2f));
+    else if (tone > 0.55f) fmt_filter_hz_fl(t, 1, 90.0f * fm_exp2f(((tone - 0.55f) / 0.45f) * 4.55f));
+    else str_set(t, "WARM");
+}
+
+static float fl_bark_tone_hz(float tone, int *is_hp)
+{
+    if (tone < 0.45f) {
+        if (is_hp) *is_hp = 0;
+        return 420.0f * fm_exp2f((tone / 0.45f) * 5.4f);
+    }
+    if (tone > 0.55f) {
+        if (is_hp) *is_hp = 1;
+        return 30.0f * fm_exp2f(((tone - 0.55f) / 0.45f) * 6.5f);
+    }
+    if (is_hp) *is_hp = 0;
+    return 0.0f;
+}
+
+static float fl_plaits_va_detune_st(float k)
+{
+    static const float IV[5] = { 0.0f, 7.01f, 12.01f, 19.01f, 24.01f };
+    float d = fm_clampf(2.05f * k - 1.025f, -1.0f, 1.0f);
+    float s = d < 0.0f ? -1.0f : 1.0f;
+    float x = d * s * 3.9999f;
+    int ix = (int)x;
+    float f = x - (float)ix;
+    f = f * f * (3.0f - 2.0f * f);
+    f = f * f * (3.0f - 2.0f * f);
+    return (IV[ix] + (IV[ix + 1] - IV[ix]) * f) * s;
+}
+
+static void fmt_density_fl(char *t, float k2)
+{
+    float hz = fx_density_hz(k2);
+    if (hz <= 0.0f) { str_set(t, "NOTE"); return; }
+    if (hz < 10.0f) {
+        int32_t d = (int32_t)(hz * 10.0f + 0.5f);
+        char f[4];
+        itoa_dec(d / 10, t); str_append(t, ".");
+        itoa_dec(d % 10, f); str_append(t, f);
+    } else {
+        itoa_dec((int32_t)(hz + 0.5f), t);
+    }
+    str_append(t, k2 > 0.5f ? "Hz RND" : "Hz REG");
+}
+
+static void fmt_cloudy_tex_fl(char *t, float tex)
+{
+    if (tex > 0.75f) {
+        itoa_dec((int32_t)((tex - 0.75f) * 400.0f + 0.5f), t);
+        str_append(t, "% DIFF");
+    } else if (tex < 0.35f) {
+        str_set(t, "LP ");
+        fmt_u_suf((int32_t)(tex / 0.375f * 100.0f + 0.5f), "%", t + 3);
+    } else if (tex > 0.42f) {
+        str_set(t, "HP ");
+        fmt_u_suf((int32_t)((tex - 0.375f) / 0.375f * 100.0f + 0.5f), "%", t + 3);
+    } else {
+        str_set(t, "FLAT");
+    }
+}
+
+static void fmt_deja_vu_fl(char *t, float dv)
+{
+    dv = fm_clampf(dv, 0.0f, 1.0f);
+    if (marbles_is_locked(dv)) { str_set(t, "LOCK"); return; }
+    if (dv < 0.01f) { str_set(t, "FREE"); return; }
+    if (dv >= 0.99f) { str_set(t, "SHUFFLE"); return; }
+    {
+        int is_mut = (dv < MARBLES_LOCK_LO);
+        float u = is_mut ? (MARBLES_LOCK_LO - dv) / MARBLES_LOCK_LO
+                         : (dv - MARBLES_LOCK_HI) / (1.0f - MARBLES_LOCK_HI);
+        int32_t pct = (int32_t)(u * u * 100.0f + 0.5f);
+        if (pct < 1) pct = 1; else if (pct > 99) pct = 99;
+        str_set(t, is_mut ? "MUT " : "SHF ");
+        itoa_dec(pct, t + 4);
+        str_append(t, "%");
     }
 }
 
@@ -2615,7 +2797,7 @@ static void draw_screen_edit(void)
 {
     static const char *const RINGY_SHORT[4] = { "MDL", "SYM", "STR", "FM" };
     const track_cfg_t *c = &pat.trk[last_trk];
-    char badge[6], title[20], vka[10], vks[10], vt[4][10];
+    char badge[6], title[20], vka[14], vks[14], vt[4][16];
     int i;
     badge[0] = 'T'; badge[1] = (char)('1' + last_trk); badge[2] = 0;
     if (c->machine == MCH_SAMPLE) {
@@ -2740,11 +2922,18 @@ static void draw_screen_edit(void)
                     "PITCH", vks, (float)(tn + 24) / 48.0f, 1, knob_col_for(last_trk, PL_TUNE), LD_OSC_PITCH);
 
     for (i = 0; i < 4; i++) {
+        static const char *const PL_MATRL[4]  = { "BEAM", "TUBE", "DRUM", "BOWL" };
+        static const char *const PL_NFILT[3]  = { "LP", "BP", "HP" };
+        static const char *const PL_BD_ATK[3] = { "SNAP", "FM", "DRIVE" };
+        static const char *const PL_SD_SNP[3] = { "BODY", "BAL", "WIRE" };
+        static const char *const PL_HH_NS[3]  = { "METAL", "MIX", "NOISE" };
+        static const char *const SYM_CHORD[11] = { "OCT", "5TH", "SUS4", "MIN", "m7", "m9", "m11", "6/9", "M9", "M7", "MAJ" };
         int32_t kv = knob_val_u8(last_trk, (uint8_t)(PL_K1 + i), c->k[i]);
         float fv = (float)kv * 0.01f;
         uint8_t ld = (uint8_t)(LD_OSC_K1 + i);
         uint16_t kcol = knob_col_for(last_trk, (uint8_t)(PL_K1 + i));
-        const char *klbl = (c->machine == MCH_RINGY) ? ringy_k_label(c->sub & 3u, i) : MCH_K_LABELS[c->machine][i];
+        uint8_t rm = c->sub & 3u;
+        const char *klbl = (c->machine == MCH_RINGY) ? ringy_k_label(rm, i) : MCH_K_LABELS[c->machine][i];
         int bip = 0;
         if (c->machine == MCH_SAMPLE && i == 0) {
             fmt_signed((kv - 50) * 12 / 50, "st", vt[i]);
@@ -2765,8 +2954,69 @@ static void draw_screen_edit(void)
             else if (i == 1) str_set(vt[i], tryad_drive_label(fv));
             else if (i == 2) str_set(vt[i], tryad_ratio_label(fv));
             else str_set(vt[i], tryad_filter_label(fv));
-        } else if (c->machine == MCH_RINGY && i == 2 && kv >= 100) {
-            str_set(vt[i], "INF");
+        } else if (c->machine == MCH_RINGY) {
+            if (i == 0 && rm == RINGS_MODEL_FM) {
+                fmt_ratio_x(vt[i], plaits_fm_ratio(fv));
+            } else if (i == 0 && rm == RINGS_MODEL_SYMPATHETIC) {
+                int idx = (int)(fv * 10.99f);
+                if (idx < 0) idx = 0; else if (idx > 10) idx = 10;
+                str_set(vt[i], SYM_CHORD[idx]);
+            } else if (i == 2 && fv >= 0.995f) {
+                str_set(vt[i], "INF");
+            } else if (i == 3 && rm == RINGS_MODEL_FM) {
+                bip = 1;
+                fmt_signed((kv - 50) * 2, "%", vt[i]);
+            } else {
+                fmt_u_suf(kv, "%", vt[i]);
+            }
+        } else if (c->machine >= MCH_PL_BD && c->machine <= MCH_PL_VA) {
+            if (i == 3) {
+                if (fv < 0.005f) str_set(vt[i], "OFF");
+                else fmt_u_suf(kv, "%", vt[i]);
+            } else if (c->machine == MCH_PL_VA) {
+                if (i == 0 || i == 1) {
+                    if (fv < 0.08f) str_set(vt[i], "SAW");
+                    else if (fv < 0.62f) { str_set(vt[i], "SW "); fmt_u_suf((int32_t)(fv * 150.0f + 0.5f), "%", vt[i] + 3); }
+                    else if (fv < 0.70f) str_set(vt[i], "SQR");
+                    else { str_set(vt[i], "PW "); fmt_u_suf(50 + (int32_t)((fv - 0.66f) * 140.0f), "%", vt[i] + 3); }
+                } else {
+                    bip = 1;
+                    fmt_st_ex_fl(vt[i], fl_plaits_va_detune_st(fv), "UNI", "c", "st");
+                }
+            } else if (c->machine == MCH_PL_FM) {
+                if (i == 1) { bip = 1; fmt_signed((kv - 50) * 2, "%", vt[i]); }
+                else if (i == 2) fmt_ratio_x(vt[i], plaits_fm_ratio(fv));
+                else fmt_u_suf(kv, "%", vt[i]);
+            } else if (c->machine == MCH_PL_MODAL && i == 2) {
+                int idx = (int)(fv * 3.99f); if (idx < 0) idx = 0; else if (idx > 3) idx = 3;
+                str_set(vt[i], PL_MATRL[idx]);
+            } else if (c->machine == MCH_PL_NOISE) {
+                if (i == 0) {
+                    fmt_hz_short_fl(vt[i], 16.352f * fm_exp2f(9.6667f * fv));
+                } else if (i == 1) {
+                    int32_t d = (int32_t)(5.0f * fm_exp2f(fv * 6.0f) + 0.5f);
+                    str_set(vt[i], "Q ");
+                    itoa_dec(d / 10, vt[i] + 2);
+                    if (d < 100) { char f[4]; str_append(vt[i], "."); itoa_dec(d % 10, f); str_append(vt[i], f); }
+                } else {
+                    int idx = (int)(fv * 2.99f); if (idx < 0) idx = 0; else if (idx > 2) idx = 2;
+                    str_set(vt[i], PL_NFILT[idx]);
+                }
+            } else if (c->machine == MCH_PL_BD && i == 2) {
+                int idx = (int)(fv * 2.99f); if (idx < 0) idx = 0; else if (idx > 2) idx = 2;
+                str_set(vt[i], PL_BD_ATK[idx]);
+            } else if (c->machine == MCH_PL_SD && i == 2) {
+                int idx = (int)(fv * 2.99f); if (idx < 0) idx = 0; else if (idx > 2) idx = 2;
+                str_set(vt[i], PL_SD_SNP[idx]);
+            } else if (c->machine == MCH_PL_HH) {
+                if (i == 0) fmt_hz_short_fl(vt[i], 261.63f * fm_exp2f(5.0f * fv));
+                else if (i == 2) {
+                    int idx = (int)(fv * 2.99f); if (idx < 0) idx = 0; else if (idx > 2) idx = 2;
+                    str_set(vt[i], PL_HH_NS[idx]);
+                } else fmt_u_suf(kv, "%", vt[i]);
+            } else {
+                fmt_u_suf(kv, "%", vt[i]);
+            }
         } else {
             fmt_u_suf(kv, "%", vt[i]);
         }
@@ -2778,7 +3028,7 @@ static void draw_screen_edit(void)
 static void draw_screen_env(void)
 {
     const track_cfg_t *c = &pat.trk[last_trk];
-    char badge[6], title[20], vka[10], vks[10], v0[10], v1[10], v2[10], v3[10];
+    char badge[6], title[20], vka[12], vks[12], v0[14], v1[14], v2[14], v3[14];
     int32_t atk = knob_val_u8(last_trk, PL_ATK,   c->atk);
     int32_t hld = knob_val_u8(last_trk, PL_HOLD,  c->hold);
     int32_t dec = knob_val_u8(last_trk, PL_DECAY, c->decay);
@@ -2801,21 +3051,28 @@ static void draw_screen_env(void)
     draw_side_knobs("CHOKE", vka, (float)c->choke * 0.5f, 0, FL_ORANGE, LD_NONE,
                     "CURVE", vks, (float)c->env_curve * 0.01f, 0, FL_ORANGE, LD_ENV_CRV);
 
-    fmt_u_suf(atk, "%", v0);
-    fmt_u_suf(hld, "%", v1);
-    fmt_u_suf(dec, "%", v2);
-    fmt_u_suf(lvl, "%", v3);
-    draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)atk * 0.01f, 0, "ATTACK", v0, knob_col_for(last_trk, PL_ATK), LD_ENV_ATK);
-    draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)hld * 0.01f, 0, "HOLD",   v1, knob_col_for(last_trk, PL_HOLD), LD_ENV_HOLD);
-    draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)dec * 0.01f, 0, "DECAY",  v2, knob_col_for(last_trk, PL_DECAY), LD_ENV_DEC);
-    draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)lvl * 0.01f, 0, "LEVEL",  v3, knob_col_for(last_trk, PL_LEVEL), LD_MIX_LVL);
+    {
+        float a01 = (float)atk * 0.01f, h01 = (float)hld * 0.01f, d01 = (float)dec * 0.01f;
+        if (atk <= 1) str_set(v0, "0ms");
+        else fmt_time_fl(v0, 0.002f + a01 * a01 * 1.40f);
+        if (c->env_mode != EMODE_AHD) str_set(v1, "--");
+        else if (hld == 0) str_set(v1, "0ms");
+        else fmt_time_fl(v1, h01 * h01 * 0.90f);
+        if (dec >= 99) str_set(v2, "12.0s");
+        else fmt_time_fl(v2, 0.025f + d01 * d01 * 6.50f);
+        fmt_u_suf(lvl, "%", v3);
+    }
+    draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)atk * 0.01f, 0, "ATK",   v0, knob_col_for(last_trk, PL_ATK), LD_ENV_ATK);
+    draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)hld * 0.01f, 0, "HOLD",  v1, c->env_mode == EMODE_AHD ? knob_col_for(last_trk, PL_HOLD) : C_DIM, LD_ENV_HOLD);
+    draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)dec * 0.01f, 0, "DCY",   v2, knob_col_for(last_trk, PL_DECAY), LD_ENV_DEC);
+    draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)lvl * 0.01f, 0, "LEVEL", v3, knob_col_for(last_trk, PL_LEVEL), LD_MIX_LVL);
 }
 
 /* SEL button: Dedicated Track FILTER — exact Crescent lib/filter_multi.h 6 modes (PRESET=Type, KA=Glide, KS=Keytrk) */
 static void draw_screen_flt(void)
 {
     const track_cfg_t *c = &pat.trk[last_trk];
-    char badge[6], title[20], vka[10], vks[10], v0[10], v1[10], v2[10], v3[10];
+    char badge[6], title[20], vka[12], vks[12], v0[14], v1[14], v2[14], v3[14];
     int i;
     int32_t cut  = knob_val_u8(last_trk, PL_CUTOFF,  c->cutoff);
     int32_t res  = knob_val_u8(last_trk, PL_RESO,    c->reso);
@@ -2837,25 +3094,11 @@ static void draw_screen_flt(void)
     str_append(title, FLT_NAMES[ft]);
     draw_header(badge, title, 0, C_GRAY);
 
-    if (gld == 0) {
-        str_set(vka, "OFF");
-    } else {
-        float gs = fl_glide_time_s((uint8_t)gld);
-        if (gs < 1.0f) {
-            fmt_u_suf((int32_t)(gs * 1000.0f + 0.5f), "ms", vka);
-        } else {
-            char dig[4];
-            int32_t d10 = (int32_t)(gs * 10.0f + 0.5f);
-            itoa_dec(d10 / 10, vka);
-            str_append(vka, ".");
-            itoa_dec(d10 % 10, dig);
-            str_append(vka, dig);
-            str_append(vka, "s");
-        }
-    }
+    if (gld == 0) str_set(vka, "OFF");
+    else fmt_time_fl(vka, fl_glide_time_s((uint8_t)gld));
     fmt_u_suf(c->flt_keytrk, "%", vks);
-    draw_side_knobs("GLIDE",  vka, (float)gld * 0.01f, 0, knob_col_for(last_trk, PL_GLIDE), LD_FLT_GLD,
-                    "KEYTRK", vks, (float)c->flt_keytrk * 0.01f, 0, FL_ORANGE, LD_FLT_KEY);
+    draw_side_knobs("GLIDE", vka, (float)gld * 0.01f, 0, knob_col_for(last_trk, PL_GLIDE), LD_FLT_GLD,
+                    "KEY",   vks, (float)c->flt_keytrk * 0.01f, 0, FL_ORANGE, LD_FLT_KEY);
 
     /* Exact Crescent closed-form |H(jw)| across 20 Hz .. 18 kHz in right viewport (x=68..232, y=42..150) */
     cv_line(68, 150, 232, 150, C_LINE);
@@ -2916,24 +3159,16 @@ static void draw_screen_flt(void)
         cv_rect(cx_dot - 2, 146 - (int32_t)(abs_r * 96.0f), 5, 5, FL_YELLOW);
     }
 
-    if (cut_hz >= 1000.0f) {
-        int32_t k10 = (int32_t)(cut_hz * 0.01f + 0.5f);
-        itoa_dec(k10 / 10, v0);
-        if (k10 < 100) {
-            str_append(v0, ".");
-            itoa_dec(k10 % 10, v0 + (v0[1] ? 2 : 1));
-        }
-        str_append(v0, "k");
-    } else {
-        fmt_u_suf((int32_t)(cut_hz + 0.5f), "Hz", v0);
-    }
-    const char *res_lbl = (ft == FLT_COMB) ? "FDBK" : (ft == FLT_NOTCH ? "Q" : "RESO");
+    fmt_hz_short_fl(v0, cut_hz);
     if (is_bip) fmt_signed((res - 50) * 2, "%", v1);
     else fmt_u_suf(res, "%", v1);
-    fmt_signed(fenv - 50, "", v2);
-    fmt_u_suf(fdec, "%", v3);
-    draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, cut01, 0, "CUTOFF", v0, knob_col_for(last_trk, PL_CUTOFF), LD_FLT_CUT);
-    draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, res01, is_bip, res_lbl, v1, knob_col_for(last_trk, PL_RESO), LD_FLT_RES);
+    fmt_signed((fenv - 50) * 2, "%", v2);
+    {
+        float fd01 = (float)fdec * 0.01f;
+        fmt_time_fl(v3, 0.015f + fd01 * fd01 * 2.00f);
+    }
+    draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, cut01, 0, "CUT", v0, knob_col_for(last_trk, PL_CUTOFF), LD_FLT_CUT);
+    draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, res01, is_bip, "RES", v1, knob_col_for(last_trk, PL_RESO), LD_FLT_RES);
     draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)fenv * 0.01f, 1, "F ENV", v2, knob_col_for(last_trk, PL_FLT_ENV), LD_FLT_ENV);
     draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)fdec * 0.01f, 0, "F DEC", v3, knob_col_for(last_trk, PL_FLT_DEC), LD_FLT_DEC);
 }
@@ -2942,15 +3177,18 @@ static void draw_screen_flt(void)
 static void draw_screen_tfx(void)
 {
     const track_cfg_t *c = &pat.trk[last_trk];
-    char badge[6], title[20], rtxt[10], vka[10], vks[10], v0[10], v1[10], v2[10], v3[10];
+    char badge[6], title[20], rtxt[10], vka[12], vks[12], v0[14], v1[14], v2[14], v3[14];
     int32_t drv  = knob_val_u8(last_trk, PL_DRIVE,     c->drive);
     int32_t lvl  = knob_val_u8(last_trk, PL_BARK_LVL,  c->bark_level);
     int32_t bias = knob_val_u8(last_trk, PL_BARK_BIAS, c->bark_bias);
     int32_t tone = knob_val_u8(last_trk, PL_BARK_TONE, c->bark_tone);
     int32_t rm   = knob_val_u8(last_trk, PL_BARK_RM,   c->bark_rm_mix);
     uint8_t bm   = c->bark_mode < N_BARK ? c->bark_mode : BARK_BYPASS;
+    float drv01  = (float)drv * 0.01f;
+    float bias01 = (float)bias * 0.01f;
+    float tone01 = (float)tone * 0.01f;
 
-    draw_fx_bark_fl(bm, (float)drv * 0.01f, (float)lvl * 0.01f, (float)bias * 0.01f, g_vviz.peak[last_trk]);
+    draw_fx_bark_fl(bm, drv01, (float)lvl * 0.01f, bias01, g_vviz.peak[last_trk]);
 
     badge[0] = 'T'; badge[1] = (char)('1' + last_trk); badge[2] = 0;
     str_set(title, "BARK ");
@@ -2977,30 +3215,55 @@ static void draw_screen_tfx(void)
             if (c2 == FL_ORANGE) c2 = C_DIM;
             if (c3 == FL_ORANGE) c3 = C_DIM;
         }
-        fmt_u_suf(drv, "%", v0);
-        fmt_u_suf(lvl, "%", v1);
-        fmt_u_suf(bias, "%", v2);
-        if (tone < 45) { str_set(v3, "LP "); fmt_u_suf(tone, "", v3 + 3); }
-        else if (tone > 55) { str_set(v3, "HP "); fmt_u_suf(tone, "", v3 + 3); }
-        else str_set(v3, "FLAT");
-        draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)drv  * 0.01f, 0, l0,      v0, c0, LD_BARK_DRV);
-        draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)lvl  * 0.01f, 0, "LEVEL", v1, c1, LD_BARK_LVL);
-        draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)bias * 0.01f, 0, l2,      v2, c2, LD_BARK_BIAS);
-        draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)tone * 0.01f, 1, "TONE",  v3, c3, LD_BARK_TONE);
+        if (bm == BARK_CRUSH) {
+            float rate_hz = drv01 < 0.01f ? 44100.0f : (44100.0f * fm_exp2f(-drv01 * 8.2f));
+            float bits = bias01 < 0.01f ? 16.0f : (16.0f * fm_exp2f(-bias01 * 3.8f));
+            fmt_hz_short_fl(v0, rate_hz);
+            fmt_u_suf(lvl, "%", v1);
+            if (bits >= 9.95f) {
+                itoa_dec((int32_t)(bits + 0.5f), v2);
+                str_append(v2, "b");
+            } else {
+                fmt_dec1_fl(v2, bits, "b");
+            }
+        } else {
+            int32_t db = byp ? 0 : (int32_t)(6.0206f * fm_log2f(fl_bark_drive_gain(bm, drv01)) + 0.5f);
+            if (db <= 0) str_set(v0, "0dB");
+            else fmt_signed(db, "dB", v0);
+            fmt_u_suf(lvl, "%", v1);
+            fmt_u_suf(bias, "%", v2);
+        }
+        {
+            int is_hp = 0;
+            float fc = fl_bark_tone_hz(tone01, &is_hp);
+            if (fc <= 0.0f) str_set(v3, "FLAT");
+            else fmt_filter_hz_fl(v3, is_hp, fc);
+        }
+        draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, drv01,  0, l0,      v0, c0, LD_BARK_DRV);
+        draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)lvl * 0.01f, 0, "LEVEL", v1, c1, LD_BARK_LVL);
+        draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, bias01, 0, l2,      v2, c2, LD_BARK_BIAS);
+        draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, tone01, 1, "TONE",  v3, c3, LD_BARK_TONE);
     } else {
         float r_hz = 20.0f * fm_exp2f(((float)c->bark_rm_freq * 0.01f) * 7.6438f);
+        float w01 = (float)c->bark_rm_wave * 0.01f;
         uint16_t c3 = knob_col_for(last_trk, PL_DRIVE);
+        const char *l3 = (bm == BARK_CRUSH) ? "RATE" : "DRIVE";
         if (bm == BARK_BYPASS && c3 == FL_ORANGE) c3 = C_DIM;
-        fmt_u_suf((int32_t)(r_hz + 0.5f), "Hz", v0);
-        if (c->bark_rm_wave < 25u) str_set(v1, "SIN");
-        else if (c->bark_rm_wave < 75u) str_set(v1, "TRI");
-        else str_set(v1, "SQR");
+        fmt_hz_short_fl(v0, r_hz);
+        str_set(v1, w01 < 0.12f ? "SINE" : (w01 < 0.38f ? "SIN+TRI" : (w01 < 0.62f ? "TRI" : (w01 < 0.88f ? "TRI+SQR" : "SQR"))));
         str_set(v2, (c->bark_flags & 2u) ? "POST" : "PRE");
-        fmt_u_suf(drv, "%", v3);
-        draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)c->bark_rm_freq * 0.01f, 0, "RM FRQ", v0, FL_ORANGE, LD_NONE);
-        draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)c->bark_rm_wave * 0.01f, 0, "RM WAV", v1, FL_ORANGE, LD_NONE);
-        draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, (c->bark_flags & 2u) ? 1.0f : 0.0f, 0, "RM ORD", v2, FL_ORANGE, LD_NONE);
-        draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)drv * 0.01f, 0, "DRIVE", v3, c3, LD_BARK_DRV);
+        if (bm == BARK_CRUSH) {
+            float rate_hz = drv01 < 0.01f ? 44100.0f : (44100.0f * fm_exp2f(-drv01 * 8.2f));
+            fmt_hz_short_fl(v3, rate_hz);
+        } else {
+            int32_t db = (bm == BARK_BYPASS) ? 0 : (int32_t)(6.0206f * fm_log2f(fl_bark_drive_gain(bm, drv01)) + 0.5f);
+            if (db <= 0) str_set(v3, "0dB");
+            else fmt_signed(db, "dB", v3);
+        }
+        draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)c->bark_rm_freq * 0.01f, 0, "FREQ",  v0, FL_ORANGE, LD_NONE);
+        draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, w01,                           0, "WAVE",  v1, FL_ORANGE, LD_NONE);
+        draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, (c->bark_flags & 2u) ? 1.0f : 0.0f, 0, "ORDER", v2, FL_ORANGE, LD_NONE);
+        draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, drv01,                         0, l3,      v3, c3, LD_BARK_DRV);
     }
 }
 
@@ -3225,7 +3488,7 @@ static void draw_screen_lfo(void)
         uint8_t cur_s = lfo_st_cur_trk[last_trk] % L;
         int32_t di = (rt * (N_LFODIV - 1) + 50) / 100;
         if (di < 0) di = 0; else if (di >= N_LFODIV) di = N_LFODIV - 1;
-        ka_lbl = "LEN"; itoa_dec(L, vka); ka_v = (float)(L - 1u) / 15.0f;
+        ka_lbl = "LENGTH"; itoa_dec(L, vka); ka_v = (float)(L - 1u) / 15.0f;
         str_set(v0, LFODIV_NAMES[di]);
         fmt_signed(c->lfo_st_val[cur_s], "%", v1);
         itoa_dec((int32_t)cur_s + 1, v2);
@@ -3238,16 +3501,14 @@ static void draw_screen_lfo(void)
         uint8_t L = (c->lfo_mb_len >= 1u && c->lfo_mb_len <= MARBLES_MAX_LEN) ? c->lfo_mb_len : 8u;
         float wk = (float)rt * 0.01f;
         float dv01 = (float)c->lfo_mb_dv * 0.01f;
-        ka_lbl = "LEN"; itoa_dec(L, vka); ka_v = (float)(L - 1u) / (float)(MARBLES_MAX_LEN - 1u);
+        ka_lbl = "LENGTH"; itoa_dec(L, vka); ka_v = (float)(L - 1u) / (float)(MARBLES_MAX_LEN - 1u);
         if (wk < 0.495f) str_set(v0, MOD_SYNC_NAMES[fl_mod_hybrid_sync_idx(wk)]);
         else fmt_lfo_time_s(v0, fl_mod_hybrid_period_s(wk, (float)glo.tempo_bpm));
-        if (marbles_is_locked(dv01)) str_set(v1, "LOCK");
-        else if (dv01 < MARBLES_LOCK_LO) { str_set(v1, "M"); fmt_u_suf((int32_t)((0.5f - dv01) * 200.0f + 0.5f), "%", v1 + 1); }
-        else { str_set(v1, "S"); fmt_u_suf((int32_t)((dv01 - 0.5f) * 200.0f + 0.5f), "%", v1 + 1); }
+        fmt_deja_vu_fl(v1, dv01);
         fmt_signed(((int32_t)c->lfo_mb_bias - 50) * 2, "%", v2);
         draw_side_knobs(ka_lbl, vka, ka_v, 0, FL_ORANGE, LD_NONE,
                         "DEST", LDEST_NAMES[ld], (float)ld / (float)(N_LDEST - 1), 0, ld != LD_NONE ? FL_YELLOW : FL_ORANGE, LD_NONE);
-        draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, wk, 0, "RATE", v0, knob_col_for(last_trk, PL_LFO_RATE), LD_NONE);
+        draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, wk, 1, "RATE", v0, knob_col_for(last_trk, PL_LFO_RATE), LD_NONE);
         draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, dv01, 1, "DEJA VU", v1, marbles_is_locked(dv01) ? FL_YELLOW : FL_ORANGE, LD_NONE);
         draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)c->lfo_mb_bias * 0.01f, 1, "BIAS", v2, FL_ORANGE, LD_NONE);
     } else if (sh == LW_ASR) {
@@ -3571,7 +3832,7 @@ static void draw_screen_seq(void)
 
 static void draw_screen_fx(void)
 {
-    char vka[10], vks[10], v[4][10];
+    char vka[16], vks[16], v[4][16];
     int i;
     if (sel_bus == BUS_MASTER) {
         draw_header("MST", MDRV_NAMES[pat.fx.mst_drv_type], pat.fx.mst_bypass ? "BYP" : 0, FL_YELLOW);
@@ -3659,30 +3920,33 @@ static void draw_screen_fx(void)
     }
 
     if (sel_bus == BUS_FX2) {
+        float dec  = (float)knob_val_u8(BUS_FX2, PL_FX2_K1, pat.fx.fx2_k[0]) * 0.01f;
+        float lo   = (float)knob_val_u8(BUS_FX2, PL_FX2_K2, pat.fx.fx2_k[1]) * 0.01f;
+        float hi   = (float)knob_val_u8(BUS_FX2, PL_FX2_K3, pat.fx.fx2_k[2]) * 0.01f;
+        float diff = (float)knob_val_u8(BUS_FX2, PL_FX2_K4, pat.fx.fx2_k[3]) * 0.01f;
+        float wid  = (float)pat.fx.fx2_width * 0.01f;
+        float mix  = pat.fx.fx2_muted ? 0.0f : (float)pat.fx.fx2_ret * 0.01f;
         fx_viz_tick_phases();
-        {
-            float dec  = (float)knob_val_u8(BUS_FX2, PL_FX2_K1, pat.fx.fx2_k[0]) * 0.01f;
-            float lo   = (float)knob_val_u8(BUS_FX2, PL_FX2_K2, pat.fx.fx2_k[1]) * 0.01f;
-            float hi   = (float)knob_val_u8(BUS_FX2, PL_FX2_K3, pat.fx.fx2_k[2]) * 0.01f;
-            float diff = (float)knob_val_u8(BUS_FX2, PL_FX2_K4, pat.fx.fx2_k[3]) * 0.01f;
-            float wid  = (float)pat.fx.fx2_width * 0.01f;
-            float mix  = pat.fx.fx2_muted ? 0.0f : (float)pat.fx.fx2_ret * 0.01f;
-            draw_fx_reverb_fl(dec, lo, hi, diff, wid, mix, g_fviz.fx2_env_in, g_fviz.fx2_env);
-        }
+        draw_fx_reverb_fl(dec, lo, hi, diff, wid, mix, g_fviz.fx2_env_in, g_fviz.fx2_env);
         draw_header("FX2", FXB_NAMES[pat.fx.fx2_algo], pat.fx.fx2_muted ? "MUTED" : 0, FL_YELLOW);
-        fmt_u_suf((int32_t)pat.fx.fx2_width * 2, "%", vka);
+        fmt_fx_width_fl(vka, 1, wid);
         fmt_u_suf(pat.fx.fx2_ret, "%", vks);
-        draw_side_knobs("WIDTH", vka, (float)pat.fx.fx2_width * 0.01f, 0, FL_ORANGE, LD_FX2_WID,
+        draw_side_knobs("WIDTH", vka, wid, 0, FL_ORANGE, LD_FX2_WID,
                         "RET",   vks, (float)pat.fx.fx2_ret * 0.01f, 0, FL_ORANGE, LD_FX2_RET);
 
-        static const char *const RLBL[4] = { "DECAY", "LO DMP", "HI DMP", "DIFFUS" };
-        static const uint8_t RLD[4] = { LD_FX2_DEC, LD_FX2_LO, LD_FX2_HI, LD_FX2_DIF };
-        for (i = 0; i < 4; i++) {
-            int32_t kv = knob_val_u8(BUS_FX2, (uint8_t)(PL_FX2_K1 + i), pat.fx.fx2_k[i]);
-            fmt_u_suf(kv, "%", v[i]);
-            draw_dial_lfo(KNOB_COL(i), KNOB_Y, KNOB_RAD, (float)kv * 0.01f, 0, RLBL[i], v[i],
-                          knob_col_for(BUS_FX2, (uint8_t)(PL_FX2_K1 + i)), RLD[i]);
-        }
+        /* Exact Crescent draw_reverb_knobs: DECAY (ms/s/INF), LO DAMP (OFF/HP Hz), HI DAMP (OPEN/LP Hz), DIFFUSE */
+        if (dec >= 0.98f) str_set(v[0], "INF");
+        else fmt_time_fl(v[0], 0.4f * fm_exp2f(dec * 5.0f));
+        if (lo < 0.02f) str_set(v[1], "OFF");
+        else fmt_filter_hz_fl(v[1], 1, 10.0f * fm_exp2f(7.0f * lo));
+        if (hi < 0.02f) str_set(v[2], "OPEN");
+        else fmt_filter_hz_fl(v[2], 0, 16000.0f * fm_exp2f(-hi * 2.8f));
+        str_set(v[3], diff < 0.25f ? "SPARSE" : (diff < 0.55f ? "ROOM" : (diff < 0.80f ? "HALL" : "CLOUD")));
+
+        draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, dec,  0, "DECAY",   v[0], knob_col_for(BUS_FX2, PL_FX2_K1), LD_FX2_DEC);
+        draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, lo,   0, "LO DAMP", v[1], knob_col_for(BUS_FX2, PL_FX2_K2), LD_FX2_LO);
+        draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, hi,   0, "HI DAMP", v[2], knob_col_for(BUS_FX2, PL_FX2_K3), LD_FX2_HI);
+        draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, diff, 0, "DIFFUSE", v[3], knob_col_for(BUS_FX2, PL_FX2_K4), LD_FX2_DIF);
         return;
     }
 
@@ -3692,14 +3956,13 @@ static void draw_screen_fx(void)
     uint8_t algo = pat.fx.fx1_algo < N_FXA ? pat.fx.fx1_algo : FXA_TAPE_DLY;
     int has_p2 = (algo == FXA_TAPE_DLY || algo == FXA_BEADY || algo == FXA_CLOUDY || algo == FXA_TRYAD);
     int on_p2 = has_p2 && (fx1_page != 0u);
+    float k0 = (float)knob_val_u8(BUS_FX1, PL_FX1_K1, pat.fx.fx1_k[0]) * 0.01f;
+    float k1 = (float)knob_val_u8(BUS_FX1, PL_FX1_K2, pat.fx.fx1_k[1]) * 0.01f;
+    float k2 = (float)knob_val_u8(BUS_FX1, PL_FX1_K3, pat.fx.fx1_k[2]) * 0.01f;
+    float k3 = (float)knob_val_u8(BUS_FX1, PL_FX1_K4, pat.fx.fx1_k[3]) * 0.01f;
+    float ret_a = pat.fx.fx1_muted ? 0.0f : (float)pat.fx.fx1_ret * 0.01f;
     fx_viz_tick_phases();
     {
-        float k0 = (float)knob_val_u8(BUS_FX1, PL_FX1_K1, pat.fx.fx1_k[0]) * 0.01f;
-        float k1 = (float)knob_val_u8(BUS_FX1, PL_FX1_K2, pat.fx.fx1_k[1]) * 0.01f;
-        float k2 = (float)knob_val_u8(BUS_FX1, PL_FX1_K3, pat.fx.fx1_k[2]) * 0.01f;
-        float k3 = (float)knob_val_u8(BUS_FX1, PL_FX1_K4, pat.fx.fx1_k[3]) * 0.01f;
-        float ret_a = pat.fx.fx1_muted ? 0.0f : (float)pat.fx.fx1_ret * 0.01f;
-
         if (algo == FXA_TAPE_DLY) {
             draw_fx_tape_delay_fl(k0, k1, (float)pat.fx.fx1_tone * 0.01f, k3, k2,
                                   glo.tempo_bpm, g_fviz.fx1_env_in, g_fviz.fx1_env);
@@ -3758,8 +4021,8 @@ static void draw_screen_fx(void)
         ka_v = (float)(pat.fx.fx1_sub % N_BEADY_QUAL) / (float)(N_BEADY_QUAL - 1u);
     } else if (algo == FXA_TAPE_DLY) {
         ka_lbl = "TONE";
-        fmt_u_suf(pat.fx.fx1_tone, "%", vka);
         ka_v = (float)pat.fx.fx1_tone * 0.01f;
+        fmt_tape_tone_fl(vka, ka_v);
         fx1_ka_ld = LD_FX1_KA;
     } else {
         ka_lbl = "BUS";
@@ -3770,22 +4033,26 @@ static void draw_screen_fx(void)
     draw_side_knobs(ka_lbl, vka, ka_v, 0, FL_ORANGE, fx1_ka_ld,
                     "RET", vks, (float)pat.fx.fx1_ret * 0.01f, 0, FL_ORANGE, LD_FX1_RET);
 
-    /* Exact Crescent per-algorithm K1..K4 labels and unit formatting */
-    static const char *const L_TAPE1[4]   = { "TIME",   "FDBK",  "WEAR",  "DRIVE"  };
-    static const char *const L_TAPE2[4]   = { "SPEED",  "WIDTH", "FREEZ", "TONE"   };
-    static const char *const L_PP[4]      = { "TIME",   "FDBK",  "WIDTH", "TONE"   };
-    static const char *const L_BD1[4]     = { "TIME",   "SIZE",  "DENS",  "SHAPE"  };
-    static const char *const L_BD2[4]     = { "PITCH",  "FDBK",  "RND",   "FREEZ"  };
-    static const char *const L_CL_GR[4]   = { "POS",    "SIZE",  "DENS",  "TEXTUR" };
-    static const char *const L_CL_LP[4]   = { "TIME",   "SIZE",  "FDBK",  "TEXTUR" };
-    static const char *const L_CL_ST[4]   = { "POS",    "SIZE",  "FDBK",  "TEXTUR" };
-    static const char *const L_CL2[4]     = { "PITCH",  "SMEAR", "STERO", "FREEZ"  };
-    static const char *const L_TRY1[4]    = { "COUPLE", "DRIVE", "RATIO", "FILTER" };
-    static const char *const L_TRY2[4]    = { "CYCLE",  "",      "",      ""       };
+    /* Exact Crescent per-algorithm K1..K4 labels, units, and bipolarity */
+    static const char *const L_TAPE1[4]   = { "TIME",     "FEEDBACK", "WEAR",    "DRIVE"   };
+    static const char *const L_TAPE2[4]   = { "SPEED",    "WIDTH",    "FREEZE",  "TONE"    };
+    static const char *const L_PP[4]      = { "TIME",     "FEEDBACK", "WIDTH",   "TONE"    };
+    static const char *const L_BD1[4]     = { "TIME",     "SIZE",     "DENSITY", "SHAPE"   };
+    static const char *const L_BD2[4]     = { "PITCH",    "FEEDBACK", "RND",     "FREEZE"  };
+    static const char *const L_CL_GR[4]   = { "POSITION", "SIZE",     "DENSITY", "TEXTURE" };
+    static const char *const L_CL_LP[4]   = { "TIME",     "SIZE",     "FEEDBACK","TEXTURE" };
+    static const char *const L_CL_ST[4]   = { "POSITION", "SIZE",     "FEEDBACK","TEXTURE" };
+    static const char *const L_CL2[4]     = { "PITCH",    "SMEAR",    "STEREO",  "FREEZE"  };
+    static const char *const L_TRY1[4]    = { "COUPLE",   "DRIVE",    "RATIO",   "FILTER"  };
+    static const char *const L_TRY2[4]    = { "CYCLE",    "",         "",        ""        };
+    static const char *const BD_DIV[6]    = { "1/4", "1/3", "1/2", "2/3", "3/4", "1:1" };
+    int bd_delay = (!on_p2 && algo == FXA_BEADY && k1 >= FX_BEADS_DELAY_K);
+    int cl_frz   = (algo == FXA_CLOUDY && pat.fx.fx1_p2[3] >= 50u);
 
     for (i = 0; i < 4; i++) {
         const char *klbl = "";
         int32_t kv = on_p2 ? (int32_t)pat.fx.fx1_p2[i] : knob_val_u8(BUS_FX1, (uint8_t)(PL_FX1_K1 + i), pat.fx.fx1_k[i]);
+        float fv = (float)kv * 0.01f;
         int bip = 0;
         uint16_t col = on_p2 ? FL_ORANGE : knob_col_for(BUS_FX1, (uint8_t)(PL_FX1_K1 + i));
 
@@ -3794,71 +4061,193 @@ static void draw_screen_fx(void)
         else if (algo == FXA_BEADY) klbl = on_p2 ? L_BD2[i] : L_BD1[i];
         else if (algo == FXA_CLOUDY) {
             uint8_t cs = pat.fx.fx1_sub % N_CLD_SUB;
-            klbl = on_p2 ? L_CL2[i] : (cs == CLD_SUB_GRAN ? L_CL_GR[i] : (cs == CLD_SUB_LOOP ? L_CL_LP[i] : L_CL_ST[i]));
+            if (on_p2) klbl = L_CL2[i];
+            else if (cs == CLD_SUB_GRAN) klbl = L_CL_GR[i];
+            else if (cs == CLD_SUB_LOOP) klbl = (cl_frz && i == 0) ? "START" : ((cl_frz && i == 1) ? "LENGTH" : L_CL_LP[i]);
+            else klbl = L_CL_ST[i];
         } else if (algo == FXA_TRYAD) klbl = on_p2 ? L_TRY2[i] : L_TRY1[i];
         else klbl = sap_k_label(pat.fx.fx1_sub, i);
 
         if (klbl[0] == 0) continue;
 
-        /* Context-aware Crescent value formatting */
-        if (!on_p2 && i == 0 && (algo == FXA_TAPE_DLY || algo == FXA_PING_PONG || algo == FXA_BEADY ||
-                                 (algo == FXA_CLOUDY && (pat.fx.fx1_sub % N_CLD_SUB) == CLD_SUB_LOOP))) {
-            float k01 = (float)kv * 0.01f;
-            if (fx_hybrid_is_sync(k01)) {
-                str_set(v[i], fx_hybrid_sync_name(k01));
+        if (!on_p2 && algo == FXA_TAPE_DLY) {
+            if (i == 0) {
+                bip = 1;
+                if (fx_hybrid_is_sync(fv)) str_set(v[i], fx_hybrid_sync_name(fv));
+                else fmt_time_fl(v[i], fx_hybrid_time_s(fv, (float)glo.tempo_bpm, 0.025f, 1.000f));
+            } else if (i == 1) {
+                fmt_u_suf((int32_t)(fv * 110.0f + 0.5f), "%", v[i]);
+            } else if (i == 3) {
+                int32_t db = (int32_t)(6.0206f * fm_log2f(fx_td_drive(fv)) + 0.5f);
+                if (db > 0) fmt_signed(db, "dB", v[i]);
+                else str_set(v[i], "0dB");
             } else {
-                float max_s = (algo == FXA_TAPE_DLY) ? 1.0f : (algo == FXA_PING_PONG ? 0.544f
-                            : (algo == FXA_BEADY ? fx_beads_max_s(pat.fx.fx1_sub % N_BEADY_QUAL) : 1.0f));
-                float min_s = (algo == FXA_TAPE_DLY) ? 0.025f : 0.010f;
-                float ts = fx_hybrid_time_s(k01, (float)glo.tempo_bpm, min_s, max_s);
-                fmt_u_suf((int32_t)(ts * 1000.0f + 0.5f), "ms", v[i]);
+                fmt_u_suf(kv, "%", v[i]);
             }
-        } else if (!on_p2 && algo == FXA_TAPE_DLY && i == 1) {
-            fmt_u_suf((int32_t)((float)kv * 1.10f + 0.5f), "%", v[i]);
-        } else if (!on_p2 && algo == FXA_TAPE_DLY && i == 3) {
-            float d = (float)kv * 0.01f;
-            int32_t db = (int32_t)(6.0206f * fm_log2f(1.0f + 11.0f * d * d) + 0.5f);
-            if (db > 0) fmt_signed(db, "dB", v[i]);
-            else str_set(v[i], "0dB");
-        } else if (!on_p2 && algo == FXA_BEADY && i == 1) {
-            float k01 = (float)kv * 0.01f;
-            if (k01 >= FX_BEADS_DELAY_K) str_set(v[i], "DELAY");
-            else {
-                int rev = 0;
-                float ss = fx_beads_size_s(k01, &rev);
-                if (rev) { str_set(v[i], "R"); fmt_u_suf((int32_t)(ss * 1000.0f + 0.5f), "", v[i] + 1); }
-                else fmt_u_suf((int32_t)(ss * 1000.0f + 0.5f), "ms", v[i]);
+        } else if (!on_p2 && algo == FXA_PING_PONG) {
+            if (i == 0) {
+                bip = 1;
+                if (fx_hybrid_is_sync(fv)) str_set(v[i], fx_hybrid_sync_name(fv));
+                else fmt_time_fl(v[i], fx_hybrid_time_s(fv, (float)glo.tempo_bpm, 0.010f, 0.544f));
+            } else if (i == 2) {
+                fmt_fx_width_fl(v[i], 0, fv);
+            } else if (i == 3) {
+                if (fv >= 0.96f) str_set(v[i], "OPEN");
+                else {
+                    float c = 0.06f + 0.94f * fv * fv;
+                    fmt_filter_hz_fl(v[i], 0, 7018.7f * c / fm_sqrtf(1.0f - c));
+                }
+            } else {
+                fmt_u_suf(kv, "%", v[i]);
             }
-        } else if (!on_p2 && i == 2 && (algo == FXA_BEADY || (algo == FXA_CLOUDY && (pat.fx.fx1_sub % N_CLD_SUB) == CLD_SUB_GRAN))) {
-            float k01 = (float)kv * 0.01f;
-            bip = 1;
-            if (fx_density_is_note(k01)) str_set(v[i], "NOTE");
-            else fmt_u_suf((int32_t)(fx_density_hz(k01) + 0.5f), "Hz", v[i]);
+        } else if (!on_p2 && algo == FXA_BEADY) {
+            if (i == 0) {
+                bip = 1;
+                if (fx_hybrid_is_sync(fv)) str_set(v[i], fx_hybrid_sync_name(fv));
+                else fmt_time_fl(v[i], fx_hybrid_time_s(fv, (float)glo.tempo_bpm, 0.010f,
+                                                        fx_beads_max_s(pat.fx.fx1_sub % N_BEADY_QUAL)));
+            } else if (i == 1) {
+                if (bd_delay) {
+                    str_set(v[i], "DELAY");
+                } else {
+                    int rev = 0;
+                    float ss = fx_beads_size_s(fv, &rev);
+                    if (rev) {
+                        char ts[12];
+                        fmt_time_fl(ts, ss);
+                        str_set(v[i], "R "); str_append(v[i], ts);
+                    } else {
+                        fmt_time_fl(v[i], ss);
+                    }
+                }
+            } else if (i == 2) {
+                if (bd_delay) {
+                    if (fv < 0.47f) {
+                        int di = (int)(fv * (6.0f / 0.47f));
+                        if (di < 0) di = 0; else if (di > 5) di = 5;
+                        klbl = "DIV"; str_set(v[i], BD_DIV[di]);
+                    } else if (fv > 0.53f) {
+                        klbl = "SPREAD";
+                        str_set(v[i], "W ");
+                        fmt_u_suf((int32_t)((fv - 0.53f) * (100.0f / 0.47f) + 0.5f), "%", v[i] + 2);
+                    } else {
+                        klbl = "DIV"; str_set(v[i], "1:1");
+                    }
+                } else {
+                    bip = 1;
+                    fmt_density_fl(v[i], fv);
+                }
+            } else {
+                if (bd_delay) {
+                    if (fv < 0.12f) str_set(v[i], "FLAT");
+                    else { str_set(v[i], "TAP "); fmt_u_suf(kv, "%", v[i] + 4); }
+                } else {
+                    str_set(v[i], fv < 0.20f ? "SQR" : (fv < 0.48f ? "DECAY" : (fv < 0.78f ? "BELL" : "SWELL")));
+                }
+            }
+        } else if (!on_p2 && algo == FXA_CLOUDY) {
+            uint8_t cs = pat.fx.fx1_sub % N_CLD_SUB;
+            if (cs == CLD_SUB_GRAN) {
+                float max_s = fx_beads_max_s(BEADY_QUAL_COLD);
+                if (i == 0) fmt_time_fl(v[i], 0.002f + fv * (max_s - 0.004f));
+                else if (i == 1) fmt_time_fl(v[i], fx_cloud_size_s(fv));
+                else if (i == 2) { bip = 1; fmt_density_fl(v[i], fv); }
+                else {
+                    if (fv > 0.75f) {
+                        itoa_dec((int32_t)((fv - 0.75f) * 400.0f + 0.5f), v[i]);
+                        str_append(v[i], "% DIFF");
+                    } else if (fv < 0.18f) str_set(v[i], "SQR");
+                    else if (fv < 0.46f) str_set(v[i], "DECAY");
+                    else if (fv < 0.66f) str_set(v[i], "SOFT");
+                    else str_set(v[i], "BELL");
+                }
+            } else if (cs == CLD_SUB_LOOP) {
+                float max_s = cloudy_fx_loop_max_s(fx_cloudy_buf_ptr());
+                if (i == 0) {
+                    if (cl_frz) fmt_time_fl(v[i], fv * max_s);
+                    else {
+                        bip = 1;
+                        if (fx_hybrid_is_sync(fv)) str_set(v[i], fx_hybrid_sync_name(fv));
+                        else fmt_time_fl(v[i], fx_hybrid_time_s(fv, (float)glo.tempo_bpm, 0.015f, max_s));
+                    }
+                } else if (i == 1) {
+                    fmt_time_fl(v[i], (0.01f + 0.99f * fv * fv * fv) * max_s);
+                } else if (i == 3) {
+                    fmt_cloudy_tex_fl(v[i], fv);
+                } else {
+                    fmt_u_suf(kv, "%", v[i]);
+                }
+            } else { /* CLD_SUB_STRETCH */
+                if (i == 0) fmt_time_fl(v[i], fv * (41800.0f / 44100.0f));
+                else if (i == 1) fmt_time_fl(v[i], 0.008f + fv * fv * 0.085f);
+                else if (i == 3) fmt_cloudy_tex_fl(v[i], fv);
+                else fmt_u_suf(kv, "%", v[i]);
+            }
+        } else if (!on_p2 && algo == FXA_SAP) {
+            uint8_t sm = SAP_ALPHA_TO_VIZ[pat.fx.fx1_sub % N_SAP_SUB];
+            if (sm == SAP_LATEX) {
+                if (i == 0) fmt_dec1_fl(v[i], sap_latex_ms(fv), "ms");
+                else if (i == 2) { bip = 1; fmt_signed((kv - 50) * 2, "%", v[i]); }
+                else fmt_u_suf(kv, "%", v[i]);
+            } else if (sm == SAP_WOUND) {
+                if (i == 0) fmt_hz_short_fl(v[i], sap_wound_hz(fv));
+                else if (i == 2) { bip = 1; fmt_signed((kv - 50) * 2, "%", v[i]); }
+                else if (i == 3) fmt_hz_dec1_fl(v[i], sap_wound_rate_hz(fv));
+                else fmt_u_suf(kv, "%", v[i]);
+            } else if (sm == SAP_CONE) {
+                if (i == 0) fmt_hz_dec1_fl(v[i], sap_cone_hz(fv));
+                else if (i == 2) { bip = 1; fmt_signed((kv - 50) * 2, "%", v[i]); }
+                else if (i == 3) str_set(v[i], fv > 0.58f ? "S&H -FB" : "SIN +FB");
+                else fmt_u_suf(kv, "%", v[i]);
+            } else if (sm == SAP_SLICE) {
+                if (i == 0) fmt_dec1_fl(v[i], sap_slice_speed(fv), "x");
+                else if (i == 1) fmt_dec1_fl(v[i], sap_slice_ms(fv), "ms");
+                else fmt_u_suf(kv, "%", v[i]);
+            } else { /* SAP_BURL */
+                if (i == 0) {
+                    float sh = sap_burl_shift_hz(fv);
+                    bip = 1;
+                    if (fm_fabsf(sh) < 9.95f) {
+                        v[i][0] = sh > 0.05f ? '+' : 0;
+                        fmt_dec1_fl(v[i] + (v[i][0] ? 1 : 0), sh, "Hz");
+                    } else {
+                        int32_t hzi = (int32_t)fm_floorf(sh + (sh >= 0.0f ? 0.5f : -0.5f));
+                        fmt_signed(hzi, "Hz", v[i]);
+                    }
+                } else if (i == 1 || i == 3) {
+                    bip = 1;
+                    fmt_signed((kv - 50) * 2, "%", v[i]);
+                } else {
+                    str_set(v[i], fv < 0.5f ? "FOLD " : "X-RM ");
+                    fmt_u_suf((int32_t)((fv < 0.5f ? fv : (fv - 0.5f)) * 200.0f + 0.5f), "%", v[i] + 5);
+                }
+            }
         } else if (!on_p2 && algo == FXA_TRYAD) {
-            float k01 = (float)kv * 0.01f;
-            if (i == 0) str_set(v[i], tryad_couple_label(k01));
-            else if (i == 1) str_set(v[i], tryad_drive_label(k01));
-            else if (i == 2) str_set(v[i], tryad_ratio_label(k01));
-            else str_set(v[i], tryad_filter_label(k01));
+            if (i == 0) str_set(v[i], tryad_couple_label(fv));
+            else if (i == 1) str_set(v[i], tryad_drive_label(fv));
+            else if (i == 2) str_set(v[i], tryad_ratio_label(fv));
+            else str_set(v[i], tryad_filter_label(fv));
         } else if (on_p2 && ((algo == FXA_TAPE_DLY && i == 2) ||
                              ((algo == FXA_BEADY || algo == FXA_CLOUDY) && i == 3))) {
             str_set(v[i], kv >= 50 ? "ON" : "OFF");
         } else if (on_p2 && algo == FXA_TRYAD && i == 0) {
             str_set(v[i], kv >= 50 ? "HOLD" : "OFF");
         } else if (on_p2 && i == 0 && (algo == FXA_TAPE_DLY || algo == FXA_BEADY || algo == FXA_CLOUDY)) {
-            int32_t st = (kv >= 48 && kv <= 52) ? 0 : ((kv - 50) * 24 / 50);
+            float st = (kv >= 48 && kv <= 52) ? 0.0f : (((float)kv - 50.0f) * 0.48f);
             bip = 1;
-            fmt_signed(st, "st", v[i]);
+            fmt_st_ex_fl(v[i], st, "0 ST", " C", " ST");
+        } else if (on_p2 && algo == FXA_TAPE_DLY && i == 1) {
+            fmt_fx_width_fl(v[i], 0, fv);
         } else if (on_p2 && algo == FXA_BEADY && i == 2) {
             bip = 1;
             fmt_signed((kv - 50) * 2, "%", v[i]);
         } else if (on_p2 && algo == FXA_TAPE_DLY && i == 3) {
-            kv = (int32_t)pat.fx.fx1_tone;
-            fmt_u_suf(kv, "%", v[i]);
+            fv = (float)pat.fx.fx1_tone * 0.01f;
+            fmt_tape_tone_fl(v[i], fv);
         } else {
             fmt_u_suf(kv, "%", v[i]);
         }
-        draw_dial_lfo(KNOB_COL(i), KNOB_Y, KNOB_RAD, (float)kv * 0.01f, bip, klbl, v[i], col,
+        draw_dial_lfo(KNOB_COL(i), KNOB_Y, KNOB_RAD, fv, bip, klbl, v[i], col,
                       on_p2 ? LD_NONE : (uint8_t)(LD_FX1_K1 + i));
     }
 }
@@ -4124,13 +4513,13 @@ static void draw_list_rows(const char *badge, const char *title,
 /* Exact Crescent-style LFO Destination Picker: shows "DEST: LIVE PARAM" per row! */
 static int lfodest_desc_fl(const track_cfg_t *c, uint8_t id, char out[20])
 {
-    static const char *const L_TAPE1[4] = { "TIME",   "FDBK",  "WEAR",  "DRIVE"  };
-    static const char *const L_PP[4]    = { "TIME",   "FDBK",  "WIDTH", "TONE"   };
-    static const char *const L_BD1[4]   = { "TIME",   "SIZE",  "DENS",  "SHAPE"  };
-    static const char *const L_CL_GR[4] = { "POS",    "SIZE",  "DENS",  "TEXTUR" };
-    static const char *const L_CL_LP[4] = { "TIME",   "SIZE",  "FDBK",  "TEXTUR" };
-    static const char *const L_CL_ST[4] = { "POS",    "SIZE",  "FDBK",  "TEXTUR" };
-    static const char *const L_TRY1[4]  = { "COUPLE", "DRIVE", "RATIO", "FILTER" };
+    static const char *const L_TAPE1[4] = { "TIME",     "FEEDBACK", "WEAR",    "DRIVE"   };
+    static const char *const L_PP[4]    = { "TIME",     "FEEDBACK", "WIDTH",   "TONE"    };
+    static const char *const L_BD1[4]   = { "TIME",     "SIZE",     "DENSITY", "SHAPE"   };
+    static const char *const L_CL_GR[4] = { "POSITION", "SIZE",     "DENSITY", "TEXTURE" };
+    static const char *const L_CL_LP[4] = { "TIME",     "SIZE",     "FEEDBACK","TEXTURE" };
+    static const char *const L_CL_ST[4] = { "POSITION", "SIZE",     "FEEDBACK","TEXTURE" };
+    static const char *const L_TRY1[4]  = { "COUPLE",   "DRIVE",    "RATIO",   "FILTER"  };
     uint8_t bm = c->bark_mode < N_BARK ? c->bark_mode : BARK_BYPASS;
     uint8_t ft = c->flt_type < N_FLT ? c->flt_type : FLT_LP12;
     uint8_t fa = pat.fx.fx1_algo < N_FXA ? pat.fx.fx1_algo : FXA_TAPE_DLY;
@@ -4152,8 +4541,8 @@ static int lfodest_desc_fl(const track_cfg_t *c, uint8_t id, char out[20])
     case LD_FLT_DEC:   str_set(out, "ENV DEC"); return 1;
     case LD_FLT_ENV:   str_set(out, "ENV AMT"); return 1;
     case LD_FLT_GLD:   str_set(out, "GLIDE"); return 1;
-    case LD_FLT_KEY:   str_set(out, "KEYTRK"); return 1;
-    case LD_FLT_RES:   str_set(out, "RESO"); return 1;
+    case LD_FLT_KEY:   str_set(out, "KEY"); return 1;
+    case LD_FLT_RES:   str_set(out, "RES"); return 1;
     case LD_FX1_K1:
     case LD_FX1_K2:
     case LD_FX1_K3:
@@ -4178,9 +4567,9 @@ static int lfodest_desc_fl(const track_cfg_t *c, uint8_t id, char out[20])
         return 0;
     case LD_FX1_RET:   str_set(out, FXA_NAMES[fa]); return !pat.fx.fx1_muted;
     case LD_FX2_DEC:   str_set(out, "DECAY"); return !pat.fx.fx2_muted;
-    case LD_FX2_DIF:   str_set(out, "DIFFUS"); return !pat.fx.fx2_muted;
-    case LD_FX2_HI:    str_set(out, "HI DMP"); return !pat.fx.fx2_muted;
-    case LD_FX2_LO:    str_set(out, "LO DMP"); return !pat.fx.fx2_muted;
+    case LD_FX2_DIF:   str_set(out, "DIFFUSE"); return !pat.fx.fx2_muted;
+    case LD_FX2_HI:    str_set(out, "HI DAMP"); return !pat.fx.fx2_muted;
+    case LD_FX2_LO:    str_set(out, "LO DAMP"); return !pat.fx.fx2_muted;
     case LD_FX2_RET:   str_set(out, FXB_NAMES[fb]); return !pat.fx.fx2_muted;
     case LD_FX2_WID:   str_set(out, "WIDTH"); return !pat.fx.fx2_muted;
     case LD_MIX_LVL:   str_set(out, "LEVEL"); return 1;

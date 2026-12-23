@@ -35,6 +35,8 @@ const char *fx_hybrid_sync_name(float k1);
 float       fx_hybrid_time_s(float k1, float bpm, float min_s, float max_s);
 float       fx_beads_max_s(uint8_t qual);
 float       fx_beads_size_s(float k2, int *is_rev);
+float       fx_cloud_size_s(float k2);
+float       fx_td_drive(float k3);
 int         fx_density_is_note(float k3);
 float       fx_density_hz(float k3);
 

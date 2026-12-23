@@ -217,3 +217,10 @@ extern "C" void plaits_voice_render(void *__restrict storage, float *__restrict 
             out[i] = fast_soft_limit((out[i] + aux[i] * ag) * gain);
     }
 }
+
+extern "C" PW_MINSIZE float plaits_fm_ratio(float harmonics01)
+{
+    float k = harmonics01 < 0.0f ? 0.0f : (harmonics01 > 1.0f ? 1.0f : harmonics01);
+    float st = stmlib::Interpolate(lut_fm_frequency_quantizer, k, 128.0f);
+    return fm_exp2f(st * (1.0f / 12.0f));
+}

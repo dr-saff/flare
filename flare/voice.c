@@ -865,6 +865,12 @@ static inline __attribute__((always_inline)) float bark_fdrv_apply(float x, cons
     return fl_clamp((bark_soft_clip(s1 * c->g2 + c->a2) - c->dc2) * c->norm, -1.0f, 1.0f);
 }
 
+float fl_bark_drive_gain(uint8_t mode, float k0)
+{
+    if (mode == BARK_BYPASS || mode >= N_BARK) return 1.0f;
+    return bark_drive_gain(mode, k0);
+}
+
 float fl_bark_shape(uint8_t mode, float x, float k0, float k2)
 {
     if (mode == BARK_BYPASS || mode >= N_BARK) return fl_clamp(x, -1.0f, 1.0f);

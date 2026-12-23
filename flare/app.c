@@ -2291,7 +2291,7 @@ static void draw_screen_edit(void)
         cv_line(st_x, 42, st_x, 154, pk > 0.04f ? FL_YELLOW : FL_WHITE);
     } else if (c->machine >= MCH_PL_BD && c->machine <= MCH_PL_VA) {
         draw_plaity_viz(c->machine);
-        cv_shrink_viz_right();
+        if (c->machine != MCH_PL_SD) cv_shrink_viz_right();
     } else if (c->machine == MCH_RAINS) {
         draw_rains_viz(0.78f, (float)sub_v * 0.01f);
         cv_shrink_viz_right();

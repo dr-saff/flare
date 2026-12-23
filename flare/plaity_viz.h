@@ -1684,20 +1684,21 @@ static void pv_particle(const pv_ctx_t *p)
 /* Real-World 3/4 Acoustic Bass Drum: sleek single-pixel 48-seg laminated wood counterhoops,
  * 3D-projected claw-hook tension lugs & rods, telescoping kick spurs, clean solid resonant head
  * with muffler ring, K4 SYNTH 808 sine sweep overlay, and 4-tier BRIGHT luminance. */
-/* Subtle luminance-preserving tint toward Crescent sage-mint as amt rises 0..1 (K4 SYNTH on Bass Drum & Snare). */
+/* Subtle brightness-preserving tint toward Flare Solar Yellow as amt rises 0..1 (K4 SYNTH on Bass Drum & Snare). */
 static PV_NOINLINE uint16_t pv_tint_green(uint16_t c, float amt)
 {
-    int a = pv_irnd(fm_clampf(amt, 0.0f, 1.0f) * 120.0f);
-    int r, g, b, lum, tr, tg, tb;
+    int a = pv_irnd(fm_clampf(amt, 0.0f, 1.0f) * 165.0f);
+    int r, g, b, m, tr, tg, tb;
     if (a <= 4) return c;
     r = ((c >> 11) & 31) * 255 / 31;
     g = ((c >> 5) & 63) * 255 / 63;
     b = (c & 31) * 255 / 31;
-    lum = (r * 77 + g * 150 + b * 29) >> 8;
-    tr = (lum * 155) >> 8;
-    tg = (lum * 245) >> 8;
-    tb = (lum * 175) >> 8;
-    if (tg > 255) tg = 255;
+    m = r;
+    if (g > m) m = g;
+    if (b > m) m = b;
+    tr = (m * 255) >> 8;
+    tg = (m * 224) >> 8;
+    tb = (m * 72) >> 8;
     r += ((tr - r) * a) >> 8;
     g += ((tg - g) * a) >> 8;
     b += ((tb - b) * a) >> 8;
@@ -1818,38 +1819,47 @@ static void pv_bass_dr(const pv_ctx_t *p)
 }
 
 /* ===================================================== 13. PLAITY SNARE === */
-/* Sleek Transparent 3D Acrylic Snare Drum: flanged 3D counterhoops, clear shell showing the 10-wire
- * coiled snare bed & brass end-plate attachments inside, sculpted throw-off strainer, subtle top-rim
- * ghost blur, K4 SYNTH subtle green tint on snare wires & head ripples, and batter-head ripple waves. */
+/* Native 1:1 Transparent 3D Acrylic Snare Drum in Flare's right viewport (no pixel shrink!):
+ * crisp AA flanged 3D counterhoops, clear shell showing 6 cleanly separated coiled snare wires
+ * & brass end-plate attachments, sculpted throw-off strainer, subtle top-rim ghost blur,
+ * K4 SYNTH Flare Solar Yellow tint on wires & ripples, and crisp batter-head ripple waves. */
 static void pv_snare(const pv_ctx_t *p)
 {
-    enum { N_RIM = 32, N_HALF = 16 };
-    float rx = 68.0f, ry = 20.0f;
-    float depth = 36.0f + p->k1 * 18.0f;
-    float topY = PV_CY - depth * 0.5f - 2.0f, botY = topY + depth;
-    float midY = (topY + botY) * 0.5f;
+    enum { N_RIM = 40, N_HALF = 20, N_WIRES = 6, N_SEG = 24 };
+    const float cx = 148.0f;
+    const float cy = 73.0f;
+    const float rx = 56.0f, ry = 17.0f;
+    float depth = 34.0f + p->k1 * 18.0f;
+    int32_t it = pv_irnd(cy - depth * 0.5f - 2.0f);
+    int32_t ib = it + pv_irnd(depth);
+    int32_t im = (it + ib) >> 1;
+    float topY = (float)it, botY = (float)ib, midY = (float)im;
     float la = -0.85f + p->k3 * 1.15f;
-    float wireBuzz = (p->k3 > 0.05f && p->hit > 0.01f) ? (p->hit * (0.8f + p->k3 * 2.6f)) : 0.0f;
-    float fuzz = p->hit * (1.2f + p->k2 * 0.8f);
-    int32_t it = pv_irnd(topY), ib = pv_irnd(botY), im = pv_irnd(midY);
+    float wireBuzz = (p->k3 > 0.05f && p->hit > 0.01f) ? (p->hit * (0.7f + p->k3 * 2.2f)) : 0.0f;
+    float fuzz = p->hit * (1.1f + p->k2 * 0.75f);
+    int32_t icx = pv_irnd(cx), xL = pv_irnd(cx - rx), xR = pv_irnd(cx + rx);
+    int32_t plateL = icx - 38, plateR = icx + 32; /* 6 px wide brass end-plates */
     int16_t topX[N_RIM], topYpts[N_RIM], botFX[N_HALF + 1], botFY[N_HALF + 1];
-    /* K4 SYNTH subtly tints only the vibrating snare wires & head ripples; shell & hardware stay warm gold/grey */
+    /* K4 SYNTH subtly tints only the vibrating snare wires & head ripples; shell & hardware stay Flare orange/grey */
     uint16_t cW  = pv_tint_green(PV_W_C, p->k4);
     uint16_t cY  = pv_tint_green(PV_Y,   p->k4);
     uint16_t cYD = pv_tint_green(PV_YD,  p->k4);
     uint16_t cYF = pv_tint_green(PV_YF,  p->k4);
     uint16_t cD  = pv_tint_green(PV_D,   p->k4);
     uint16_t rimCol, silCol;
+    uint8_t prev_aa = pv_aa_on;
     int w, i, nRings;
+
+    pv_aa_on = 1u;
 
     for (i = 0; i < N_RIM; i++) {
         float a = (float)i * (FM_TWO_PI / (float)N_RIM);
-        topX[i] = (int16_t)pv_irnd(PV_CX + pv_cos(a) * rx);
+        topX[i] = (int16_t)pv_irnd(cx + pv_cos(a) * rx);
         topYpts[i] = (int16_t)pv_irnd(topY + pv_sin(a) * ry);
     }
     for (i = 0; i <= N_HALF; i++) {
         float a = (float)i * (FM_PI / (float)N_HALF);
-        botFX[i] = (int16_t)pv_irnd(PV_CX + pv_cos(a) * rx);
+        botFX[i] = (int16_t)pv_irnd(cx + pv_cos(a) * rx);
         botFY[i] = (int16_t)pv_irnd(botY + pv_sin(a) * ry);
     }
 
@@ -1861,58 +1871,60 @@ static void pv_snare(const pv_ctx_t *p)
     /* 2. Crisp transparent 3D cylinder: faint rear bottom ellipse */
     silCol = p->hit > 0.40f ? PV_Y : PV_GR;
     rimCol = (p->hit > 0.30f) ? PV_W_C : PV_Y;
-    pv_ell(PV_CX, botY, rx, ry, PV_L, 0);
+    pv_ell(cx, botY, rx, ry, PV_L, 0);
 
-    /* 3. Coiled snare wire bed (tinted subtly green with K4 SYNTH) & twin brass end-plate attachments */
+    /* 3. Cleanly separated 6-wire coiled snare bed & twin brass end-plate attachments */
     {
-        int16_t xs[25];
-        float envW[25], coil[25];
-        float coilAmp = 0.55f + p->k3 * 0.55f;
+        int16_t xs[N_SEG + 1];
+        float envW[N_SEG + 1], coil[N_SEG + 1];
+        float wireX0 = (float)(plateL + 6);
+        float wireSpan = (float)(plateR - (plateL + 6));
+        float coilAmp = 0.42f + p->k3 * 0.36f;
         /* Snare attachment ribbons linking brass end-plates to the left butt plate & right strainer */
-        pv_line(52, ib - 3, 66, ib - 3, PV_YD); pv_line(52, ib + 3, 66, ib + 3, PV_YD);
-        pv_line(174, ib - 3, 188, ib - 3, PV_YD); pv_line(174, ib + 3, 188, ib + 3, PV_YD);
-        pv_fillbox(66, ib - 8, 7, 16, PV_YD, PV_Y);
-        pv_fillbox(167, ib - 8, 7, 16, PV_YD, PV_Y);
-        for (i = 0; i <= 24; i++) {
-            float u = (float)i * (1.0f / 24.0f);
-            xs[i] = (int16_t)pv_irnd(73.0f + u * 94.0f);
+        pv_line(xL, ib - 3, plateL, ib - 3, PV_YD); pv_line(xL, ib + 3, plateL, ib + 3, PV_YD);
+        pv_line(plateR + 6, ib - 3, xR, ib - 3, PV_YD); pv_line(plateR + 6, ib + 3, xR, ib + 3, PV_YD);
+        pv_fillbox(plateL, ib - 8, 6, 17, PV_YD, PV_Y);
+        pv_fillbox(plateR, ib - 8, 6, 17, PV_YD, PV_Y);
+        for (i = 0; i <= N_SEG; i++) {
+            float u = (float)i * (1.0f / (float)N_SEG);
+            xs[i] = (int16_t)pv_irnd(wireX0 + u * wireSpan);
             envW[i] = pv_sin(u * FM_PI) * wireBuzz;
-            coil[i] = pv_sin(u * FM_TWO_PI * 12.0f) * coilAmp;
+            coil[i] = pv_sin(u * FM_TWO_PI * 10.0f) * coilAmp;
         }
-        for (w = 0; w < 10; w++) {
-            float wy = botY - 7.0f + (float)w * 1.55f;
-            int16_t ys[25], gy[25];
+        for (w = 0; w < N_WIRES; w++) {
+            float wy = botY - 6.75f + (float)w * 2.70f;
+            int16_t ys[N_SEG + 1], gy[N_SEG + 1];
             uint16_t wCol = (p->k3 < 0.08f) ? cD
                           : ((p->hit > 0.30f || (p->k3 > 0.70f && (w & 1) == 0)) ? cW : (p->k3 > 0.35f ? cY : cYD));
-            float wPh = p->t * (36.0f + (float)w * 4.3f) + (float)w * 1.3f;
-            float wStep = FM_TWO_PI * (1.0f + p->k3 * 2.5f) * (1.0f / 24.0f);
-            for (i = 0; i <= 24; i++) {
+            float wPh = p->t * (34.0f + (float)w * 5.1f) + (float)w * 1.4f;
+            float wStep = FM_TWO_PI * (1.0f + p->k3 * 2.4f) * (1.0f / (float)N_SEG);
+            for (i = 0; i <= N_SEG; i++) {
                 float vib = (wireBuzz > 0.0f) ? (pv_sin(wPh + (float)i * wStep) * envW[i]) : 0.0f;
                 ys[i] = (int16_t)pv_irnd(wy + coil[i] + vib);
-                gy[i] = (int16_t)pv_irnd(wy + coil[i] - vib * 0.85f);
+                gy[i] = (int16_t)pv_irnd(wy + coil[i] - vib * 0.80f);
             }
-            if (wireBuzz > 0.8f) pv_poly(xs, gy, 25, cYF, 0);
-            pv_poly(xs, ys, 25, wCol, 0);
+            if (wireBuzz > 0.75f) pv_poly(xs, gy, N_SEG + 1, cYF, 0);
+            pv_poly(xs, ys, N_SEG + 1, wCol, 0);
         }
     }
 
     /* 4. Crisp front cylinder walls + flanged bottom counterhoop (double lip) */
-    pv_poly_off(botFX, botFY, N_HALF + 1, 0, -4, PV_D, 0);
+    pv_poly_off(botFX, botFY, N_HALF + 1, 0, -3, PV_D, 0);
     pv_poly(botFX, botFY, N_HALF + 1, silCol, 0);
-    pv_line(52, it, 52, ib, silCol);
-    pv_line(188, it, 188, ib, silCol);
+    pv_line(xL, it, xL, ib, silCol);
+    pv_line(xR, it, xR, ib, silCol);
 
     /* 5. Left butt plate + sculpted side throw-off strainer & lever */
-    pv_fillbox(48, im - 6, 4, 12, PV_BG, PV_YD);
-    pv_fillbox(187, im - 9, 6, 18, PV_BG, PV_Y);
-    pv_line(190, im - 7, 190, im + 7, PV_YD);
-    pv_linef(193.0f, midY, 193.0f + pv_cos(la) * 16.0f, midY + pv_sin(la) * 16.0f, PV_W_C);
-    pv_circ(193.0f + pv_cos(la) * 16.0f, midY + pv_sin(la) * 16.0f, 1.4f, PV_Y, 1);
+    pv_fillbox(xL - 4, im - 5, 4, 11, PV_BG, PV_YD);
+    pv_fillbox(xR - 1, im - 8, 6, 17, PV_BG, PV_Y);
+    pv_line(xR + 2, im - 6, xR + 2, im + 6, PV_YD);
+    pv_linef((float)(xR + 5), midY, (float)(xR + 5) + pv_cos(la) * 14.0f, midY + pv_sin(la) * 14.0f, PV_W_C);
+    pv_circ((float)(xR + 5) + pv_cos(la) * 14.0f, midY + pv_sin(la) * 14.0f, 1.4f, PV_Y, 1);
 
     /* 6. Flanged 3D top counterhoop + crisp opaque batter head skin + note-triggered ripple waves */
-    pv_poly_off(botFX, botFY, N_HALF + 1, 0, pv_irnd(topY - botY) + 4, PV_YD, 0);
+    pv_poly_off(botFX, botFY, N_HALF + 1, 0, pv_irnd(topY - botY) + 3, PV_YD, 0);
     pv_fill_poly(topX, topYpts, N_RIM, PV_BG, rimCol);
-    pv_ell(PV_CX, topY, rx - 3.5f, ry - 1.5f, p->hit > 0.45f ? PV_Y : PV_D, 0);
+    pv_ell(cx, topY, rx - 3.5f, ry - 1.5f, p->hit > 0.45f ? PV_Y : PV_D, 0);
     nRings = 1 + pv_irnd(p->k2 * 3.0f);
     {
         float dur = 0.32f + p->k2 * 0.58f;
@@ -1923,11 +1935,13 @@ static void pv_snare(const pv_ctx_t *p)
                 float ph = age / dur, ip = 1.0f - ph;
                 float sc = 0.08f + (1.0f - ip * ip) * maxSc;
                 uint16_t rCol = ph < 0.22f ? cW : (ph < 0.58f ? cY : (ph < 0.84f ? cYD : PV_L));
-                pv_ell(PV_CX, topY, rx * sc, ry * sc, rCol, 0);
+                pv_ell(cx, topY, rx * sc, ry * sc, rCol, 0);
             }
         }
     }
-    if (p->hit > 0.15f) pv_ell(PV_CX, topY, 10.0f + p->k1 * 12.0f, 3.2f + p->k1 * 3.2f, cW, 0);
+    if (p->hit > 0.15f) pv_ell(cx, topY, 8.5f + p->k1 * 10.0f, 2.8f + p->k1 * 2.8f, cW, 0);
+
+    pv_aa_on = prev_aa;
 }
 
 /* ==================================================== 14. PLAITY HI-HAT === */

@@ -23,11 +23,22 @@ extern fx_viz_t g_fviz;
 
 void fx_init(void);
 void fx_reset(void);
+void fx_note_seed(float note_f);
 const void *fx_sap_state_ptr(void);
 const void *fx_cloudy_buf_ptr(void);
 const fx_bd_grain_t *fx_beads_grains_ptr(int *out_count, int *out_last);
 
-/* Core 2 block processor: Send Bus A + Send Bus B + 2x Oversampled Analog Drive + Sidechain Comp -> stereo out */
+/* Exact Crescent FX parameter unit/label helpers (shared by fx.c DSP and app.c UI) */
+#define FX_BEADS_DELAY_K 0.97f
+int         fx_hybrid_is_sync(float k1);
+const char *fx_hybrid_sync_name(float k1);
+float       fx_hybrid_time_s(float k1, float bpm, float min_s, float max_s);
+float       fx_beads_max_s(uint8_t qual);
+float       fx_beads_size_s(float k2, int *is_rev);
+int         fx_density_is_note(float k3);
+float       fx_density_hz(float k3);
+
+/* Core 2 block processor: Send Bus A + Send Bus B + Analog Drive + Sidechain Comp -> stereo out */
 void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
                       const float *dry_l, const float *dry_r,
                       const float *send_a_l, const float *send_a_r,

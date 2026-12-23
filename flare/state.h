@@ -69,24 +69,24 @@ static const char *const MCH_SHORT[N_MCH] = {
 };
 
 static const char *const MCH_K_LABELS[N_MCH][4] = {
-    /* DRYAD     */ { "COUPLE", "DRIVE",  "DAMP",   "SHAPE"  },
+    /* DRYAD     */ { "COUPLE", "DRIVE",  "RATIO",  "FILTER" },
     /* LXR CYM   */ { "RATIO1", "RATIO2", "METAL",  "SHIM"   },
     /* LXR DRUM  */ { "SWEEP",  "FM AMT", "FM RAT", "CLICK"  },
     /* LXR FM    */ { "RATIO",  "INDEX",  "SWEEP",  "SNAP"   },
     /* LXR SNARE */ { "SNAP",   "TONE",   "BODY",   "WIRE"   },
-    /* PL BD     */ { "SHARP",  "DECAY",  "TONE",   "AUX"    },
-    /* PL FM     */ { "RATIO",  "INDEX",  "FDBK",   "SUB"    },
-    /* PL HH     */ { "METAL",  "TONE",   "DECAY",  "RING"   },
-    /* PL MODAL  */ { "STRUCT", "BRIGHT", "DAMP",   "MALLET" },
-    /* PL NOISE  */ { "CLOCK",  "TONE",   "RESO",   "DUAL"   },
-    /* PL SD     */ { "SNAP",   "TONE",   "DECAY",  "AUX"    },
-    /* PL VA     */ { "DETUNE", "SHAPE",  "PW",     "SYNC"   },
-    /* RAINS     */ { "DAMP",   "SIZE",   "SPLASH", "DENS"   },
+    /* PL BD     */ { "BRIGHT", "DECAY",  "ATTACK", "SYNTH"  },
+    /* PL FM     */ { "INDEX",  "FDBK",   "RATIO",  "SUB"    },
+    /* PL HH     */ { "HPF",    "DECAY",  "NOISE",  "RING"   },
+    /* PL MODAL  */ { "BRIGHT", "DECAY",  "MATRL",  "MALLET" },
+    /* PL NOISE  */ { "CLOCK",  "RESO",   "FILTER", "BANDS"  },
+    /* PL SD     */ { "TONE",   "DECAY",  "SNAP",   "SYNTH"  },
+    /* PL VA     */ { "WAVE 1", "WAVE 2", "DETUNE", "RAW"    },
+    /* RAINS     */ { "TONE",   "PITCH",  "SCATR",  "FLOW"   },
     /* RIFTIA    */ { "CENTR",  "SHAPE",  "TUNING", "DETUNE" },
     /* RINGY     */ { "STRUCT", "BRIGHT", "DAMP",   "POS"    },
     /* SAMPLE    */ { "TUNE",   "START",  "DECAY",  "SHIM"   },
     /* SWARMZ    */ { "SHAPE",  "SPREAD", "TUNING", "XMOD"   },
-    /* TRYAD     */ { "COUPLE", "DRIVE",  "DAMP",   "MORPH"  },
+    /* TRYAD     */ { "COUPLE", "DRIVE",  "RATIO",  "FILTER" },
 };
 
 /* 18 Riftia / Swarmz tuning world short names (matches Crescent 1:1) */
@@ -182,6 +182,17 @@ enum {
 static const char *const FXA_NAMES[N_FXA] = {
     "BEADY", "CLOUDY", "PING PONG", "SAP", "TAPE DLY", "TRYAD"
 };
+
+/* FX1 sub-modes (strictly alphabetical, exact Crescent sets) */
+enum { BEADY_QUAL_COLD = 0, BEADY_QUAL_SCORCH, BEADY_QUAL_SUNNY, BEADY_QUAL_TAPE, N_BEADY_QUAL };
+static const char *const BEADY_QUAL_NAMES[N_BEADY_QUAL] = { "COLD", "SCORCH", "SUNNY", "TAPE" };
+
+enum { CLD_SUB_GRAN = 0, CLD_SUB_LOOP, CLD_SUB_STRETCH, N_CLD_SUB };
+static const char *const CLD_SUB_NAMES[N_CLD_SUB] = { "GRANULAR", "LOOP", "STRETCH" };
+
+enum { SAP_SUB_BURL = 0, SAP_SUB_CONE, SAP_SUB_LATEX, SAP_SUB_SLICE, SAP_SUB_WOUND, N_SAP_SUB };
+static const char *const SAP_SUB_NAMES[N_SAP_SUB] = { "BURL", "CONE", "LATEX", "SLICE", "WOUND" };
+enum { SAP_LATEX = 0, SAP_WOUND, SAP_CONE, SAP_SLICE, SAP_BURL }; /* lib/fx_sap.h DSP mode IDs */
 
 /* FX2 Send Bus B (Reverb) modes (alphabetical) */
 enum { FXB_DARK = 0, FXB_HALL, FXB_PLATE, FXB_ROOM, N_FXB };
@@ -340,14 +351,16 @@ typedef struct {
 typedef struct {
     /* FX1 Send Bus A */
     uint8_t fx1_algo;    /* FXA_* */
-    uint8_t fx1_sub;     /* quality / mode */
+    uint8_t fx1_sub;     /* quality / mode / morph (0..100 for TRYAD) */
     uint8_t fx1_k[4];    /* 0..100 */
-    uint8_t fx1_p2[4];   /* Page 2 (Tape Delay: speed, width, freeze, wow) */
+    uint8_t fx1_p2[4];   /* Page 2 (Tape: speed/width/freeze/tone; Beady: pitch/fb/rnd/freeze; Cloudy: pitch/smear/stereo/freeze; Tryad: cycle/...) */
+    uint8_t fx1_tone;    /* Tape Delay KA TONE (0..100, default 62) */
     uint8_t fx1_ret;     /* 0..100 return level */
     uint8_t fx1_muted;
     /* FX2 Send Bus B (Reverb) */
     uint8_t fx2_algo;    /* FXB_* */
-    uint8_t fx2_k[4];    /* decay, damp, diffuse, tone */
+    uint8_t fx2_k[4];    /* decay, lo_damp, hi_damp, diffuse */
+    uint8_t fx2_width;   /* 0..100 -> 0..200% stereo width (default 50 = 100%) */
     uint8_t fx2_ret;     /* 0..100 return level */
     uint8_t fx2_muted;
     /* Master Bus (Analog Drive + Sidechain Comp) */
@@ -554,14 +567,16 @@ static inline void flare_load_factory(pattern_t *p, int idx)
     }
     p->bus_len[0] = 16; p->bus_len[1] = 16; p->bus_len[2] = 16;
 
-    /* Default FX & Master: Beady Tape Send A + Hall Reverb Send B + Tube Drive + T1 Sidechain */
+    /* Default FX & Master: Crescent Tape Delay Send A + Clouds Reverb Send B + Tube Drive + T1 Sidechain */
     p->fx.fx1_algo = FXA_TAPE_DLY;
     p->fx.fx1_sub = 0;
-    p->fx.fx1_k[0] = 38; p->fx.fx1_k[1] = 56; p->fx.fx1_k[2] = 45; p->fx.fx1_k[3] = 55;
-    p->fx.fx1_p2[0] = 50; p->fx.fx1_p2[1] = 72; p->fx.fx1_p2[2] = 0; p->fx.fx1_p2[3] = 28;
+    p->fx.fx1_k[0] = 34; p->fx.fx1_k[1] = 56; p->fx.fx1_k[2] = 22; p->fx.fx1_k[3] = 35;
+    p->fx.fx1_p2[0] = 50; p->fx.fx1_p2[1] = 75; p->fx.fx1_p2[2] = 0; p->fx.fx1_p2[3] = 62;
+    p->fx.fx1_tone = 62;
     p->fx.fx1_ret = 72;
     p->fx.fx2_algo = FXB_PLATE;
-    p->fx.fx2_k[0] = 58; p->fx.fx2_k[1] = 38; p->fx.fx2_k[2] = 65; p->fx.fx2_k[3] = 55;
+    p->fx.fx2_k[0] = 58; p->fx.fx2_k[1] = 22; p->fx.fx2_k[2] = 35; p->fx.fx2_k[3] = 65;
+    p->fx.fx2_width = 58;
     p->fx.fx2_ret = 60;
     p->fx.mst_drv_type = MDRV_TUBE;
     p->fx.mst_drive = 28;
@@ -591,8 +606,8 @@ static inline void flare_load_factory(pattern_t *p, int idx)
     p->trk[4].k[0] = 50; p->trk[4].k[1] = 0; p->trk[4].k[2] = 84; p->trk[4].k[3] = 62;
     p->trk[4].choke = 1; p->trk[4].pan = 24; p->trk[4].send_a = 26; p->trk[4].send_b = 38; p->trk[4].level = 70;
 
-    track_set_default(&p->trk[5], MCH_RAINS, 2, 62); /* Metal/Glass Rains */
-    p->trk[5].k[0] = 40; p->trk[5].k[1] = 55; p->trk[5].k[2] = 62; p->trk[5].k[3] = 35;
+    track_set_default(&p->trk[5], MCH_RAINS, 50, 62); /* Crystal Rains (BODY=50%, TONE/PITCH/SCATR/FLOW) */
+    p->trk[5].k[0] = 58; p->trk[5].k[1] = 50; p->trk[5].k[2] = 48; p->trk[5].k[3] = 42;
     p->trk[5].pan = -26; p->trk[5].send_a = 50; p->trk[5].send_b = 45; p->trk[5].level = 64;
 
     track_set_default(&p->trk[6], MCH_DRYAD, 0, 36);
@@ -626,7 +641,9 @@ static inline void flare_load_factory(pattern_t *p, int idx)
     } else if (idx == 1) {
         memcpy(p->name, "SILKY JAZZ", 11);
         p->fx.fx1_algo = FXA_BEADY;
-        p->fx.fx1_k[0] = 44; p->fx.fx1_k[1] = 38; p->fx.fx1_k[2] = 62; p->fx.fx1_k[3] = 48;
+        p->fx.fx1_sub = BEADY_QUAL_TAPE;
+        p->fx.fx1_k[0] = 44; p->fx.fx1_k[1] = 62; p->fx.fx1_k[2] = 68; p->fx.fx1_k[3] = 52;
+        p->fx.fx1_p2[0] = 50; p->fx.fx1_p2[1] = 35; p->fx.fx1_p2[2] = 50; p->fx.fx1_p2[3] = 0;
         p->trk[4].sub = 1; /* JAZZ RIDE */
         p->trk[3].sub = 5; /* AC H-OPEN */
         p->trk[2].machine = MCH_SAMPLE; p->trk[2].sub = 6; /* AC RIM */
@@ -644,8 +661,9 @@ static inline void flare_load_factory(pattern_t *p, int idx)
         p->trk[3].sub = 7; /* 909 CHH */
         p->trk[4].sub = 8; /* 909 OHH */
         p->trk[5].machine = MCH_LXR_CYM; p->trk[5].k[0] = 64; p->trk[5].k[1] = 78; p->trk[5].k[2] = 72;
-        p->trk[6].machine = MCH_PL_VA; p->trk[6].cutoff = 42; p->trk[6].reso = 68; p->trk[6].bark_mode = BARK_SCURVE; p->trk[6].drive = 72;
-        p->trk[7].machine = MCH_TRYAD; p->trk[7].base_note = 48;
+        p->trk[6].machine = MCH_PL_VA; p->trk[6].k[0] = 55; p->trk[6].k[1] = 45; p->trk[6].k[2] = 18; p->trk[6].k[3] = 20;
+        p->trk[6].cutoff = 42; p->trk[6].reso = 68; p->trk[6].bark_mode = BARK_SCURVE; p->trk[6].drive = 72;
+        p->trk[7].machine = MCH_TRYAD; p->trk[7].sub = 30; p->trk[7].base_note = 48;
         p->fx.mst_drive = 52; p->fx.mst_thresh = 54;
         for (i = 0; i < 16; i += 4) step_put(p, 0, (uint8_t)i, 124, 34);
         step_put(p, 1, 4, 116, 46); step_put(p, 1, 12, 118, 46);
@@ -659,13 +677,17 @@ static inline void flare_load_factory(pattern_t *p, int idx)
     } else {
         memcpy(p->name, "DRIFT RAIN", 11);
         p->fx.fx1_algo = FXA_CLOUDY;
-        p->fx.fx1_k[0] = 48; p->fx.fx1_k[1] = 62; p->fx.fx1_k[2] = 58; p->fx.fx1_k[3] = 55;
-        p->fx.fx2_algo = FXB_DARK; p->fx.fx2_k[0] = 76;
-        p->trk[0].machine = MCH_PL_BD; p->trk[0].k[0] = 40; p->trk[0].k[1] = 68;
-        p->trk[1].machine = MCH_PL_NOISE; p->trk[1].decay = 35; p->trk[1].send_a = 62;
+        p->fx.fx1_sub = CLD_SUB_STRETCH;
+        p->fx.fx1_k[0] = 48; p->fx.fx1_k[1] = 62; p->fx.fx1_k[2] = 55; p->fx.fx1_k[3] = 58;
+        p->fx.fx1_p2[0] = 50; p->fx.fx1_p2[1] = 45; p->fx.fx1_p2[2] = 75; p->fx.fx1_p2[3] = 0;
+        p->fx.fx2_algo = FXB_DARK; p->fx.fx2_k[0] = 76; p->fx.fx2_k[2] = 65;
+        p->trk[0].machine = MCH_PL_BD; p->trk[0].k[0] = 45; p->trk[0].k[1] = 65; p->trk[0].k[2] = 35; p->trk[0].k[3] = 25;
+        p->trk[1].machine = MCH_PL_NOISE; p->trk[1].k[0] = 60; p->trk[1].k[1] = 42; p->trk[1].k[2] = 65; p->trk[1].k[3] = 30;
+        p->trk[1].decay = 35; p->trk[1].send_a = 62;
         p->trk[4].sub = 3; /* SIZZLE CR */
-        p->trk[6].machine = MCH_RIFTIA; p->trk[6].base_note = 45;
-        p->trk[7].machine = MCH_PL_MODAL; p->trk[7].base_note = 57;
+        p->trk[6].machine = MCH_RIFTIA; p->trk[6].sub = 25; p->trk[6].base_note = 45;
+        p->trk[7].machine = MCH_PL_MODAL; p->trk[7].k[0] = 52; p->trk[7].k[1] = 58; p->trk[7].k[2] = 35; p->trk[7].k[3] = 18;
+        p->trk[7].base_note = 57;
         step_put(p, 0, 0, 110, 36); step_put(p, 0, 9, 98, 36);
         step_put(p, 1, 6, 84, 52); step_put(p, 1, 14, 90, 56);
         step_put(p, 4, 0, 82, 60); step_put(p, 4, 10, 72, 60);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 the Flare project */
 #include "voice.h"
+#include "fx.h"
 #include "plat.h"
 #include "lxr_dsp.h"
 #include "fastmath.h"
@@ -374,6 +375,7 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     r->note_f = r->pitch_cur;
     g_vviz.note[trk] = r->note_f;
     g_vviz.trig_cnt[trk]++;
+    fx_note_seed(target_note);
     r->vel = fl_clamp(vel01, 0.05f, 1.0f);
     r->gate = 1;
     r->sounding = 1;
@@ -448,19 +450,19 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
         osc_swarmz_set_params((osc_swarmz_t *)r->eng, k0, k1, k2, k3, 0.5f, sub01);
         osc_swarmz_note_on((osc_swarmz_t *)r->eng, r->note_f);
     } else if (r->cur_mch == MCH_RAINS) {
-        osc_rains_set_params((osc_rains_t *)r->eng, k0, k1, k2, k3, 0.7f, (float)(eff_sub % 5u) * 0.25f);
+        osc_rains_set_params((osc_rains_t *)r->eng, k0, k1, k2, k3, 0.78f, sub01);
         osc_rains_trigger((osc_rains_t *)r->eng, r->note_f);
     } else if (r->cur_mch == MCH_DRYAD) {
-        dryad_set_params((dryad_t *)r->eng, k0, k1, k2, k3, 0.25f, (float)(eff_sub % 5u) * 0.25f);
+        dryad_set_params((dryad_t *)r->eng, k0, k1, k2, k3, 0.25f, sub01);
         dryad_trigger((dryad_t *)r->eng, r->note_f, r->vel);
     } else if (r->cur_mch == MCH_TRYAD) {
-        tryad_set_params((tryad_t *)r->eng, k0, k1, k2, k3, 0.25f, k3);
+        tryad_set_params((tryad_t *)r->eng, k0, k1, k2, k3, 0.25f, sub01);
         tryad_trigger((tryad_t *)r->eng, r->note_f, r->vel);
     } else if (r->cur_mch == MCH_RINGY) {
         rings_voice_set_params(r->eng, k0, k1, k2, k3);
         rings_voice_note_on(r->eng, r->note_f, r->vel);
     } else if (mch_is_plaits(r->cur_mch)) {
-        plaits_voice_set_params(r->eng, k1, k2, k0);
+        plaits_voice_set_params(r->eng, k0, k1, k2);
         plaits_voice_note_on(r->eng, r->note_f);
     }
 }
@@ -1113,7 +1115,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         } else if (r->cur_mch == MCH_RAINS) {
             osc_rains_t *rn = (osc_rains_t *)r->eng;
             uint32_t off = 0u;
-            osc_rains_set_params(rn, k0, k1, k2, k3, 0.7f, (float)(sub % 5u) * 0.25f);
+            osc_rains_set_params(rn, k0, k1, k2, k3, 0.78f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
             if (pitch_live) osc_rains_set_note(rn, eff_note);
             while (off < n) {
                 uint32_t ch = n - off;
@@ -1123,12 +1125,12 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             }
         } else if (r->cur_mch == MCH_DRYAD) {
             dryad_t *dr = (dryad_t *)r->eng;
-            dryad_set_params(dr, k0, k1, k2, k3, 0.25f, (float)(sub % 5u) * 0.25f);
+            dryad_set_params(dr, k0, k1, k2, k3, 0.25f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
             if (pitch_live) dryad_set_note(dr, eff_note);
             dryad_render_osc(dr, v_tmp, n, 44100.0f);
         } else if (r->cur_mch == MCH_TRYAD) {
             tryad_t *tr = (tryad_t *)r->eng;
-            tryad_set_params(tr, k0, k1, k2, k3, 0.25f, k3);
+            tryad_set_params(tr, k0, k1, k2, k3, 0.25f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
             if (pitch_live) tryad_set_note(tr, eff_note);
             tryad_render_osc(tr, v_tmp, n, 44100.0f);
         } else if (r->cur_mch == MCH_RINGY) {
@@ -1142,7 +1144,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
                 off += ch;
             }
         } else if (mch_is_plaits(r->cur_mch)) {
-            plaits_voice_set_params(r->eng, k1, k2, k0);
+            plaits_voice_set_params(r->eng, k0, k1, k2);
             if (pitch_live) plaits_voice_set_note(r->eng, eff_note);
             uint32_t off = 0u;
             while (off < n) {

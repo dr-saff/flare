@@ -232,15 +232,56 @@ wait 40
 expect step0_on 1
 expect step0_plock 1
 
-# Send A (b8), Send B Reverb (b9), MASTER (b10)
+# Send A (b8): Tape Delay P1/P2, Tryad, Beady P1/P2, Cloudy, Ping Pong, Sap; Send B Reverb (b9); MASTER (b10)
 tapkey b8
 wait 60
 expect track 8
 expect screen 7
+expect fx1_algo 4
 shot flare_fx1.png
+tapkey b8
+wait 40
+expect fx1_page 1
+shot flare_fx1_tape_p2.png
+tapkey b8
+wait 40
+expect fx1_page 0
+turn PRESET 1
+wait 1050
+expect fx1_algo 5
+wait 120
+expect nan_cnt 0
+shot flare_fx1_tryad.png
+turn PRESET 1
+wait 1050
+expect fx1_algo 0
+wait 120
+expect nan_cnt 0
+shot flare_fx1_beady.png
+turn PRESET 1
+wait 1050
+expect fx1_algo 1
+wait 120
+expect nan_cnt 0
+shot flare_fx1_cloudy.png
+turn PRESET 1
+wait 1050
+expect fx1_algo 2
+wait 120
+expect nan_cnt 0
+turn PRESET 1
+wait 1050
+expect fx1_algo 3
+wait 120
+expect nan_cnt 0
+shot flare_fx1_sap.png
+turn PRESET 1
+wait 1050
+expect fx1_algo 4
 tapkey b9
 wait 60
 expect track 9
+expect nan_cnt 0
 shot flare_fx2.png
 tapkey b10
 wait 60

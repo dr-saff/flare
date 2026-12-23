@@ -1,0 +1,264 @@
+# Flare User Manual
+
+**Flare** is an Elektron-inspired 8-track drum machine and groovebox firmware for the **M-VAVE FM-1** (sibling to [Crescent](https://github.com/dr-saff/crescent)), by **Dr. Saff**. Like Crescent, Flare uses a zero-shift modal UI — one button per screen, live visualizations, and always-visible performance dials (`SELECT` and `ALGORITHM` stacked on the left above `K1`–`K4`).
+
+![Flare Home mixer screen](img/home.png)
+
+---
+
+## Navigation & Core Controls
+
+| Control | Role |
+| --- | --- |
+| **Screen buttons** (`HOME`, `EDIT`, `ENV`, `SEL`, `FX`, `LFO`, `ARP`, `SEQ`, `GLO`) | Switch screens (the active screen's button stays lit bright): `HOME` = 8-track Mixer, `EDIT` = Track Machine, `ENV` = Amp Envelope & Choke, `SEL` = Filter & Glide, `FX` = Per-track Insert `BARK` (Page 1 ↔ Page 2), `LFO` = Per-track LFO, `ARP` = `TRIG` Step & P-Lock Editor, `SEQ` = Polyrhythmic Sequencer Overview, `GLO` = Global Settings & Performance Monitor |
+| **16 White Keys** | **Elektron 16-step sequencer** for the active track or bus (`T1`–`T8`, `FX1`, `FX2`, `MST`): tap to toggle a trig on/off; **hold any white step key and turn any knob** to Parameter-Lock that parameter on that step; hold a white step key and tap **`HOME`** to clear all P-locks on that step |
+| **11 Black Keys** | **8 free monophonic voice tracks (`T1`–`T8`) + 3 busses (`FX1`, `FX2`, `MST`)**: black keys `1–8` select (and audition/mute) tracks `T1`–`T8`; black keys `9–11` open **Send Bus A (`FX1`)**, **Send Bus B (`FX2` Reverb)**, and the **Master Bus (`MST`)**; tapping black key `9` (`FX1`) a second time while on `FX1` toggles **Page 1 ↔ Page 2** on `BEADY`, `CLOUDY`, `TAPE DLY`, and `TRYAD` |
+| **`HOME`** (second tap while on `HOME`) | Cycles Analog Rytm black-key modes: **`PLAY`** (select + audition track), **`SEL`** (select track silently without triggering), and **`MUTE`** (toggle track/bus mutes — black key LEDs show unmuted channels and `HOME` blinks) |
+| **`PRESET`** | Picks the active screen's primary machine, filter type, Bark mode, LFO shape, FX algorithm, or pattern slot from a full-height alphabetical list (inert on `HOME` — pattern loading/switching happens only on `SAVE`) |
+| **`SELECT` (top-left dial)** | Always-visible top-left dial directly above `ALGORITHM`: `HOME` Swing, `EDIT` Pitch (`-24..+24 st`), `ENV` Curve, `SEL` Key Tracking, `FX` Ring Mod Mix, `LFO` Destination list, `ARP`/`TRIG` Note (track or held step), `SEQ` Length, `FX1`/`FX2` Return level, `MST` Sidechain Source, `SAVE` Default Template |
+| **`ALGORITHM` (mid-left dial)** | Always-visible middle-left dial directly above `K1`: `HOME` Tempo, `EDIT` Sample / Ringy Model / Body / Morph / Mod / Twist / Decay, `ENV` Choke Group, `SEL` Glide (Portamento), `FX` Pre/Post Filter Route, `LFO` Free/Sync, `ARP`/`TRIG` Note Length, `SEQ` Clock Divider, `FX1` Sub-mode / Quality / Morph / Tone, `FX2` Stereo Width, `MST` Bus On/Bypass, `SAVE` Bank Jump |
+| **`K1`–`K4`** | Main performance knobs for the current screen (always P-lockable while holding any white step key) |
+| **`OCT-` / `OCT+`** | Step between pattern pages **`1/8..8/8`** (up to **128 steps** per lane; pressing `OCT+` past the current lane length automatically extends that lane in 16-step increments) |
+| **`PLAY`** | Starts / stops the pattern transport |
+| **`REC`** | Toggles **Live Record** — while `PLAY` and `REC` are active in `PLAY` mode, tapping black keys `1–8` records trigs directly into the running sequence |
+| **`SAVE`** (short tap) | Opens the **`PATTERNS`** browser (`00 INIT PATCH` + 16 OTA-safe flash pattern slots); while on `PATTERNS`, stores / confirms / commits rename |
+| **`SAVE`** (hold `≥ 450 ms`) | Glitch-free **Quick-Save** of the current Working Pattern to flash |
+| **`HOME` + `SAVE`** | **Quick-Restore** from the last saved working pattern without losing your current screen |
+
+---
+
+## The 27-Key Elektron Workflow
+
+Flare repurposes the FM-1's 27-key keyboard into a tactile hardware groovebox surface:
+
+- **11 Black Keys = 8 Voice Tracks + 3 Busses:**
+  - Keys `1–8` select **Tracks `T1`–`T8`**. Every track is completely free — you can load any of Flare's 18 drum, sample, or synth machines on any track.
+  - Key `9` opens **`FX1` (Send Bus A)**, Key `10` opens **`FX2` (Send Bus B — Reverb)**, and Key `11` opens **`MST` (Master Drive & Sidechain Compressor)**.
+  - Tap **`HOME`** while already on `HOME` to cycle between **`PLAY`** (select + trigger), **`SEL`** (select silently), and **`MUTE`** (instant live performance mutes for all 8 tracks, FX1, FX2, and Master Bypass).
+- **16 White Keys = 128-Step Parameter-Lock Sequencer:**
+  - Each of the 11 lanes (`T1`–`T8`, `FX1`, `FX2`, `MST`) has its own independent sequence length (`1–128` steps), paged in groups of 16 via **`OCT-` / `OCT+`**.
+  - **Tap** a white key to toggle a step on or off (step LEDs mirror active trigs and invert as the playhead passes).
+  - **Hold any white key + turn any knob** on any screen (`EDIT`, `ENV`, `SEL`, `FX`, `LFO`, `ARP`, `HOME`, `FX1`, `FX2`, `MST`) to create an instant **Parameter Lock** (the locked dial lights **Solar Yellow** while the step is held; locked steps show a black center square on `TRIG`). Up to **1024 sparse P-locks** can be active across a pattern, including P-locks on the `FX1`, `FX2`, and `MST` bus lanes.
+  - **Hold a white key + tap `HOME`** to clear all P-locks on that step cleanly (`LOCK CLR`).
+
+---
+
+## Screens
+
+### HOME — 8-Track Mixer & Performance Modes
+![Flare Home mixer screen](img/home.png)
+
+Shows live peak and level bars for all 8 tracks (`T1`–`T8`) with 2-letter machine tags, active pattern badge (`P01..P16` or `P00` for `INIT PATCH`), and current black-key mode (`PLAY`, `SEL`, or `MUTE`).
+- **`SELECT` (`SWING`):** Global swing (`50%–75%`).
+- **`ALGORITHM` (`TEMPO`):** Global tempo (`40–240 BPM`).
+- **`K1`–`K4` (for selected track, all P-lockable):** `LEVEL` (`0–100%`), `PAN` (`-50..C..+50`), `SEND A` (`0–100%` into `FX1`), `SEND B` (`0–100%` into `FX2` Reverb).
+- Tap **`HOME`** again while on `HOME` to cycle black-key modes **`PLAY` → `SEL` → `MUTE`**.
+
+---
+
+### EDIT — Track Machines (18 Engines)
+![Plaits Snare Drum](img/edit_snare.png)
+![Rains droplet synthesizer](img/edit_rains.png)
+![Swarmz oscillator](img/edit_swarmz.png)
+![Sample machine Flat Ride](img/edit_sample.png)
+
+`PRESET` picks any of **18 monophonic machines** alphabetically for the active track (`T1`–`T8`); `SELECT` sets **`PITCH`** (`-24..+24 st`, P-lockable); `ALGORITHM` selects the machine's sub-instrument, model, material morph, mod/twist, or quick **`DECAY`**; `K1`–`K4` control the machine's four primary parameters (all P-lockable and aligned with Crescent's parameter names and DSP):
+
+- **LXR-02 Drum DSP (`LXR CYM`, `LXR DRUM`, `LXR FM`, `LXR SNARE`):** Ported from Erica Synths / Sonic Potions LXR-02 drum synthesis:
+  - **`LXR CYM`:** Metallic 6-oscillator cymbal/hat generator (`RATIO1`, `RATIO2`, `METAL`, `SHIM`; `ALGORITHM` `DECAY`).
+  - **`LXR DRUM`:** Punchy pitch-swept analog/FM kick & tom (`SWEEP`, `FM AMT`, `FM RAT`, `CLICK`; `ALGORITHM` `DECAY`).
+  - **`LXR FM`:** 2-operator percussive FM voice (`RATIO`, `INDEX`, `SWEEP`, `SNAP`; `ALGORITHM` `DECAY`).
+  - **`LXR SNARE`:** Dual-body resonant snare with noise burst (`SNAP`, `TONE`, `BODY`, `WIRE`; `ALGORITHM` `DECAY`).
+- **`SAMPLE` (44.1 kHz 4-Bit IMA-ADPCM Factory Bank, CC0):** 12 full-bandwidth rides, hats, crashes, rimshots, and claps streamed directly from resource flash with zero SRAM copy (`ALGORITHM` `SMPL` picks the sample slot, P-lockable for sample-flipping on any step!; `K1` `TUNE` `-12..+12 st`, `K2` `START`, `K3` `DECAY`, `K4` `SHIM` high-shelf air boost):
+  1. `FLAT RIDE` (1.55 s) — Virtuosity Drums silky jazz flat ride
+  2. `JAZZ RIDE` (1.45 s) — Virtuosity Drums warm jazz ride
+  3. `RIDE BELL` (1.10 s) — Virtuosity Drums cutting ride bell
+  4. `SIZZLE CR` (1.35 s) — Virtuosity Drums sizzle crash
+  5. `AC CHH` (0.22 s) — Virtuosity Drums acoustic closed hi-hat
+  6. `AC H-OPEN` (0.55 s) — Virtuosity Drums acoustic half-open hi-hat
+  7. `AC RIM` (0.25 s) — Virtuosity Drums acoustic cross-stick rimshot
+  8. `909 CHH` (0.18 s) — Classic 909 closed hi-hat
+  9. `909 OHH` (0.55 s) — Classic 909 open hi-hat
+  10. `909 RIDE` (0.95 s) — Classic 909 ride cymbal
+  11. `909 CRASH` (0.95 s) — Classic 909 crash cymbal
+  12. `909 CLAP` (0.32 s) — Classic 909 handclap
+- **Crescent Original Engines (`DRYAD`, `RAINS`, `RIFTIA`, `SWARMZ`, `TRYAD`):**
+  - **`DRYAD`:** Two coupled physical-modeling resonators driven into mutual feedback and asymmetric analogue overdrive (`COUPLE`, `DRIVE`, `RATIO`, `FILTER`; `ALGORITHM` `MORPH` across 15 cross-material pairs from `WOOD` / `SKIN` / `METAL` / `REED` / `TWIN-T`, P-lockable).
+  - **`RAINS`:** Stochastic multi-material droplet synthesizer (`TONE`, `PITCH`, `SCATR`, `FLOW`; `ALGORITHM` `BODY` continuous morph across `ICE`, `METAL`, `CRYSTAL`, `GLASS`, `WOOD`, P-lockable).
+  - **`RIFTIA`:** 16-partial additive synthesizer across **18 tuning worlds** (`12-TET`, `JUST`, `PYTHAG`, `MEANTN`, `MINOR`, `FIFTHS`, `WHOLE`, `DIMIN`, `CHROM`, `J.CHRM`, `GOURD`, `PELOG`, `SLENDR`, `OASIS`, `BOHLEN`, `CHLDNI`, `PRIME`, `GOLDEN`) with `CENTR`, `SHAPE`, `TUNING`, `DETUNE`, and `ALGORITHM` `TWIST` (P-lockable).
+  - **`SWARMZ`:** Detuned swarm oscillator across the same 18 tuning worlds (`SHAPE`, `SPREAD`, `TUNING`, `XMOD`; `ALGORITHM` `MOD` cross-mod/topology, P-lockable).
+  - **`TRYAD`:** Three coupled resonators in an equilateral feedback triangle with asymmetric analogue overdrive (`COUPLE`, `DRIVE`, `RATIO` across 11 voicings `SUB5..2OCT`, `FILTER`; `ALGORITHM` `MORPH` across 17 3-body material triples, P-lockable).
+- **`RINGY` (Mutable Instruments Rings):** Physical-modeling resonator synth (`ALGORITHM` picks `FM VOICE`, `MODAL`, `STRING`, or `SYMPATH` alphabetically; `K1`–`K4` control `STRUCT` / `CHORD` / `RATIO`, `BRIGHT`, `DAMP`, and `POS` / `FDBK`, following MI Rings `DAMP` polarity `0%` short/damped → `100%` long/open ring).
+- **Curated Plaits (`PL BD`, `PL FM`, `PL HH`, `PL MODAL`, `PL NOISE`, `PL SD`, `PL VA`):** Vendored Mutable Instruments Plaits v1.2 DSP with Crescent's exact parameter mappings, labels, and bespoke visuals:
+  - **`PL BD`:** Analog/synthetic bass drum (`BRIGHT`, `DECAY`, `ATTACK`, `SYNTH`).
+  - **`PL FM`:** 2-op FM voice (`INDEX`, `FDBK`, `RATIO`, `SUB`).
+  - **`PL HH`:** Metallic/noise hi-hat (`HPF`, `DECAY`, `NOISE`, `RING`).
+  - **`PL MODAL`:** Modal mallet resonator (`BRIGHT`, `DECAY`, `MATRL`, `MALLET`).
+  - **`PL NOISE`:** Variable-clock filtered noise (`CLOCK`, `RESO`, `FILTER`, `BANDS`).
+  - **`PL SD`:** Analog/synthetic snare drum (`TONE`, `DECAY`, `SNAP`, `SYNTH`) with native 1:1 transparent 3D snare animation.
+  - **`PL VA`:** Dual virtual-analog oscillators (`WAVE 1`, `WAVE 2`, `DETUNE`, `RAW`).
+
+---
+
+### ENV — Per-Track Amp Envelope & Choke Groups
+![Flare Amp Envelope screen](img/env.png)
+
+- **`PRESET`:** Switches envelope mode alphabetically between **`AD`**, **`AHD`**, and **`GATE`** (sustained by `TRIG` `N.LEN`).
+- **`SELECT` (`CURVE`):** Morphs envelope curvature continuously from **`EXP`** through **`LIN`** to **`LOG`**.
+- **`ALGORITHM` (`CHOKE`):** Assigns the track to a choke group (`OFF`, `G1`, `G2`) — triggering any track in `G1` or `G2` immediately cuts off any other sounding track in the same group (ideal for closed/open hi-hats and rides).
+- **`K1`–`K4` (all P-lockable):** `ATTACK`, `HOLD`, `DECAY`, and `LEVEL`.
+
+---
+
+### SEL — 6-Mode Self-Oscillating Filter & Portamento
+![Flare Filter screen](img/flt.png)
+
+Runs Crescent's exact `filter_multi` DSP with closed-form `|H(jω)|` frequency response display and screaming self-oscillation:
+- **`PRESET`:** Picks filter mode alphabetically: **`BP 12`**, **`COMB`**, **`HP 12`**, **`LP 12`**, **`LP 24`**, or **`NOTCH`**.
+- **`SELECT` (`KEYTRK`):** Filter keyboard/pitch tracking (`0–100%`).
+- **`ALGORITHM` (`GLIDE`):** Per-track exponential **Portamento / Glide** (`OFF`, `5 ms – 1.5 s`, P-lockable) across every machine.
+- **`K1`–`K4` (all P-lockable):**
+  - `K1` **`CUTOFF`** (`20 Hz – 18 kHz`).
+  - `K2` **`RESO`** (becomes bipolar **`FDBK`** `-100%..+100%` on `COMB` and bipolar **`Q`** `-100%..+100%` on `NOTCH`; pushes into self-oscillation at high settings).
+  - `K3` **`F ENV`** (bipolar filter envelope depth `-50..+50`).
+  - `K4` **`F DEC`** (filter envelope decay `0–100%`).
+
+---
+
+### FX — Per-Track Insert FX (`BARK` Distortion + Ring Mod)
+![Flare per-track Bark screen](img/bark.png)
+
+Every track has its own dedicated Crescent **`BARK`** 2-page distortion & ring-modulator insert processor. Tap **`FX`** a second time while on `FX` to flip **`1/2` (Drive/Crush) ↔ `2/2 RM` (Ring Mod)**:
+- **`PRESET`:** Picks distortion character alphabetically: **`BYPASS`**, **`CRUSH`** (bitcrusher), **`DRYAD`** (asymmetric triode + West-Coast wavefold + rail sag), **`FOLD`** (foldback), **`FUZZ`** (Crescent filter fuzz), **`HARD`** (hard clip), **`S-CURVE`**, **`SHRED`**, **`TRI`** (tri clip), or **`TUBE`** (Crescent hot asymmetric analog triode).
+- **`SELECT` (`RM MIX`):** Series Ring Modulator dry/wet (`0%` = zero-CPU bypass; P-lockable).
+- **`ALGORITHM` (`ROUTE`):** Places `BARK` **`PRE`** or **`POST`** the track's filter.
+- **Page 1 (`1/2`, all P-lockable):** `K1` `DRIVE` (`RATE` on `CRUSH`), `K2` `LEVEL`, `K3` `BIAS` (`FOLD` on `DRYAD`, `BITS` on `CRUSH`), `K4` `TONE` (`LP` / `FLAT` / `HP`).
+- **Page 2 (`2/2 RM`):** `K1` `RM FRQ` (`20 Hz – 4 kHz`), `K2` `RM WAV` (`SIN` / `TRI` / `SQR`), `K3` `RM ORD` (`PRE` RM→Drive / `POST` Drive→RM), `K4` `DRIVE` (P-lockable).
+
+---
+
+### LFO — Per-Track Modulator
+![Flare LFO screen](img/lfo.png)
+
+Each track has an independent LFO with live waveform & moving phase indicator (plus live yellow modulation dots on the modulated target dial):
+- **`PRESET`:** Picks shape alphabetically: **`EXP`**, **`RAMP`**, **`S&H`**, **`SAW`**, **`SIN`**, **`SQR`**, or **`TRI`**.
+- **`SELECT` (`DEST`):** Opens the alphabetical destination picker (`NONE`, `BARK`, `EDIT K1`–`K4`, `ENV DEC`, `FLT CUT`, `FLT RES`, `MIX LVL`, `MIX PAN`, `MIX SA`, `MIX SB`, `PITCH`).
+- **`ALGORITHM` (`SYNC`):** Switches between **`FREE`** rate and tempo-locked **`SYNC`** divisions (`4B`, `2B`, `1B`, `1/2`, `1/4`, `1/8`, `1/16`, `1/32`).
+- **`K1`–`K4`:** `RATE` (P-lockable), `MODE` (`FREE`, `HOLD`, `ONE`, `TRIG`), `PHASE` (`0–100%`), and bipolar `DEPTH` (`-100%..+100%`, P-lockable).
+
+---
+
+### ARP — `TRIG` Step & Parameter-Lock Editor
+![Flare TRIG step editor](img/trig.png)
+
+Displays a clean Digitakt-style 4×4 step grid for the active page of the selected track or bus (`T1`–`T8`, `FX1`, `FX2`, `MST`), with orange active steps, yellow live playhead, black center dots on P-locked steps, and a white outline around any held step key. Use **`OCT-` / `OCT+`** to switch pages (`1/8..8/8`).
+- **`SELECT` (`NOTE`):** Sets the track's base MIDI note (`C0..C8`), or — while **holding a white step key** — P-locks a custom melodic note for that step!
+- **`ALGORITHM` (`N.LEN`):** Sets note/gate length (`TRIG` one-shot drum, `1/8`, `1/4`, `1/2`, `3/4`, `1`, `1.5`, `2`, `3`, `4`, `6`, `8`, `12`, `16`, `32`, `64` steps, or `INF` latched; P-lockable per step).
+- **`K1`–`K4` (edit while holding any white step key):**
+  - `K1` **`PROB`:** Per-step trig probability & Elektron conditions (`100%`, `90%`, `75%`, `50%`, `25%`, `10%`, `1:2`, `2:2`, `1:4`, `2:4`, `3:4`, `4:4`, `FILL`, `!FILL`).
+  - `K2` **`MICRO`:** Signed microtiming nudge (`-7..+7`).
+  - `K3` **`RETRIG`:** Step ratchet / roll (`1x`, `2x`, `3x`, `4x`).
+  - `K4` **`VEL`:** Step velocity (`1–127`).
+
+---
+
+### SEQ — Polyrhythmic Sequencer Overview
+![Flare SEQ polyrhythmic overview](img/seq.png)
+
+Shows all 8 tracks' independent step lengths and live playhead positions side by side for instant polyrhythms (foundation for upcoming Euclidean and Turing sequencer modes):
+- **`PRESET`:** Sequencer mode (`STEP`).
+- **`SELECT` (`LEN`) / `K1` (`LENGTH`):** Independent lane length (`1–128` steps) for the selected track or bus (`T1`–`T8`, `FX1`, `FX2`, `MST`).
+- **`ALGORITHM` (`DIV`):** Per-track clock divider (`1/4x`, `1/2x`, `1x`, `2x`).
+- **`K2`–`K4`:** Global `TEMPO` (`40–240 BPM`), global `SWING` (`50%–75%`), and active step `PAGE`.
+
+---
+
+### Send Busses & Master (`FX1` / `FX2` / `MST` — Black Keys 9–11)
+![FX1 Tape Delay](img/fx1_tape.png)
+![FX1 Beady granular](img/fx1_beady.png)
+![FX2 Clouds Reverb](img/fx2_reverb.png)
+![Master Drive and Sidechain Compressor](img/master.png)
+
+All stereo send effects and master bus processing run on **Core 2**, and every `K1`–`K4` parameter on Page 1 can be **P-locked step by step** on the `FX1`, `FX2`, and `MST` sequencer lanes!
+
+#### `FX1` (Black Key 9) — Send Bus A
+Uses Crescent's exact DSP, hybrid sync/free delay timing (`< 50%` tempo-synced divisions, `≥ 50%` free `ms`), live note seeding (`fx_note_seed`), and visuals. **`SELECT`** controls Bus A **`RET`** (return level). Tap black key 9 (`FX1`) a second time to toggle **`1/2` ↔ `2/2`** on `BEADY`, `CLOUDY`, `TAPE DLY`, and `TRYAD`:
+- **`BEADY`** (`ALGORITHM` `QUAL`: `COLD` / `SCORCH` 8-bit µ-law + wow/flutter / `SUNNY` / `TAPE`):
+  - **P1:** `TIME` (hybrid sync/free), `SIZE` (reverse grains → forward grains → smooth pitched stereo **`DELAY`** at `≥ 97%`), `DENS` (regular / **`NOTE`** noon grain seeding / random), `SHAPE`.
+  - **P2:** `PITCH` (`-24..+24 st`), `FDBK`, bipolar `RND` attenurandomizer, `FREEZ` (`OFF`/`ON`).
+- **`CLOUDY`** (`ALGORITHM` `MODE`: `GRANULAR` / `LOOP` / `STRETCH`):
+  - **P1:** `POS` (or hybrid `TIME` in `LOOP`), `SIZE`, `DENS` (with `NOTE` seeding in `GRANULAR`) / `FDBK` (`LOOP` & `STRETCH`), `TEXTUR`.
+  - **P2:** `PITCH` (`-24..+24 st`), `SMEAR`, `STERO`, `FREEZ` (`OFF`/`ON`).
+- **`PING PONG`:** Hybrid sync/free `TIME`, `FDBK`, `WIDTH`, `TONE` (`ALGORITHM` toggles `BUS ON/MUTE`).
+- **`SAP`** (`ALGORITHM` `MODE`: `BURL`, `CONE`, `LATEX`, `SLICE`, `WOUND`): Crescent's 5-mode botanical phase/chorus hybrid FX with exact per-mode knob labels (`BURL`: `SPIN / VORTEX / MORPH / WHIP`; `CONE`: `FREQ / INDEX / BIAS / WAVE`; `LATEX`: `CENTER / SELF-PM / X-FM / DAMP`; `SLICE`: `CHAOS / DRIFT / STARVE / SPUTTR`; `WOUND`: `CENTER / GHOST / RESO / RATE`).
+- **`TAPE DLY`:** Reel-to-reel stereo tape delay (`ALGORITHM` `TONE`):
+  - **P1:** `TIME` (hybrid sync/free with tape slew), `FDBK` (`0–110%`), `WEAR` (hiss, crackle, dropouts, dual wow/flutter), `DRIVE` (`0–+22 dB` asymmetric bias saturation).
+  - **P2:** `SPEED` (varispeed `-24..+24 st`), `WIDTH`, `FREEZ` (`OFF`/`ON` lossless loop), `TONE`.
+- **`TRYAD`:** Stereo triple coupled feedback resonator tracking played track pitch (`ALGORITHM` continuous `MORPH`):
+  - **P1:** `COUPLE`, `DRIVE`, `RATIO` (`SUB5..2OCT`), `FILTER`.
+  - **P2:** `CYCLE` (`OFF` / `HOLD`).
+
+#### `FX2` (Black Key 10) — Send Bus B (Clouds Reverb)
+Stereo Mutable Instruments Clouds Reverb with Crescent's full parameter set:
+- **`PRESET`:** Reverb character (`DARK`, `HALL`, `PLATE`, `ROOM`).
+- **`SELECT` (`RET`):** Send B return level (`0–100%`).
+- **`ALGORITHM` (`WIDTH`):** Stereo width (`0–200%`).
+- **`K1`–`K4` (P-lockable on `FX2` lane):** `DECAY`, `LO DMP` (wet low-cut), `HI DMP`, and `DIFFUS`.
+
+#### `MST` (Black Key 11) — Master Drive & Sidechain Compressor
+2× oversampled analog master saturation feeding a stereo sidechain bus compressor with live transfer curve, compression knee, and gain-reduction meter:
+- **`PRESET`:** Analog drive curve (`HARD`, `TAPE`, `TUBE`, `WARM`).
+- **`SELECT` (`SC SRC`):** Sidechain detector source (`OFF`, `HPF` internal high-pass bus, `T1`, `T1+T2`, `T2`).
+- **`ALGORITHM` (`BUS`):** `ON` / `BYP` master bus bypass.
+- **`K1`–`K4` (P-lockable on `MST` lane):** `DRIVE`, `THRESH` (`0..-36 dB`), `REL` (`25–425 ms`), and parallel `MIX` (`0–100%`).
+
+---
+
+### SAVE — 16-Slot Pattern Bank, `00 INIT PATCH` & Quick-Save
+![Flare Patterns bank browser](img/patterns.png)
+
+Short-tap **`SAVE`** from any screen to open the **`PATTERNS`** browser (`00 INIT PATCH` + 16 OTA-safe flash slots). Flare automatically reloads your most recently loaded pattern on startup.
+
+- **Factory Grooves & Clean `INIT PATCH`:** Fresh units are pre-seeded with 4 showcase patterns in slots `01..04` (**`01 SOLAR DUB`**, **`02 SILKY JAZZ`**, **`03 LXR ACID`**, **`04 DRIFT RAIN`**). Slot **`00 INIT PATCH`** provides a clean blank 8-track starting kit with all steps cleared and **all FX sends (`SEND A` / `SEND B`) set to `0%`**.
+- **Direct Knob Controls (identical to Crescent):**
+  - `PRESET` or `K1` (`SLOT`): scroll `00 INIT PATCH` and `01..16`.
+  - `SELECT` (`TEMPLATE`): pick your default template slot (`00 INIT` or any occupied slot, marked `D`).
+  - `ALGORITHM`: jump in banks of 4 (`00`, `01`, `05`, `09`, `13`).
+  - `K2` (`LOAD`): turn **right** to load the highlighted pattern live; turn **left** to revert to the pattern you had before opening `PATTERNS`.
+  - `SAVE` tap: store the current pattern to the highlighted slot (stores immediately to an empty slot, or prompts `OVERWRITE NN? SAVE` if occupied).
+  - `K3` (`RENAME`): inline 12-character renamer (`K1` `POS`, `K2`/`PRESET` `CHAR`, `K3` `DEL`, `K4` `TRIM`, `SAVE` commits, any screen button cancels).
+  - `K4` (`NEW` on empty slots / `CLEAR` or `CANCEL` on occupied slots): turn **right** on an empty slot to start a fresh pattern from your default template (`D`), or turn **right** on an occupied slot to arm `CLEAR NN? SAVE` (turn **left** to cancel).
+- **Quick-Save & Quick-Restore:** Hold **`SAVE` (`≥ 450 ms`)** on any other screen to quick-save your working pattern to flash; press **`HOME` + `SAVE`** to restore it cleanly.
+
+---
+
+### GLO — Global Settings & Dual-Core Performance Monitor
+
+`PRESET` moves the cursor across 8 alphabetical global settings; turn `SELECT`, `ALGORITHM`, or `K1`–`K4` to edit:
+- **`CLOCK`:** `INT` (internal clock), `MIDI` (USB/TRS MIDI transport), or `TRS`.
+- **`LARGE UI`:** `OFF` / `ON` high-readability toggle.
+- **`MIDI CH`:** `OMNI` (MIDI channels `1–8` trigger tracks `T1–T8` directly; higher channels trigger the active track) or fixed channel `1–16` (triggers the active track).
+- **`PANIC`:** Turn to silence all active voices immediately.
+- **`PERF`:** Live dual-core telemetry shown below the list only while `PERF` is highlighted — separate Core 1 (`C1` / `PK1`) and Core 2 (`C2` / `PK2`) CPU load, `LATE` block counter, voice arena usage (`ARENA`), loaded sample count (`SMPL`), and firmware build hash (`FM1B_BUILD`). Turn `SELECT` or `K4` to reset peaks and late counter.
+- **`SWING`:** Global swing (`50%–75%`).
+- **`TEMPO`:** Global tempo (`40–240 BPM`).
+- **`VISUALS`:** `LIVE` / `STILL`.
+
+---
+
+## USB Audio & MIDI Control
+
+- **USB Audio Recording:** Connect over USB to record 44.1 kHz stereo audio directly from **`FLARE FM-1`** at full scale (independent of the `MASTER` volume knob). The internal speaker mutes automatically while USB audio is streaming; headphones remain live.
+- **MIDI Input & Transport:** Responds to MIDI **Start (`0xFA`)**, **Stop (`0xFC`)**, and **Continue (`0xFB`)**, plus pitched **Note-On** messages with velocity (`OMNI` maps MIDI channels `1–8` directly to tracks `T1`–`T8`; fixed channel `1–16` plays the currently selected track chromatically).
+
+---
+
+## Hardware Notes
+
+- **Power-On Speaker Clicks (Expected):** Hearing two brief clicks through the internal speaker when switching the FM-1 on — one immediately at the power switch and a second a fraction of a second later — is normal FM-1 hardware behavior. The first click is the speaker amplifier powering up on the supply rail, and the second is the external I2S DAC waking from power-down and biasing its analog output when I2S clocks start (Flare streams pure digital silence throughout boot, and the FM-1 board has no software-controlled speaker-amp mute pin).
+
+---
+
+## Rescue Mode
+
+If an update ever fails or locks up, **hold `OCT-` while switching the FM-1 on** to boot into update-only mode, then re-flash from the web installer or `tools/fm1_install.py`.

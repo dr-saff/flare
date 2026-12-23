@@ -317,7 +317,7 @@ def main(app, pkg, version, out, prev_dir=None, prev_site=None):
     # Public stable pages (index.html, img/, manual/, emu/, sampler/, presets/):
     # On unstable/dev publishes, preserve the live stable site from prev_site so experimental dev docs & emulator
     # never leak to the public landing/manual/emu URLs, and publish the dev emulator to emu-dev/ instead.
-    preserve_stable = is_unstable and prev_site is not None and (prev_site / "index.html").is_file()
+    preserve_stable = is_unstable and bool(numbered) and prev_site is not None and (prev_site / "index.html").is_file()
     manual = app / "docs" / "MANUAL.md"
     if preserve_stable:
         shutil.copy(prev_site / "index.html", out / "index.html")
@@ -409,9 +409,9 @@ def main(app, pkg, version, out, prev_dir=None, prev_site=None):
             hash_s = f" ({html_mod.escape(dev_hash)})" if dev_hash else ""
             banner = (
                 f'<!--EMU_DEV_BANNER--><p class="dev-banner"><strong>Latest dev build{hash_s}</strong> — '
-                f'experimental <code>dev</code> branch with upcoming features (Dryads &amp; Tryads, Costeria, '
-                f'Rains, Riftia, Parch, Step P-Locks). Switch back to <a href="../emu/">{html_mod.escape(stable_lbl)}</a> '
-                f'anytime, or <a href="../install-dev/">install dev on FM-1</a>.</p><!--/EMU_DEV_BANNER-->\n'
+                f'active <code>dev</code> branch preview (LXR-02 drums, 128-step P-locks, Bark, Beady, Cloudy, '
+                f'Sap, Tryad, Sidechain Comp). Read the <a href="../manual/">User Manual</a> or '
+                f'<a href="../install-dev/">install dev on FM-1</a>.</p><!--/EMU_DEV_BANNER-->\n'
             )
             txt = re.sub(r"<main>\s*", "<main>\n" + banner, txt, count=1)
         hp.write_text(txt, encoding="utf-8")

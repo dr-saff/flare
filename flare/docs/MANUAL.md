@@ -162,14 +162,19 @@ Displays a clean Digitakt-style 4×4 step grid for the active page of the select
 
 ---
 
-### SEQ — Polyrhythmic Sequencer Overview
+### SEQ — Sequencer (`EUCLID` & `STEP`)
+![Flare EUCLID circular polygon sequencer](img/euclid.png)
 ![Flare SEQ polyrhythmic overview](img/seq.png)
 
-Shows all 8 tracks' independent step lengths and live playhead positions side by side for instant polyrhythms (foundation for upcoming Euclidean and Turing sequencer modes):
-- **`PRESET`:** Sequencer mode (`STEP`).
-- **`SELECT` (`LEN`) / `K1` (`LENGTH`):** Independent lane length (`1–128` steps) for the selected track or bus (`T1`–`T8`, `FX1`, `FX2`, `MST`).
-- **`ALGORITHM` (`DIV`):** Per-track clock divider (`1/4x`, `1/2x`, `1x`, `2x`).
-- **`K2`–`K4`:** Global `TEMPO` (`40–240 BPM`), global `SWING` (`50%–75%`), and active step `PAGE`.
+`PRESET` switches each voice track (`T1`–`T8`) non-destructively between **`EUCLID`** and **`STEP`** (switching modes never erases your hand-programmed `STEP` trigs!). Both modes share **`SELECT` (`LEN`, `1–128` steps)** and **`ALGORITHM` (`DIV`, `1/4x`, `1/2x`, `1x`, `2x`)** on the left:
+
+- **`EUCLID` (Bjorklund / Euclidean Polyrhythm Generator):** Evenly distributes `PULSES` hits across `LEN` steps with a live antialiased circular polygon, nested accent ring, and rotating playhead spoke. Active Euclidean trigs mirror live onto the 16 white key LEDs and the `ARP`/`TRIG` 4×4 grid — and you can still **hold any white step key and turn any knob** to add per-step P-locks, custom melodic notes, microtiming, retrigs, or step conditions on top of a Euclidean groove!
+  - `K1` **`PULSES`** (`0..LEN`): Number of evenly spaced Euclidean hits (clamps automatically when `LEN` shrinks).
+  - `K2` **`ROTATE`** (`0..LEN-1`): Rotates the entire rhythm and polygon clockwise by `0..LEN-1` steps.
+  - `K3` **`ACCENT`** (`OFF`, `1..PULSES`): Nested Euclidean accent ring distributing high-velocity (`127`) accents evenly across the active pulses while ghosting unaccented pulses for instant groove.
+  - `K4` **`PROB`** (`0–100%`): Per-track trigger probability for organic rhythmic variation.
+- **`STEP` (Polyrhythmic Step Overview):** Shows all 8 tracks' independent step lengths and live playhead positions side by side for instant polyrhythms:
+  - `K1` **`LENGTH`** (`1–128` steps for the selected track or `FX1`/`FX2`/`MST` bus lane), `K2` **`TEMPO`** (`40–240 BPM`), `K3` **`SWING`** (`50%–75%`), `K4` **`PAGE`**.
 
 ---
 

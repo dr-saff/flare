@@ -211,14 +211,34 @@ expect step2_note 0
 tapkey w2
 wait 30
 
-# SEQ button -> Step Sequencer screen (SELECT edits sequence length)
+# SEQ button -> Step Sequencer screen (SELECT edits sequence length, PRESET switches EUCLID <-> STEP)
 tap SEQ
 wait 40
 expect screen 6
+expect seq_mode 1
 turn SELECT -16
 wait 40
 expect seq_len 16
 shot flare_seq.png
+# Switch to EUCLID mode (alphabetical index 0), dial E(5,16) rotated +2 with 2 accents and 90% prob
+turn PRESET -1
+wait 1100
+expect seq_mode 0
+turn K1 1
+turn K2 2
+turn K3 2
+turn K4 -5
+wait 200
+expect euc_pulses 5
+expect euc_rot 2
+expect euc_accent 2
+expect euc_prob 90
+expect nan_cnt 0
+shot flare_euclid.png
+# Switch back to STEP cleanly (non-destructive: STEP trigs preserved)
+turn PRESET 1
+wait 1100
+expect seq_mode 1
 
 # Elektron P-Lock: hold white key w0 on EDIT and turn K1
 tap EDIT

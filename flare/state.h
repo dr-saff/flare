@@ -165,9 +165,9 @@ static const char *const LDEST_NAMES[N_LDEST] = {
     "MIX SA", "MIX SB", "PITCH"
 };
 
-/* Sequencer modes (foundation for STEP / EUCLID / TURING) */
-enum { SEQM_STEP = 0, N_SEQM };
-static const char *const SEQM_NAMES[N_SEQM] = { "STEP" };
+/* Sequencer modes (strictly alphabetical; foundation for EUCLID / STEP / TURING) */
+enum { SEQM_EUCLID = 0, SEQM_STEP, N_SEQM };
+static const char *const SEQM_NAMES[N_SEQM] = { "EUCLID", "STEP" };
 
 /* FX1 Send Bus A algorithms (alphabetical) */
 enum {
@@ -341,11 +341,15 @@ typedef struct {
     uint8_t send_a;      /* 0..100 */
     uint8_t send_b;      /* 0..100 */
     uint8_t muted;       /* 0/1 */
-    uint8_t seq_mode;    /* SEQM_* (STEP now; EUCLID / TURING later) */
+    uint8_t seq_mode;    /* SEQM_* (EUCLID / STEP) */
     uint8_t seq_len;     /* 1..128 */
     uint8_t clk_div;     /* DIV_* */
     uint8_t note_len;    /* 0..N_NLEN-1 (0=TRIG, 1..15=steps, 16=INF) */
     uint8_t glide;       /* 0..100 (portamento time, OFF / 5ms..1.50s) */
+    uint8_t euc_pulses;  /* 0..128 Euclidean hits */
+    uint8_t euc_rot;     /* 0..127 Euclidean rotation offset (clockwise) */
+    uint8_t euc_accent;  /* 0..128 nested Euclidean accented hits */
+    uint8_t euc_prob;    /* 0..100 Euclidean trig probability (%) */
 } track_cfg_t;
 
 typedef struct {
@@ -542,6 +546,58 @@ static inline void track_set_default(track_cfg_t *t, uint8_t mch, uint8_t sub, u
     t->seq_mode = SEQM_STEP;
     t->seq_len = 16;
     t->clk_div = DIV_1_1;
+    t->euc_pulses = 4;
+    t->euc_rot = 0;
+    t->euc_accent = 0;
+    t->euc_prob = 100;
+}
+
+/* Exact O(1) Bjorklund / Euclidean rhythm predicate: k evenly distributed pulses over n steps,
+ * rotated clockwise (forward) by rot steps; always produces exactly min(k, n) hits with first hit at step rot. */
+static inline int euclid_step_on(uint8_t step, uint8_t len, uint8_t pulses, uint8_t rot)
+{
+    if (len == 0u || pulses == 0u) return 0;
+    if (pulses >= len) return 1;
+    {
+        uint32_t sr = ((uint32_t)step + (uint32_t)len - ((uint32_t)rot % (uint32_t)len)) % (uint32_t)len;
+        return ((sr * (uint32_t)pulses) % (uint32_t)len) < (uint32_t)pulses;
+    }
+}
+
+/* Ordinal index 0..min(pulses,len)-1 of a Euclidean hit (valid when euclid_step_on(...) == 1). */
+static inline uint8_t euclid_pulse_index(uint8_t step, uint8_t len, uint8_t pulses, uint8_t rot)
+{
+    if (len == 0u || pulses == 0u) return 0u;
+    {
+        uint32_t sr = ((uint32_t)step + (uint32_t)len - ((uint32_t)rot % (uint32_t)len)) % (uint32_t)len;
+        if (pulses >= len) return (uint8_t)sr;
+        return (uint8_t)((sr * (uint32_t)pulses) / (uint32_t)len);
+    }
+}
+
+/* Returns 1 if step is an accented Euclidean hit (nested Euclidean accent ring over active pulses). */
+static inline int euclid_step_accent(const track_cfg_t *t, uint8_t step)
+{
+    uint8_t len = t->seq_len > 0u ? t->seq_len : 16u;
+    uint8_t pul = t->euc_pulses > len ? len : t->euc_pulses;
+    if (t->euc_accent == 0u || !euclid_step_on(step, len, pul, t->euc_rot)) return 0;
+    {
+        uint8_t pidx = euclid_pulse_index(step, len, pul, t->euc_rot);
+        uint8_t acc = t->euc_accent > pul ? pul : t->euc_accent;
+        return euclid_step_on(pidx, pul, acc, 0u);
+    }
+}
+
+/* Unified trig query across STEP and EUCLID modes (used by sequencer, white-key LEDs, and TRIG screen). */
+static inline int lane_step_is_trig(const pattern_t *p, uint8_t lane, uint8_t step)
+{
+    if (lane >= N_BUS || step >= MAX_STEPS) return 0;
+    if (lane < N_TRACKS && p->trk[lane].seq_mode == SEQM_EUCLID) {
+        uint8_t len = p->trk[lane].seq_len > 0u ? p->trk[lane].seq_len : 16u;
+        if (step >= len) return 0;
+        return euclid_step_on(step, len, p->trk[lane].euc_pulses, p->trk[lane].euc_rot);
+    }
+    return (p->steps[lane][step].flags & SF_TRIG) != 0u;
 }
 
 static inline void step_put(pattern_t *p, uint8_t lane, uint8_t s, uint8_t vel, int8_t note)

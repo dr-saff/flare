@@ -255,7 +255,7 @@ static void show_toast(const char *msg)
 }
 
 /* ---------------------------------------------------------- Flash Save/Load --- */
-#define STATE_MAGIC 0x37544C46u /* "FLT7" */
+#define STATE_MAGIC 0x38544C46u /* "FLT8" */
 #define GLO_MAGIC   0x33474C46u /* "FLG3" */
 
 typedef struct {
@@ -453,12 +453,28 @@ static void seq_fire_step(void)
 
         uint8_t st_idx = trk_step[l] % len;
         const step_t *st = &pat.steps[l][st_idx];
-        if (st->flags & SF_TRIG) {
-            uint8_t cond = st->cond_micro & 0x0Fu;
-            if (cond_passes(cond, trk_bar_cnt[l])) {
+        int is_euc = (pat.trk[l].seq_mode == SEQM_EUCLID);
+        int do_trig = is_euc ? euclid_step_on(st_idx, len, pat.trk[l].euc_pulses, pat.trk[l].euc_rot)
+                             : ((st->flags & SF_TRIG) != 0u);
+        if (do_trig) {
+            int ok = 1;
+            if (is_euc && pat.trk[l].euc_prob < 100u) {
+                uint32_t r = seq_rng * 1664525u + 1013904223u;
+                seq_rng = r;
+                if (((r >> 16) % 100u) >= (uint32_t)pat.trk[l].euc_prob) ok = 0;
+            }
+            if (ok) {
+                uint8_t cond = st->cond_micro & 0x0Fu;
+                ok = cond_passes(cond, trk_bar_cnt[l]);
+            }
+            if (ok) {
                 float note = st->note > 0 ? (float)st->note : (float)pat.trk[l].base_note;
-                float vel = (float)st->vel * (1.0f / 127.0f);
-                if (st->flags & SF_ACCENT) vel = vel * 1.25f > 1.0f ? 1.0f : vel * 1.25f;
+                float vel = (float)(st->vel > 0u ? st->vel : 100u) * (1.0f / 127.0f);
+                if (is_euc && pat.trk[l].euc_accent > 0u) {
+                    vel = euclid_step_accent(&pat.trk[l], st_idx) ? 1.0f : (vel * 0.62f);
+                } else if (st->flags & SF_ACCENT) {
+                    vel = vel * 1.25f > 1.0f ? 1.0f : vel * 1.25f;
+                }
                 voice_trigger(l, &pat, note, vel, (int)st_idx);
             }
         }
@@ -1405,10 +1421,19 @@ static void handle_encoders(void)
             }
         }
     } else if (screen == SCR_SEQ) {
-        /* SEQ button -> Sequencer screen (STEP now, ready for EUCLID/TURING):
-         * PRESET=Seq Mode, ALGO=Clk Div, SELECT=Length, K1=Length(fast), K2=Tempo, K3=Swing, K4=Page */
-        if (e_pre != 0) {
-            tc->seq_mode = (uint8_t)((tc->seq_mode + N_SEQM + (e_pre > 0 ? 1 : -1)) % N_SEQM);
+        /* SEQ button -> Sequencer screen (EUCLID / STEP):
+         * PRESET=Seq Mode, ALGO=Clk Div, SELECT=Length.
+         *   EUCLID: K1=Pulses, K2=Rotate, K3=Accent, K4=Prob
+         *   STEP  : K1=Length, K2=Tempo,  K3=Swing,  K4=Page */
+        if (e_pre != 0 && sel_bus < N_TRACKS) {
+            track_cfg_t *st = &pat.trk[sel_bus];
+            st->seq_mode = (uint8_t)((st->seq_mode + N_SEQM + (e_pre > 0 ? 1 : -1)) % N_SEQM);
+            if (st->seq_mode == SEQM_EUCLID) {
+                uint8_t l = st->seq_len > 0u ? st->seq_len : 16u;
+                if (st->euc_pulses > l) st->euc_pulses = l;
+                if (st->euc_rot >= l) st->euc_rot = (uint8_t)(st->euc_rot % l);
+                if (st->euc_accent > st->euc_pulses) st->euc_accent = st->euc_pulses;
+            }
             touch_hot_list(HL_SEQ_MODE);
             dirty = 1u;
         }
@@ -1417,22 +1442,55 @@ static void handle_encoders(void)
             pat.trk[sel_bus].clk_div = (uint8_t)clamp((int32_t)pat.trk[sel_bus].clk_div + (e_alg > 0 ? 1 : -1), 0, N_DIV - 1);
             dirty = 1u;
         }
-        if (e_sel != 0 || e_k[0] != 0) {
-            int32_t d = e_sel ? e_sel : e_k[0];
-            dismiss_hot_list();
-            if (sel_bus < N_TRACKS)
-                pat.trk[sel_bus].seq_len = (uint8_t)clamp((int32_t)pat.trk[sel_bus].seq_len + d, 1, (int32_t)MAX_STEPS);
-            else
-                pat.bus_len[sel_bus - BUS_FX1] = (uint8_t)clamp((int32_t)pat.bus_len[sel_bus - BUS_FX1] + d, 1, (int32_t)MAX_STEPS);
-            clamp_step_page();
-            dirty = 1u;
-        }
-        if (e_k[1]) glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + e_k[1], 40, 240);
-        if (e_k[2]) glo.swing = (uint8_t)clamp((int32_t)glo.swing + e_k[2], 50, 75);
-        if (e_k[3]) {
-            uint8_t len = active_lane_len(sel_bus);
-            uint8_t maxp = len > 0u ? (uint8_t)((len - 1u) >> 4) : 0u;
-            step_page = (uint8_t)clamp((int32_t)step_page + (e_k[3] > 0 ? 1 : -1), 0, (int32_t)maxp);
+        {
+            int is_euc = (sel_bus < N_TRACKS && pat.trk[sel_bus].seq_mode == SEQM_EUCLID);
+            if (e_sel != 0 || (!is_euc && e_k[0] != 0)) {
+                int32_t d = e_sel ? e_sel : e_k[0];
+                dismiss_hot_list();
+                if (sel_bus < N_TRACKS) {
+                    track_cfg_t *st = &pat.trk[sel_bus];
+                    uint8_t nl = (uint8_t)clamp((int32_t)st->seq_len + d, 1, (int32_t)MAX_STEPS);
+                    st->seq_len = nl;
+                    if (st->euc_pulses > nl) st->euc_pulses = nl;
+                    if (st->euc_rot >= nl) st->euc_rot = (uint8_t)(nl - 1u);
+                    if (st->euc_accent > st->euc_pulses) st->euc_accent = st->euc_pulses;
+                } else {
+                    pat.bus_len[sel_bus - BUS_FX1] = (uint8_t)clamp((int32_t)pat.bus_len[sel_bus - BUS_FX1] + d, 1, (int32_t)MAX_STEPS);
+                }
+                clamp_step_page();
+                dirty = 1u;
+            }
+            if (is_euc) {
+                track_cfg_t *st = &pat.trk[sel_bus];
+                uint8_t l = st->seq_len > 0u ? st->seq_len : 16u;
+                if (e_k[0]) {
+                    st->euc_pulses = (uint8_t)clamp((int32_t)st->euc_pulses + e_k[0], 0, (int32_t)l);
+                    if (st->euc_accent > st->euc_pulses) st->euc_accent = st->euc_pulses;
+                    dirty = 1u;
+                }
+                if (e_k[1] && l > 1u) {
+                    int32_t nr = ((int32_t)st->euc_rot + e_k[1]) % (int32_t)l;
+                    if (nr < 0) nr += (int32_t)l;
+                    st->euc_rot = (uint8_t)nr;
+                    dirty = 1u;
+                }
+                if (e_k[2]) {
+                    st->euc_accent = (uint8_t)clamp((int32_t)st->euc_accent + e_k[2], 0, (int32_t)st->euc_pulses);
+                    dirty = 1u;
+                }
+                if (e_k[3]) {
+                    st->euc_prob = (uint8_t)clamp((int32_t)st->euc_prob + e_k[3] * 2, 0, 100);
+                    dirty = 1u;
+                }
+            } else {
+                if (e_k[1]) glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + e_k[1], 40, 240);
+                if (e_k[2]) glo.swing = (uint8_t)clamp((int32_t)glo.swing + e_k[2], 50, 75);
+                if (e_k[3]) {
+                    uint8_t len = active_lane_len(sel_bus);
+                    uint8_t maxp = len > 0u ? (uint8_t)((len - 1u) >> 4) : 0u;
+                    step_page = (uint8_t)clamp((int32_t)step_page + (e_k[3] > 0 ? 1 : -1), 0, (int32_t)maxp);
+                }
+            }
         }
     } else if (screen == SCR_FX) {
         if (sel_bus == BUS_FX2) {
@@ -1685,7 +1743,8 @@ static void handle_inputs(void)
             if (wi >= 0) {
                 int sidx = (int)step_page * 16 + wi;
                 if (held_step == sidx) {
-                    if (!held_step_plocked) {
+                    int is_euc = (sel_bus < N_TRACKS && pat.trk[sel_bus].seq_mode == SEQM_EUCLID);
+                    if (!held_step_plocked && !is_euc) {
                         step_t *st = &pat.steps[sel_bus][sidx];
                         if (st->flags & SF_TRIG) {
                             st->flags = 0u;
@@ -1747,7 +1806,7 @@ static void update_leds(void)
     uint8_t cur_prev = cur_s > 0u ? (uint8_t)(cur_s - 1u) : (uint8_t)(active_lane_len(sel_bus) - 1u);
     for (i = 0; i < 16; i++) {
         int sidx = (int)step_page * 16 + i;
-        int on = (pat.steps[sel_bus][sidx].flags & SF_TRIG) != 0u;
+        int on = lane_step_is_trig(&pat, sel_bus, (uint8_t)sidx);
         if (seq_running && sidx == (int)cur_prev) on = !on;
         if (on) k_led |= 1u << WHITE_KEYS[i];
     }
@@ -2739,7 +2798,9 @@ static void draw_screen_trig(void)
         int sidx = (int)step_page * 16 + s;
         int32_t x = 68 + (s & 3) * 42;
         int32_t y = 48 + (s >> 2) * 26;
-        int on = (sidx < (int)len) && ((pat.steps[sel_bus][sidx].flags & SF_TRIG) != 0u);
+        int on = (sidx < (int)len) && lane_step_is_trig(&pat, sel_bus, (uint8_t)sidx);
+        int is_acc = on && (sel_bus < N_TRACKS) && (pat.trk[sel_bus].seq_mode == SEQM_EUCLID) &&
+                     euclid_step_accent(&pat.trk[sel_bus], (uint8_t)sidx);
         int custom_note = (sel_bus < N_TRACKS) && (pat.steps[sel_bus][sidx].note > 0) &&
                           (pat.steps[sel_bus][sidx].note != (int8_t)pat.trk[sel_bus].base_note);
         int pl = on && (plock_step_has(&pat, sel_bus, (uint8_t)sidx) || custom_note);
@@ -2749,6 +2810,7 @@ static void draw_screen_trig(void)
             cv_rect(x, y, 36, 18, FL_YELLOW);
         } else if (on) {
             cv_rect(x, y, 36, 18, FL_ORANGE);
+            if (is_acc) outline(x, y, 36, 18, FL_YELLOW);
             if (pl) cv_rect(x + 15, y + 6, 6, 6, C_BLACK);
         } else {
             outline(x, y, 36, 18, sidx < (int)len ? C_DIM : C_LINE);
@@ -2774,8 +2836,9 @@ static void draw_screen_trig(void)
     draw_dial(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)st->vel / 127.0f,           0, "VEL",    v3,               hc);
 }
 
-/* SEQ button -> Sequencer screen (STEP mode now; holds Sequence Length, Clk Div, Tempo, Swing, Page;
- * clean foundation for Turing and Euclidean sequencers later!) */
+/* SEQ button -> Sequencer screen (EUCLID / STEP):
+ *   EUCLID: live AA circular Euclidean polygon + accent ring + playhead spoke; K1..K4 = PULSES/ROTATE/ACCENT/PROB
+ *   STEP  : 8-track polyrhythmic length overview; K1..K4 = LENGTH/TEMPO/SWING/PAGE */
 static void draw_screen_seq(void)
 {
     char badge[6], rtxt[12], vka[8], vks[8], v0[8], v1[8], v2[8], v3[8];
@@ -2789,13 +2852,120 @@ static void draw_screen_seq(void)
     uint8_t npages = (uint8_t)(((len > 0u ? len : 1u) + 15u) >> 4);
     uint8_t div = sel_bus < N_TRACKS ? pat.trk[sel_bus].clk_div : DIV_1_1;
     uint8_t sm  = sel_bus < N_TRACKS ? pat.trk[sel_bus].seq_mode : SEQM_STEP;
-    fmt_u_suf(len, " ST", rtxt);
-    draw_header(badge, SEQM_NAMES[sm < N_SEQM ? sm : 0], rtxt, FL_YELLOW);
+    int is_euc  = (sel_bus < N_TRACKS && sm == SEQM_EUCLID);
+
+    if (is_euc) {
+        const track_cfg_t *tc = &pat.trk[sel_bus];
+        uint8_t pul = tc->euc_pulses > len ? len : tc->euc_pulses;
+        char lb[6];
+        itoa_dec(pul, rtxt);
+        str_append(rtxt, "/");
+        itoa_dec(len, lb);
+        str_append(rtxt, lb);
+    } else {
+        fmt_u_suf(len, " ST", rtxt);
+    }
+    draw_header(badge, SEQM_NAMES[sm < N_SEQM ? sm : SEQM_STEP], rtxt, FL_YELLOW);
 
     str_set(vka, DIV_NAMES[div < N_DIV ? div : DIV_1_1]);
     itoa_dec(len, vks);
     draw_side_knobs("DIV", vka, (float)div / (float)(N_DIV - 1), 0, FL_ORANGE, LD_NONE,
                     "LEN", vks, (float)(len - 1u) / 127.0f, 0, FL_ORANGE, LD_NONE);
+
+    if (is_euc) {
+        const track_cfg_t *tc = &pat.trk[sel_bus];
+        uint8_t pul = tc->euc_pulses > len ? len : tc->euc_pulses;
+        uint8_t rot = len > 0u ? (uint8_t)(tc->euc_rot % len) : 0u;
+        uint8_t acc = tc->euc_accent > pul ? pul : tc->euc_accent;
+        const float cx = 149.0f, cy = 96.0f, rad = 52.0f;
+        uint8_t cur_s = trk_step[sel_bus] % len;
+        uint8_t cur_prev = cur_s > 0u ? (uint8_t)(cur_s - 1u) : (uint8_t)(len - 1u);
+        int i;
+
+        /* 1. Outer reference ring & 12-o'clock step-1 origin tick */
+        {
+            enum { RING_N = 48 };
+            float px = cx, py = cy - rad;
+            for (i = 1; i <= RING_N; i++) {
+                float a = -FM_PI * 0.5f + (float)i * (FM_TWO_PI / (float)RING_N);
+                float nx = cx + fm_cosf(a) * rad;
+                float ny = cy + fm_sinf(a) * rad;
+                cv_line_aa_clip(px, py, nx, ny, C_LINE, 1, 26, 174);
+                px = nx; py = ny;
+            }
+            cv_line((int32_t)cx, (int32_t)(cy - rad) - 5, (int32_t)cx, (int32_t)(cy - rad) - 2, C_GRAY);
+        }
+
+        /* 2. Euclidean inscribed polygon chords (orange) & nested accent chords (dim yellow) */
+        {
+            float fx = 0.0f, fy = 0.0f, lx = 0.0f, ly = 0.0f;
+            float afx = 0.0f, afy = 0.0f, alx = 0.0f, aly = 0.0f;
+            int n_hit = 0, n_acc = 0;
+            for (i = 0; i < (int)len; i++) {
+                if (!euclid_step_on((uint8_t)i, len, pul, rot)) continue;
+                float a = -FM_PI * 0.5f + (float)i * (FM_TWO_PI / (float)len);
+                float nx = cx + fm_cosf(a) * rad;
+                float ny = cy + fm_sinf(a) * rad;
+                if (n_hit == 0) { fx = nx; fy = ny; }
+                else cv_line_aa_clip(lx, ly, nx, ny, FL_ORANGE, 1, 26, 174);
+                lx = nx; ly = ny;
+                n_hit++;
+                if (acc > 0u && euclid_step_accent(tc, (uint8_t)i)) {
+                    if (n_acc == 0) { afx = nx; afy = ny; }
+                    else cv_line_aa_clip(alx, aly, nx, ny, FL_YELLOW_DIM, 1, 26, 174);
+                    alx = nx; aly = ny;
+                    n_acc++;
+                }
+            }
+            if (n_hit >= 2) cv_line_aa_clip(lx, ly, fx, fy, FL_ORANGE, 1, 26, 174);
+            else if (n_hit == 1) cv_line_aa_clip(cx, cy, fx, fy, FL_ORANGE_DIM, 1, 26, 174);
+            if (n_acc >= 3) cv_line_aa_clip(alx, aly, afx, afy, FL_YELLOW_DIM, 1, 26, 174);
+        }
+
+        /* 3. Live playhead radial spoke while playing */
+        if (seq_running) {
+            float a = -FM_PI * 0.5f + (float)cur_prev * (FM_TWO_PI / (float)len);
+            float hx = cx + fm_cosf(a) * rad;
+            float hy = cy + fm_sinf(a) * rad;
+            int hit_now = euclid_step_on(cur_prev, len, pul, rot);
+            cv_line_aa_clip(cx, cy, hx, hy, hit_now ? FL_YELLOW : C_GRAY, 1, 26, 174);
+        }
+
+        /* 4. Step nodes around the circumference (rest dots, orange hits, yellow-framed accents, playhead flash) */
+        for (i = 0; i < (int)len; i++) {
+            float a = -FM_PI * 0.5f + (float)i * (FM_TWO_PI / (float)len);
+            int32_t sx = (int32_t)(cx + fm_cosf(a) * rad + 0.5f);
+            int32_t sy = (int32_t)(cy + fm_sinf(a) * rad + 0.5f);
+            int hit = euclid_step_on((uint8_t)i, len, pul, rot);
+            int is_cur = seq_running && (i == (int)cur_prev);
+            if (is_cur) {
+                cv_rect(sx - 3, sy - 3, 7, 7, hit ? FL_WHITE : FL_YELLOW);
+            } else if (hit) {
+                int is_acc = (acc > 0u) && euclid_step_accent(tc, (uint8_t)i);
+                int has_pl = plock_step_has(&pat, sel_bus, (uint8_t)i);
+                if (is_acc) {
+                    cv_rect(sx - 3, sy - 3, 7, 7, FL_YELLOW);
+                    cv_rect(sx - 1, sy - 1, 3, 3, has_pl ? C_BLACK : FL_ORANGE);
+                } else {
+                    cv_rect(sx - 2, sy - 2, 5, 5, FL_ORANGE);
+                    if (has_pl) cv_rect(sx - 1, sy - 1, 3, 3, C_BLACK);
+                }
+            } else if (len <= 32u || (i & 1) == 0) {
+                cv_rect(sx - 1, sy - 1, 2, 2, C_DIM);
+            }
+        }
+        cv_rect((int32_t)cx - 1, (int32_t)cy - 1, 3, 3, C_GRAY);
+
+        itoa_dec(pul, v0);
+        if (rot == 0u) str_set(v1, "0"); else fmt_signed((int32_t)rot, "", v1);
+        if (acc == 0u) str_set(v2, "OFF"); else itoa_dec(acc, v2);
+        fmt_u_suf(tc->euc_prob, "%", v3);
+        draw_dial(KNOB_COL(0), KNOB_Y, KNOB_RAD, len > 0u ? (float)pul / (float)len : 0.0f, 0, "PULSES", v0, FL_ORANGE);
+        draw_dial(KNOB_COL(1), KNOB_Y, KNOB_RAD, len > 1u ? (float)rot / (float)(len - 1u) : 0.0f, 0, "ROTATE", v1, FL_ORANGE);
+        draw_dial(KNOB_COL(2), KNOB_Y, KNOB_RAD, pul > 0u ? (float)acc / (float)pul : 0.0f, 0, "ACCENT", v2, acc ? FL_YELLOW : FL_ORANGE);
+        draw_dial(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)tc->euc_prob * 0.01f, 0, "PROB", v3, FL_ORANGE);
+        return;
+    }
 
     /* Right viewport: 8-track polyrhythmic length & live playhead overview (x=68..232) */
     for (t = 0; t < N_TRACKS; t++) {
@@ -3572,6 +3742,11 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "playing"))     { *got = (int)seq_running; return 1; }
     if (fl_str_eq(what, "page"))        { *got = (int)step_page; return 1; }
     if (fl_str_eq(what, "seq_len"))     { *got = (int)active_lane_len(sel_bus); return 1; }
+    if (fl_str_eq(what, "seq_mode"))    { *got = (int)(sel_bus < N_TRACKS ? pat.trk[sel_bus].seq_mode : SEQM_STEP); return 1; }
+    if (fl_str_eq(what, "euc_pulses"))  { *got = (int)(sel_bus < N_TRACKS ? pat.trk[sel_bus].euc_pulses : 0); return 1; }
+    if (fl_str_eq(what, "euc_rot"))     { *got = (int)(sel_bus < N_TRACKS ? pat.trk[sel_bus].euc_rot : 0); return 1; }
+    if (fl_str_eq(what, "euc_accent"))  { *got = (int)(sel_bus < N_TRACKS ? pat.trk[sel_bus].euc_accent : 0); return 1; }
+    if (fl_str_eq(what, "euc_prob"))    { *got = (int)(sel_bus < N_TRACKS ? pat.trk[sel_bus].euc_prob : 0); return 1; }
     if (fl_str_eq(what, "samples"))     { *got = (int)g_sbank.count; return 1; }
     if (fl_str_eq(what, "tempo"))       { *got = (int)glo.tempo_bpm; return 1; }
     if (fl_str_eq(what, "muted0"))      { *got = (int)pat.trk[0].muted; return 1; }

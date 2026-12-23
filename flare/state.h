@@ -569,7 +569,8 @@ static inline void track_set_default(track_cfg_t *t, uint8_t mch, uint8_t sub, u
     t->env_mode = EMODE_AHD;
     t->atk = 0;
     t->hold = 0;
-    t->decay = 60;
+    t->decay = (mch == MCH_SAMPLE) ? 100 : 60;
+    if (mch == MCH_SAMPLE) { t->k[0] = 50; t->k[1] = 0; t->k[2] = 100; }
     t->env_curve = 50;
     t->choke = 0;
     t->flt_type = FLT_LP24;
@@ -823,6 +824,12 @@ static inline void flare_load_init(pattern_t *p)
         p->trk[i].reso = 0;
         p->trk[i].flt_env = 50;
         p->trk[i].env_curve = 50;
+        if (p->trk[i].machine == MCH_SAMPLE) {
+            p->trk[i].k[0] = 50;
+            p->trk[i].k[1] = 0;
+            p->trk[i].k[2] = 100;
+            p->trk[i].decay = 100;
+        }
     }
     memset(p->steps, 0, sizeof(p->steps));
     plock_clear_all(p);

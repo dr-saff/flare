@@ -1264,6 +1264,7 @@ static void handle_encoders(void)
         if (e_k[3]) edit_u8_lockable(last_trk, PL_SEND_B, &tc->send_b, e_k[3] * 2, 0, 100);
     } else if (screen == SCR_EDIT) {
         if (e_pre != 0) {
+            uint8_t prev_mch = tc->machine;
             if (tc->machine >= MCH_LXR_CYM && tc->machine <= MCH_LXR_SNARE) last_lxr_mch[last_trk] = tc->machine;
             else if (tc->machine >= MCH_PL_BD && tc->machine <= MCH_PL_VA)  last_plaits_mch[last_trk] = tc->machine;
             uint8_t fam = (uint8_t)((osc_family_of(tc->machine) + N_OSCFAM + (e_pre > 0 ? 1 : -1)) % N_OSCFAM);
@@ -1283,7 +1284,12 @@ static void handle_encoders(void)
             else if (tc->machine == MCH_RAINS && tc->sub > 100u) tc->sub = 50u;
             else if ((tc->machine == MCH_DRYAD || tc->machine == MCH_TRYAD) && tc->sub > 100u) tc->sub = 0u;
             else if (tc->machine == MCH_RINGY && tc->sub >= 4u) tc->sub = 0u;
-            else if (tc->machine == MCH_SAMPLE && tc->sub >= (g_sbank.count ? g_sbank.count : 12u)) tc->sub = 0u;
+            else if (tc->machine == MCH_SAMPLE) {
+                if (tc->sub >= (g_sbank.count ? g_sbank.count : 12u)) tc->sub = 0u;
+                if (prev_mch != MCH_SAMPLE) {
+                    tc->k[0] = 50; tc->k[1] = 0; tc->k[2] = 100; tc->decay = 100;
+                }
+            }
             ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
             touch_hot_list(HL_MCH);
             dirty = 1u;

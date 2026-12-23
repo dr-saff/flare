@@ -323,6 +323,7 @@ static int save_working_to_flash(int silent)
             }
         }
     }
+    if (backup_hold) return -1;
     h->n_steps_packed = ns;
     h->n_locks_packed = nl;
     save_glo_to_flash();
@@ -345,6 +346,7 @@ static void load_from_flash(void)
             uint32_t i;
             flare_load_init(&pat);
             active_pat_slot = h->pat_slot <= PAT_BANK_COUNT ? h->pat_slot : 1u;
+            preset_cursor = active_pat_slot;
             memcpy(pat.name, h->name, sizeof(pat.name));
             pat.name[PAT_NAME_MAX] = 0;
             memcpy(pat.trk, h->trk, sizeof(pat.trk));
@@ -636,6 +638,8 @@ void app_init(void)
     pat_bank_seed_factory_if_empty(&pat);
     flare_load_factory(&pat, 0);
     active_pat_slot = 1u;
+    preset_cursor = 1u;
+    screen = SCR_HOME;
     voice_init();
     fx_init();
     load_from_flash();
@@ -953,7 +957,10 @@ static void pb_revert(void)
     int rc = pat_unpack_from_buf(pat_revert_buf, pat_revert_len, &pat);
     if (rc == 0) active_pat_slot = pat_revert_slot;
     plat_unlock(f);
-    if (rc == 0) ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
+    if (rc == 0) {
+        ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
+        (void)save_working_to_flash(1);
+    }
     dirty = 0u;
     clamp_step_page();
 }
@@ -965,6 +972,7 @@ static void preset_load_init_live(void)
     active_pat_slot = 0u;
     plat_unlock(f);
     ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
+    (void)save_working_to_flash(1);
     dirty = 0u;
     clamp_step_page();
 }
@@ -980,6 +988,7 @@ static int preset_load_slot_live(uint8_t idx0)
     plat_unlock(f);
     if (rc == 0) {
         ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
+        (void)save_working_to_flash(1);
         dirty = 0u;
         clamp_step_page();
     }

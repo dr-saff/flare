@@ -265,3 +265,10 @@ tap PLAY
 wait 60
 expect playing 0
 expect nan_cnt 0
+
+# Reboot persistence: must boot straight back into the latest loaded pattern (slot 04 DRIFT RAIN)!
+reboot
+wait 1600
+expect active_slot 4
+expect save_cursor 4
+expect nan_cnt 0

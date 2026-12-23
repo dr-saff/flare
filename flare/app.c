@@ -1427,11 +1427,11 @@ static void handle_encoders(void)
             if (e_k[i]) {
                 int32_t step = e_k[i] * 2;
                 if (tc->machine == MCH_SWARMZ && i == 1) {
-                    /* Fine 1% resolution in low Swarmz SPREAD region (<24%) for smooth detune/unison control */
+                    /* Fine 1% resolution in sculpted low Swarmz SPREAD unison zone (0..28%) */
                     int8_t lv = 0;
                     int32_t cur_v = (held_step >= 0 && plock_get(&pat, last_trk, (uint8_t)held_step, PL_K2, &lv))
                                   ? (int32_t)(uint8_t)lv : (int32_t)tc->k[1];
-                    if (cur_v < 24 || (cur_v == 24 && e_k[i] < 0)) step = e_k[i];
+                    if (cur_v < 28 || (cur_v == 28 && e_k[i] < 0)) step = e_k[i];
                 }
                 edit_u8_lockable(last_trk, (uint8_t)(PL_K1 + i), &tc->k[i], step, 0, 100);
             }

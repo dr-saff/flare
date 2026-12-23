@@ -4928,72 +4928,113 @@ static APP_MINSIZE PV_NOINLINE void draw_seq_tape_viz(const seq_t *s)
 
 #endif /* !FLARE_BUILD */
 
-/* =================================================== 31. SWARMZ (MIGRATING FLOCK) === */
+/* =================================================== 31. SWARMZ (15x MIGRATING FLOCK + FROZEN SHADOWS) === */
+typedef struct { float shape, spread, xmod, mod, by, spd, h1, h2; } swarmz_v_t;
+
+static PV_NOINLINE void swarmz_pt(const swarmz_v_t *v, int i, float tau, float *ox, float *oy)
+{
+    float sp = v->spread;
+    float x = pv_frac((tau * v->spd + v->h2 * 310.0f + (float)i * 37.0f) * (1.0f / 300.0f)) * 300.0f - 24.0f;
+    float y = v->by;
+    if (i || sp >= 0.015f) {
+        y += pv_sin(tau * (14.8f + v->h1 * 18.2f) + x * 0.04f + (float)i * 1.7f) * (6.0f + 16.0f * sp);
+        if (v->xmod > 0.01f)
+            y += pv_sin(tau * (47.0f + v->h2 * 73.0f) + (float)i * 2.3f) * v->xmod * (6.0f + 15.0f * v->mod);
+    }
+    *ox = x; *oy = y;
+}
+
+static PV_NOINLINE void swarmz_bird(const swarmz_v_t *v, float x, float y, float sz,
+                                    float tau, int i, uint16_t col)
+{
+    float lx[4], ly[4];
+    float sh = v->shape;
+    float ph = pv_sin(tau * (34.0f + v->xmod * 28.0f) + (float)i * 1.7f);
+    float u = (sh < 0.5f) ? (sh * 2.0f) : 1.0f;
+    float wy = sz * pv_lerp(0.45f, 1.18f - ph * 0.40f * (1.0f - sh * 0.55f), u);
+    lx[0] = sz * 1.2f; ly[0] = 0.0f;
+    lx[1] = sz * pv_lerp(-0.35f, 0.12f, sh); ly[1] = -wy;
+    lx[2] = sz * pv_lerp(-1.15f, -0.95f, sh); ly[2] = sz * 0.28f * (1.0f - u);
+    lx[3] = lx[1]; ly[3] = wy * pv_lerp(0.45f, 1.0f, u);
+    pv_xf_poly(x, y, 1.0f, (y - v->by) * 0.018f, lx, ly, 4, col);
+}
+
 static PV_NOINLINE void draw_swarmz_viz(float tilt, float mod)
 {
     static const uint8_t RIDX[8] = { 0, 1, 2, 3, 5, 6, 8, 11 };
-    float k[4], rr[16], ra[16], nx[20], ny[20];
-    float shape, spread, xmod, t, pulse;
-    int n, nd = 0, i;
+    float k[4], rr[16], ra[16], nx[18], ny[18];
+    swarmz_v_t v;
+    float t, pulse;
+    int32_t k_now;
+    int n, nd = 0, i, s;
 
     (void)pv_begin_frame(k, 1, 0);
-    shape = k[0]; spread = k[1]; xmod = k[3]; t = pv_anim_t; pulse = pv_hit_env;
+    v.shape = k[0]; v.spread = k[1]; v.xmod = k[3]; v.mod = mod;
+    t = pv_anim_t; pulse = pv_hit_env;
     voice_riftia_spectrum(0.5f, 0.0f, k[2], 0.0f, 0.0f, rr, ra);
-    n = (spread < 0.015f) ? 1 : (8 + pv_irnd(spread * 12.0f));
+    n = (v.spread < 0.015f) ? 1 : (8 + pv_irnd(v.spread * 9.0f));
+    k_now = (int32_t)pv_floor(t * (1.0f / 0.036f));
 
     for (i = 0; i < n; i++) {
         int lane = i & 7;
         float ratio = rr[RIDX[lane]];
-        float h1 = pv_hash(i * 13 + 5), h2 = pv_hash(i * 29 + 11);
-        float w = lane ? fm_clampf(spread * 8.0f, 0.0f, 1.0f) * pv_lerp(1.0f - 0.10f * (float)lane, 0.25f + 0.13f * (float)lane, tilt)
-                       : (1.0f - tilt * 0.55f);
-        float spd, x, y, by, sz, u, wy, ph;
+        float u = (float)lane * (1.0f / 7.0f);
+        float w = lane ? fm_clampf(v.spread * 6.5f, 0.0f, 1.0f) * pv_lerp(0.45f * (1.0f - u) * (1.0f - 0.5f * u), 0.30f + 0.75f * u, tilt)
+                       : fm_clampf(1.15f - tilt * 0.72f, 0.35f, 1.0f);
+        float x, y, px, py, sz;
         uint16_t col;
-        float lx[4], ly[4];
-        if (lane && w < 0.08f) continue;
+        if (lane && w < 0.07f) continue;
 
-        by = PV_CY - (((ratio - 1.0f) / (ratio + 1.4f)) - 0.36f) * 140.0f * spread;
-        spd = 28.0f + (i ? (ratio * 9.0f + h1 * 18.0f) : 14.0f) * (0.5f + 0.7f * spread);
-        x = pv_frac((t * spd + h2 * 270.0f + (float)i * 27.0f) * (1.0f / 272.0f)) * 272.0f - 16.0f;
-        y = by + ((i == 0 && spread < 0.015f) ? 0.0f
-            : (pv_sin(t * (1.8f + h1 * 2.2f) + x * 0.025f + (float)i) * (3.0f + 12.0f * spread)
-             + xmod * pv_sin(t * (9.0f + h2 * 14.0f) + (float)i * 2.1f) * (4.0f + 12.0f * mod)));
-        sz = (i ? (4.0f + w * 2.5f) : 6.6f) + pulse * 1.4f;
-        col = (xmod > 0.55f && mod > 0.55f && (i % 3) == 0) ? PV_G
-            : ((w > 0.70f || pulse > 0.45f) ? PV_W_C : (w > 0.42f ? PV_Y : PV_YD));
+        v.h1 = pv_hash(i * 13 + 5);
+        v.h2 = pv_hash(i * 29 + 11);
+        v.by = PV_CY - (((ratio - 1.0f) / (ratio + 1.4f)) - 0.36f) * 132.0f * v.spread;
+        v.spd = 420.0f + (i ? (ratio * 105.0f + v.h1 * 240.0f) : 210.0f) * (0.55f + 0.65f * v.spread);
 
+        swarmz_pt(&v, i, t, &x, &y);
+        sz = (i ? (3.8f + w * 2.5f) : 6.6f) + pulse * 1.4f;
+        col = (v.xmod > 0.55f && mod > 0.55f && (i % 3) == 0) ? PV_G
+            : ((w > 0.68f || pulse > 0.45f) ? PV_W_C : (w > 0.35f ? PV_Y : PV_YD));
+
+        /* Stationary CRT-phosphor thread tracing exact past oscillating path */
+        px = x; py = y;
+        for (s = 1; s <= (i ? 7 : 10); s++) {
+            float sx, sy;
+            swarmz_pt(&v, i, t - (float)s * 0.017f, &sx, &sy);
+            if (fm_fabsf(px - sx) > 85.0f) break;
+            pv_linef(px, py, sx, sy, s <= 3 ? PV_YD : PV_YF);
+            px = sx; py = sy;
+        }
+
+        /* 3 static world-space frozen shutter shadows sitting on the path */
+        for (s = 3; s >= 1; s--) {
+            float ts = (float)(k_now - s + 1) * 0.036f;
+            float age = (t - ts) * (1.0f / 0.115f);
+            float sx, sy;
+            if (age < 0.0f || age > 1.0f) continue;
+            swarmz_pt(&v, i, ts, &sx, &sy);
+            swarmz_bird(&v, sx, sy, sz * 0.90f, ts, i, age < 0.45f ? PV_YD : PV_YF);
+        }
+
+        swarmz_bird(&v, x, y, sz, t, i, col);
+        if (v.shape > 0.68f) pv_circ_out(x, y, sz * 0.30f * (v.shape * 2.0f - 1.0f), col);
         nx[nd] = x; ny[nd] = y; nd++;
-        pv_psetf(x - 6.0f - xmod * 3.0f, y + (h1 - 0.5f) * 4.0f, PV_Y);
-        pv_psetf(x - 11.0f - xmod * 6.0f, y + (h2 - 0.5f) * 6.0f, PV_YD);
-
-        ph = pv_sin(t * (6.0f + xmod * 14.0f) + (float)i * 1.7f);
-        u = (shape < 0.5f) ? (shape * 2.0f) : 1.0f;
-        wy = sz * pv_lerp(0.45f, 1.15f - ph * 0.30f * (1.0f - shape * 0.6f), u);
-        lx[0] = sz * 1.2f; ly[0] = 0.0f;
-        lx[1] = sz * pv_lerp(-0.35f, 0.10f, shape); ly[1] = -wy;
-        lx[2] = sz * pv_lerp(-1.15f, -0.95f, shape); ly[2] = sz * 0.28f * (1.0f - u);
-        lx[3] = lx[1]; ly[3] = wy * pv_lerp(0.45f, 1.0f, u);
-        pv_xf_poly(x, y, 1.0f, (y - by) * 0.015f, lx, ly, 4, col);
-        if (shape > 0.68f) pv_circ_out(x, y, sz * 0.30f * (shape * 2.0f - 1.0f), col);
     }
 
-    if (xmod > 0.08f && nd > 1) {
-        float lim = 42.0f + xmod * 45.0f;
-        int32_t ft = (int32_t)(t * 24.0f);
+    if (v.xmod > 0.08f && nd > 1) {
+        float lim = 46.0f + v.xmod * 46.0f;
+        int32_t ft = (int32_t)(t * 36.0f);
         for (i = 0; i < nd - 1; i++) {
             float dx = nx[i + 1] - nx[i], dy = ny[i + 1] - ny[i];
             if (dx * dx + dy * dy < lim * lim) {
-                int32_t x0 = pv_irnd(nx[i]), y0 = pv_irnd(ny[i]);
-                int32_t x1 = pv_irnd(nx[i + 1]), y1 = pv_irnd(ny[i + 1]);
                 float mx = (nx[i] + nx[i + 1]) * 0.5f, my = (ny[i] + ny[i + 1]) * 0.5f;
                 if (mod < 0.78f) {
-                    pv_line(x0, y0, x1, y1, PV_YD);
-                    if (mod >= 0.45f) pv_circ_out(mx, my, 2.0f + xmod * 4.5f, PV_G);
+                    pv_linef(nx[i], ny[i], nx[i + 1], ny[i + 1], PV_YD);
+                    if (mod >= 0.45f) pv_circ_out(mx, my, 2.0f + v.xmod * 4.5f, PV_G);
                 } else {
-                    int32_t jx = pv_irnd(mx + (pv_hash(ft + i * 7) - 0.5f) * 14.0f * xmod);
-                    int32_t jy = pv_irnd(my + (pv_hash(ft + i * 13) - 0.5f) * 14.0f * xmod);
-                    pv_line(x0, y0, jx, jy, PV_G);
-                    pv_line(jx, jy, x1, y1, PV_Y);
+                    float jx = mx + (pv_hash(ft + i * 7) - 0.5f) * 14.0f * v.xmod;
+                    float jy = my + (pv_hash(ft + i * 13) - 0.5f) * 14.0f * v.xmod;
+                    pv_linef(nx[i], ny[i], jx, jy, PV_G);
+                    pv_linef(jx, jy, nx[i + 1], ny[i + 1], PV_Y);
                 }
             }
         }

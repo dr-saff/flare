@@ -21,6 +21,7 @@ typedef struct {
     float lfo_ph[N_TRACKS];     /* live LFO phase 0..1 */
     float note[N_TRACKS];       /* last triggered note (for Crescent visuals) */
     uint32_t trig_cnt[N_TRACKS];/* monotonic trigger counter per track */
+    uint32_t legato_cnt[N_TRACKS];/* monotonic legato-glide counter per track */
     uint16_t trk_cpu_q8[N_TRACKS]; /* measured per-track CPU % (Q8.8) */
     float wave[64];             /* selected track live oscilloscope snapshot */
     uint8_t active_mask;        /* bitmask of tracks currently sounding */
@@ -35,6 +36,8 @@ void voice_init(void);
 void voice_set_step_samples(float step_samps);
 int  voice_sync_kit(const pattern_t *pat);
 void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, int step_idx);
+void voice_midi_note_on(int trk, const pattern_t *pat, uint8_t midi_note, float vel01);
+void voice_midi_note_off(int trk, uint8_t midi_note);
 void voice_note_off(int trk);
 void voice_panic(void);
 int  voice_poll_rains_events(int trk, uint32_t *cursor, voice_rains_ev_t *out, int max_n);

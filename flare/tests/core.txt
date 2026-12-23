@@ -129,6 +129,16 @@ expect fenv6 84
 expect fdec6 52
 expect nan_cnt 0
 shot flare_flt.png
+# Verify overlapping notes (N.LEN = 4 steps) with GLIDE > 0 trigger true legato glide without re-attack!
+tap ARP
+wait 40
+turn ALGO 9
+wait 600
+expect legato6 1
+turn ALGO -9
+wait 40
+tap SEL
+wait 40
 turn ALGO -20
 turn SELECT -10
 turn K3 -5

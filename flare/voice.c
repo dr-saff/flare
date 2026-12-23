@@ -55,6 +55,8 @@ typedef struct {
     uint8_t  gate;
     uint8_t  sounding;
     uint8_t  has_pitch;
+    uint8_t  midi_held;
+    uint8_t  midi_note;
     float    note_f;
     float    pitch_cur;
     float    pitch_target;
@@ -371,6 +373,13 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
         n_st += ((float)eff_k0 - 50.0f) * 0.24f;
     }
     float target_note = fl_clamp(n_st, 12.0f, 116.0f);
+    int was_overlap = r->sounding && (
+        (r->use_note_len && r->gate && r->gate_samples_left > 0u) ||
+        (!r->use_note_len && r->env_stage == 2u) ||
+        (r->midi_held > 0u)
+    );
+    int legato_glide = (eff_gld > 0u) && was_overlap && r->has_pitch;
+
     r->pitch_target = target_note;
     if (eff_gld == 0u || !r->has_pitch) {
         r->pitch_cur = target_note;
@@ -378,13 +387,11 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     r->has_pitch = 1u;
     r->note_f = r->pitch_cur;
     g_vviz.note[trk] = r->note_f;
-    g_vviz.trig_cnt[trk]++;
     fx_note_seed(target_note);
     r->vel = fl_clamp(vel01, 0.05f, 1.0f);
     r->gate = 1;
     r->sounding = 1;
     r->choke_gain = 1.0f;
-    r->blk24_pos = 24u;
 
     /* Per-step / per-track Note Length (TRIG = one-shot drum, 1/8..64 = tempo-synced steps, INF = latched) */
     if (eff_nlen == N_NLEN - 1u) {
@@ -401,10 +408,50 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
         r->gate_samples_left = 0u;
     }
 
-    /* AMP Envelope (AD / AHD / GATE, overridden by note_len when != TRIG) */
     uint8_t hold_u = (c->env_mode == EMODE_AHD) ? eff_hold : 0u;
     float hold_s = (hold_u > 0u) ? (((float)hold_u * 0.01f) * ((float)hold_u * 0.01f) * 0.90f) : 0.0f;
     r->env_hold_left = (uint32_t)(hold_s * 44100.0f);
+    float dec01 = (float)eff_dec * 0.01f;
+    r->env_amp_mul = env_decay_mul_from_u8(dec01);
+
+    float k0 = (float)eff_k0 * 0.01f;
+    float k1 = (float)eff_k1 * 0.01f;
+    float k2 = (float)eff_k2 * 0.01f;
+    float k3 = (float)eff_k3 * 0.01f;
+    float sub01 = fl_clamp((float)eff_sub * 0.01f, 0.0f, 1.0f);
+
+    if (legato_glide) {
+        /* True legato glide: keep AMP/FLT envelopes, LFO, blk24 ring, and oscillator phase running without re-attack! */
+        g_vviz.legato_cnt[trk]++;
+        if (r->env_stage == 3u && (r->use_note_len || r->env_hold_left > 0u || c->env_mode == EMODE_GATE)) {
+            r->env_stage = 2u;
+        } else if (r->env_stage == 2u && !r->use_note_len && r->env_hold_left == 0u && c->env_mode != EMODE_GATE && r->midi_held == 0u) {
+            r->env_stage = 3u;
+        }
+        if (mch_is_lxr(r->cur_mch)) {
+            lxr_voice_set_params((lxr_voice_t *)r->eng, k0, k1, k2, k3);
+        } else if (r->cur_mch == MCH_RIFTIA) {
+            osc_riftia_set_params((osc_riftia_t *)r->eng, k0, k1, k2, k3, 0.0f, sub01);
+        } else if (r->cur_mch == MCH_SWARMZ) {
+            osc_swarmz_set_params((osc_swarmz_t *)r->eng, k0, k1, k2, k3, 0.5f, sub01);
+        } else if (r->cur_mch == MCH_RAINS) {
+            osc_rains_set_params((osc_rains_t *)r->eng, k0, k1, k2, k3, 0.78f, sub01);
+        } else if (r->cur_mch == MCH_DRYAD) {
+            dryad_set_params((dryad_t *)r->eng, k0, k1, k2, k3, 0.25f, sub01);
+        } else if (r->cur_mch == MCH_TRYAD) {
+            tryad_set_params((tryad_t *)r->eng, k0, k1, k2, k3, 0.25f, sub01);
+        } else if (r->cur_mch == MCH_RINGY) {
+            rings_voice_set_params(r->eng, k0, k1, k2, k3);
+        } else if (mch_is_plaits(r->cur_mch)) {
+            plaits_voice_set_params(r->eng, k0, k1, k2);
+        }
+        return;
+    }
+
+    g_vviz.trig_cnt[trk]++;
+    r->blk24_pos = 24u;
+
+    /* AMP Envelope (AD / AHD / GATE, overridden by note_len when != TRIG) */
     if (eff_atk <= 1u) {
         r->env_amp = 1.0f;
         r->env_atk_rate = 1.0f;
@@ -416,8 +463,6 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
         r->env_stage = 1u;
         r->env_amp = 0.0f;
     }
-    float dec01 = (float)eff_dec * 0.01f;
-    r->env_amp_mul = env_decay_mul_from_u8(dec01);
 
     /* Dedicated Filter Envelope (stepped every 8 samples) */
     r->env_flt = 1.0f;
@@ -435,12 +480,6 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     } else if (c->lfo_mode == LMODE_HOLD) {
         r->lfo_sh = r->lfo_val;
     }
-
-    float k0 = (float)eff_k0 * 0.01f;
-    float k1 = (float)eff_k1 * 0.01f;
-    float k2 = (float)eff_k2 * 0.01f;
-    float k3 = (float)eff_k3 * 0.01f;
-    float sub01 = fl_clamp((float)eff_sub * 0.01f, 0.0f, 1.0f);
 
     if (mch_is_lxr(r->cur_mch)) {
         lxr_voice_t *lv = (lxr_voice_t *)r->eng;
@@ -472,10 +511,29 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     }
 }
 
+void voice_midi_note_on(int trk, const pattern_t *pat, uint8_t midi_note, float vel01)
+{
+    if (trk < 0 || trk >= N_TRACKS) return;
+    trk_rt_t *r = &trk_rt[trk];
+    voice_trigger(trk, pat, (float)midi_note, vel01, -1);
+    if (r->midi_held < 16u) r->midi_held++;
+    r->midi_note = midi_note;
+}
+
+void voice_midi_note_off(int trk, uint8_t midi_note)
+{
+    if (trk < 0 || trk >= N_TRACKS) return;
+    trk_rt_t *r = &trk_rt[trk];
+    (void)midi_note;
+    if (r->midi_held > 0u) r->midi_held--;
+    if (r->midi_held == 0u) voice_note_off(trk);
+}
+
 void voice_note_off(int trk)
 {
     if (trk < 0 || trk >= N_TRACKS) return;
     trk_rt[trk].gate = 0;
+    trk_rt[trk].midi_held = 0u;
     trk_rt[trk].gate_samples_left = 0u;
     if (mch_is_plaits(trk_rt[trk].cur_mch) && trk_rt[trk].eng)
         plaits_voice_note_off(trk_rt[trk].eng);
@@ -487,6 +545,7 @@ void voice_panic(void)
     for (t = 0; t < N_TRACKS; t++) {
         trk_rt[t].sounding = 0;
         trk_rt[t].gate = 0;
+        trk_rt[t].midi_held = 0u;
         trk_rt[t].has_pitch = 0;
         trk_rt[t].env_amp = 0.0f;
         trk_rt[t].env_flt = 0.0f;
@@ -1057,8 +1116,9 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         /* Keep live AMP decay responsive to both live DECAY knob turns & LFO->DECAY */
         r->env_amp_mul = env_decay_mul_from_u8(dec01);
 
-        /* Step Crescent exponential portamento (5ms..1.50s, tau = t * 0.35) */
+        /* Crescent exponential portamento (5ms..1.50s, tau = t * 0.35), stepped at 24/32-sample resolution */
         int gliding = 0;
+        float gld_tau = 0.0f;
         if (r->has_pitch) {
             float diff = r->pitch_target - r->pitch_cur;
             if (fm_fabsf(diff) > 0.005f) {
@@ -1066,11 +1126,9 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
                 if (t_s <= 0.0005f) {
                     r->pitch_cur = r->pitch_target;
                 } else {
-                    float dt = (float)n * (1.0f / 44100.0f);
-                    float tau = t_s * 0.35f;
-                    r->pitch_cur += diff * (dt / (tau + dt));
+                    gld_tau = t_s * 0.35f;
+                    gliding = 1;
                 }
-                gliding = 1;
             } else {
                 r->pitch_cur = r->pitch_target;
             }
@@ -1079,27 +1137,53 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         int pitch_live = gliding || (tune_mod != 0.0f);
         float eff_note = fl_clamp(r->note_f + tune_mod, 12.0f, 116.0f);
 
-        /* 1. Render raw mono machine block */
+        /* 1. Render raw mono machine block (sub-chunked at 24/32 samples while gliding for zero pitch zipper!) */
         if (mch_is_lxr(r->cur_mch)) {
             lxr_voice_t *lv = (lxr_voice_t *)r->eng;
             lxr_voice_set_params(lv, k0, k1, k2, k3);
-            if (pitch_live) {
-                lv->base_hz = fl_clamp(440.0f * fm_exp2f((eff_note - 69.0f) * (1.0f / 12.0f)), 22.0f, 8000.0f);
+            if (gliding) {
+                uint32_t off = 0u;
+                while (off < n) {
+                    uint32_t ch = n - off; if (ch > 32u) ch = 32u;
+                    float dt = (float)ch * (1.0f / 44100.0f);
+                    r->pitch_cur += (r->pitch_target - r->pitch_cur) * (dt / (gld_tau + dt));
+                    r->note_f = r->pitch_cur;
+                    float en = fl_clamp(r->note_f + tune_mod, 12.0f, 116.0f);
+                    lv->base_hz = fl_clamp(440.0f * fm_exp2f((en - 69.0f) * (1.0f / 12.0f)), 22.0f, 8000.0f);
+                    PLAT_FAR(lxr_voice_render)(lv, v_tmp + off, ch);
+                    off += ch;
+                }
+            } else {
+                if (pitch_live)
+                    lv->base_hz = fl_clamp(440.0f * fm_exp2f((eff_note - 69.0f) * (1.0f / 12.0f)), 22.0f, 8000.0f);
+                PLAT_FAR(lxr_voice_render)(lv, v_tmp, n);
             }
-            PLAT_FAR(lxr_voice_render)(lv, v_tmp, n);
             if (!lv->active) r->sounding = 0;
         } else if (r->cur_mch == MCH_SAMPLE) {
             sample_voice_t *sv = (sample_voice_t *)r->eng;
-            if (pitch_live) {
-                sv->rate = fl_clamp(fm_exp2f((eff_note - 60.0f) * (1.0f / 12.0f)), 0.25f, 4.0f);
+            if (gliding) {
+                uint32_t off = 0u;
+                while (off < n) {
+                    uint32_t ch = n - off; if (ch > 32u) ch = 32u;
+                    float dt = (float)ch * (1.0f / 44100.0f);
+                    r->pitch_cur += (r->pitch_target - r->pitch_cur) * (dt / (gld_tau + dt));
+                    r->note_f = r->pitch_cur;
+                    float en = fl_clamp(r->note_f + tune_mod, 12.0f, 116.0f);
+                    sv->rate = fl_clamp(fm_exp2f((en - 60.0f) * (1.0f / 12.0f)), 0.25f, 4.0f);
+                    PLAT_FAR(sample_voice_render)(sv, v_tmp + off, ch);
+                    off += ch;
+                }
+            } else {
+                if (pitch_live)
+                    sv->rate = fl_clamp(fm_exp2f((eff_note - 60.0f) * (1.0f / 12.0f)), 0.25f, 4.0f);
+                PLAT_FAR(sample_voice_render)(sv, v_tmp, n);
             }
-            PLAT_FAR(sample_voice_render)(sv, v_tmp, n);
             if (!sv->active) r->sounding = 0;
         } else if (r->cur_mch == MCH_RIFTIA || r->cur_mch == MCH_SWARMZ ||
                    r->cur_mch == MCH_RAINS  || r->cur_mch == MCH_RINGY  ||
                    mch_is_plaits(r->cur_mch)) {
             /* Exact 24-sample block ring buffer (matches Crescent's voice_osc_fill_sub):
-             * eliminates 172 Hz (256 % 24 = 16) remainder block-size modulation in Rings/Plaits/Riftia/Swarmz/Rains! */
+             * eliminates 172 Hz (256 % 24 = 16) remainder block-size modulation & glides smoothly every 0.54 ms! */
             float sub01 = fl_clamp((float)sub * 0.01f, 0.0f, 1.0f);
             if (r->cur_mch == MCH_RIFTIA) {
                 osc_riftia_set_params((osc_riftia_t *)r->eng, k0, k1, k2, k3, 0.0f, sub01);
@@ -1117,10 +1201,21 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
                 plaits_voice_set_params(r->eng, k0, k1, k2);
                 if (pitch_live) plaits_voice_set_note(r->eng, eff_note);
             }
+            float gld_a24 = gliding ? ((24.0f / 44100.0f) / (gld_tau + (24.0f / 44100.0f))) : 0.0f;
             uint32_t off = 0u;
             uint8_t pos = r->blk24_pos;
             while (off < n) {
                 if (pos >= 24u) {
+                    if (gliding) {
+                        r->pitch_cur += (r->pitch_target - r->pitch_cur) * gld_a24;
+                        r->note_f = r->pitch_cur;
+                        float en = fl_clamp(r->note_f + tune_mod, 12.0f, 116.0f);
+                        if (r->cur_mch == MCH_RIFTIA)      osc_riftia_set_note((osc_riftia_t *)r->eng, en);
+                        else if (r->cur_mch == MCH_SWARMZ) osc_swarmz_set_note((osc_swarmz_t *)r->eng, en);
+                        else if (r->cur_mch == MCH_RAINS)  osc_rains_set_note((osc_rains_t *)r->eng, en);
+                        else if (r->cur_mch == MCH_RINGY)  rings_voice_set_note(r->eng, en);
+                        else                               plaits_voice_set_note(r->eng, en);
+                    }
                     if (r->cur_mch == MCH_RIFTIA)
                         osc_riftia_render((osc_riftia_t *)r->eng, r->blk24, 24, 44100.0f);
                     else if (r->cur_mch == MCH_SWARMZ)
@@ -1144,13 +1239,39 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         } else if (r->cur_mch == MCH_DRYAD) {
             dryad_t *dr = (dryad_t *)r->eng;
             dryad_set_params(dr, k0, k1, k2, k3, 0.25f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
-            if (pitch_live) dryad_set_note(dr, eff_note);
-            dryad_render_osc(dr, v_tmp, n, 44100.0f);
+            if (gliding) {
+                uint32_t off = 0u;
+                while (off < n) {
+                    uint32_t ch = n - off; if (ch > 32u) ch = 32u;
+                    float dt = (float)ch * (1.0f / 44100.0f);
+                    r->pitch_cur += (r->pitch_target - r->pitch_cur) * (dt / (gld_tau + dt));
+                    r->note_f = r->pitch_cur;
+                    dryad_set_note(dr, fl_clamp(r->note_f + tune_mod, 12.0f, 116.0f));
+                    dryad_render_osc(dr, v_tmp + off, ch, 44100.0f);
+                    off += ch;
+                }
+            } else {
+                if (pitch_live) dryad_set_note(dr, eff_note);
+                dryad_render_osc(dr, v_tmp, n, 44100.0f);
+            }
         } else if (r->cur_mch == MCH_TRYAD) {
             tryad_t *tr = (tryad_t *)r->eng;
             tryad_set_params(tr, k0, k1, k2, k3, 0.25f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
-            if (pitch_live) tryad_set_note(tr, eff_note);
-            tryad_render_osc(tr, v_tmp, n, 44100.0f);
+            if (gliding) {
+                uint32_t off = 0u;
+                while (off < n) {
+                    uint32_t ch = n - off; if (ch > 32u) ch = 32u;
+                    float dt = (float)ch * (1.0f / 44100.0f);
+                    r->pitch_cur += (r->pitch_target - r->pitch_cur) * (dt / (gld_tau + dt));
+                    r->note_f = r->pitch_cur;
+                    tryad_set_note(tr, fl_clamp(r->note_f + tune_mod, 12.0f, 116.0f));
+                    tryad_render_osc(tr, v_tmp + off, ch, 44100.0f);
+                    off += ch;
+                }
+            } else {
+                if (pitch_live) tryad_set_note(tr, eff_note);
+                tryad_render_osc(tr, v_tmp, n, 44100.0f);
+            }
         } else {
             memset(v_tmp, 0, n * sizeof(float));
         }
@@ -1342,6 +1463,7 @@ void voice_publish_viz(void)
         g_vviz.env_flt[t]    = r->viz_env_flt;
         g_vviz.lfo_val[t]    = r->viz_lfo_val;
         g_vviz.lfo_ph[t]     = r->viz_lfo_ph;
+        if (r->has_pitch) g_vviz.note[t] = r->note_f;
         g_vviz.trk_cpu_q8[t] = r->cpu_q8;
         if (r->sel_wave_valid) {
             memcpy(g_vviz.wave, r->sel_wave, sizeof(g_vviz.wave));

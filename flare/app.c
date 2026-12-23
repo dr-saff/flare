@@ -688,7 +688,13 @@ static void poll_midi_in(void)
             uint8_t ch = (uint8_t)(st & 0x0Fu);
             int target = (glo.midi_ch == 0u) ? (int)(ch < N_TRACKS ? ch : last_trk) : (int)last_trk;
             if (glo.midi_ch == 0u || ch == (uint8_t)(glo.midi_ch - 1u)) {
-                voice_trigger(target, &pat, (float)d1, (float)d2 * (1.0f / 127.0f), -1);
+                voice_midi_note_on(target, &pat, d1, (float)d2 * (1.0f / 127.0f));
+            }
+        } else if ((st & 0xF0u) == 0x80u || ((st & 0xF0u) == 0x90u && d2 == 0u)) {
+            uint8_t ch = (uint8_t)(st & 0x0Fu);
+            int target = (glo.midi_ch == 0u) ? (int)(ch < N_TRACKS ? ch : last_trk) : (int)last_trk;
+            if (glo.midi_ch == 0u || ch == (uint8_t)(glo.midi_ch - 1u)) {
+                voice_midi_note_off(target, d1);
             }
         }
     }
@@ -4010,6 +4016,7 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "swarmz_mod"))  { *got = (int)pat.trk[7].sub; return 1; }
     if (fl_str_eq(what, "bark_mode0"))  { *got = (int)pat.trk[0].bark_mode; return 1; }
     if (fl_str_eq(what, "glide6"))      { *got = (int)pat.trk[6].glide; return 1; }
+    if (fl_str_eq(what, "legato6"))     { *got = (g_vviz.legato_cnt[6] > 0u) ? 1 : 0; return 1; }
     if (fl_str_eq(what, "keytrk6"))     { *got = (int)pat.trk[6].flt_keytrk; return 1; }
     if (fl_str_eq(what, "fenv6"))       { *got = (int)pat.trk[6].flt_env; return 1; }
     if (fl_str_eq(what, "fdec6"))       { *got = (int)pat.trk[6].flt_dec; return 1; }

@@ -162,6 +162,21 @@ wait 40
 expect note0 36
 expect nlen0 0
 expect swarmz_mod 25
+# Verify locking a note on step 3 (w2) then resetting the trig clears st->note completely
+key w2 down
+wait 30
+turn SELECT 5
+wait 30
+key w2 up
+wait 30
+expect step2_note 41
+tapkey w2
+wait 30
+tapkey w2
+wait 30
+expect step2_note 0
+tapkey w2
+wait 30
 
 # SEQ button -> Step Sequencer screen (SELECT edits sequence length)
 tap SEQ

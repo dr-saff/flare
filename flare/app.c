@@ -1635,10 +1635,15 @@ static void handle_inputs(void)
                         step_t *st = &pat.steps[sel_bus][sidx];
                         if (st->flags & SF_TRIG) {
                             st->flags = 0u;
+                            st->note = 0;
+                            st->vel = 104u;
+                            st->cond_micro = (7u << 4) | COND_100;
                             plock_clear_step(&pat, sel_bus, (uint8_t)sidx);
                         } else {
                             st->flags = SF_TRIG;
-                            if (st->vel == 0u) st->vel = 104u;
+                            st->note = 0;
+                            st->vel = 104u;
+                            st->cond_micro = (7u << 4) | COND_100;
                         }
                         dirty = 1u;
                     }
@@ -2538,7 +2543,9 @@ static void draw_screen_trig(void)
         int32_t x = 68 + (s & 3) * 42;
         int32_t y = 48 + (s >> 2) * 26;
         int on = (sidx < (int)len) && ((pat.steps[sel_bus][sidx].flags & SF_TRIG) != 0u);
-        int pl = on && plock_step_has(&pat, sel_bus, (uint8_t)sidx);
+        int custom_note = (sel_bus < N_TRACKS) && (pat.steps[sel_bus][sidx].note > 0) &&
+                          (pat.steps[sel_bus][sidx].note != (int8_t)pat.trk[sel_bus].base_note);
+        int pl = on && (plock_step_has(&pat, sel_bus, (uint8_t)sidx) || custom_note);
         int is_cur = seq_running && (sidx == (int)cur_prev);
         int is_held = (sidx == (int)held_step);
         if (is_cur) {
@@ -3303,6 +3310,7 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "sc_src"))      { *got = (int)pat.fx.mst_sc_src; return 1; }
     if (fl_str_eq(what, "step0_on"))    { *got = (pat.steps[sel_bus][0].flags & SF_TRIG) != 0; return 1; }
     if (fl_str_eq(what, "step0_plock")) { *got = plock_step_has(&pat, sel_bus, 0); return 1; }
+    if (fl_str_eq(what, "step2_note"))  { *got = (int)pat.steps[sel_bus][2].note; return 1; }
     if (fl_str_eq(what, "hot_list"))    { *got = (int)hot_list; return 1; }
     if (fl_str_eq(what, "glo_sel"))     { *got = (int)glo_sel; return 1; }
     if (fl_str_eq(what, "nan_cnt"))     { *got = (int)dbg_nan_cnt; return 1; }

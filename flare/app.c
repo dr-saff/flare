@@ -76,7 +76,10 @@ static uint32_t save_hold_t0 = 0u;
 static uint8_t  save_long_fired = 0u;
 static uint32_t toast_until  = 0u;
 static char     toast_msg[24];
-static uint32_t boot_ms      = 0u;
+static uint32_t boot_splash_until = 1u; /* nonzero until boot splash finishes; set in app_init */
+#define BOOT_SPLASH_MS             1400u /* normal power-on splash */
+#define BOOT_SPLASH_OTA_MS         7000u /* post-OTA hold: covers Stage 1 -> Stage 2 / resources handoff without flashing HOME */
+#define BOOT_SPLASH_OTA_DISMISS_MS 2500u /* earliest time a key/button press can dismiss the post-OTA splash */
 
 /* Crescent-style fullscreen scrollable hot-list popup when turning discrete-list encoders */
 enum {
@@ -617,7 +620,7 @@ void app_init(void)
     fx_snap[0] = fx_snap[1] = pat.fx;
     fx_bpm_snap[0] = fx_bpm_snap[1] = glo.tempo_bpm;
     fx_two_cores = (plat_cpu2_set(1) == 0) ? 1u : 0u;
-    boot_ms = plat_ms();
+    boot_splash_until = plat_ms() + (plat_ota_just_booted() ? BOOT_SPLASH_OTA_MS : BOOT_SPLASH_MS);
 }
 
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
@@ -752,7 +755,7 @@ void app_panic(void)
 void app_say(const char *a, const char *b) { (void)a; (void)b; }
 
 /* ---------------------------------------------------------- Boot Splash --- */
-static void draw_flare_logo(void)
+static void draw_flare_logo_full(void)
 {
     int32_t ox = (240 - FLARE_LOGO_W) / 2;
     int32_t oy = 8;
@@ -767,18 +770,47 @@ static void draw_flare_logo(void)
         }
         bit ^= 1;
     }
-    cv_text((240 - text_w(&FONT_M, "FLARE")) / 2, 206, &FONT_M, "FLARE", FL_ORANGE);
+    cv_text((240 - text_w(&FONT_M, APP_NAME)) / 2, 206, &FONT_M, APP_NAME, FL_ORANGE);
+}
+
+static void draw_flare_logo_half(int32_t ox, int32_t oy)
+{
+    int32_t x = 0, y = 0;
+    uint32_t i;
+    int bit = 0;
+    for (i = 0; i < (uint32_t)sizeof(flare_logo_rle); i++) {
+        uint8_t cnt = flare_logo_rle[i];
+        while (cnt--) {
+            if (bit) cv_pset(ox + (x >> 1), oy + (y >> 1), FL_ORANGE);
+            if (++x >= FLARE_LOGO_W) { x = 0; y++; }
+        }
+        bit ^= 1;
+    }
+}
+
+static void draw_boot_splash(void)
+{
+    if (plat_ota_just_booted()) {
+        static const char U1[] = "FINISHING UPDATE", U2[] = "DO NOT UNPLUG";
+        draw_flare_logo_half((240 - FLARE_LOGO_W / 2) / 2, 20);
+        cv_text((240 - text_w(&FONT_M, APP_NAME)) / 2, 128, &FONT_M, APP_NAME, FL_ORANGE);
+        cv_text((240 - text_w(&FONT_S, U1)) / 2, 174, &FONT_S, U1, FL_WHITE);
+        cv_text((240 - text_w(&FONT_S, U2)) / 2, 198, &FONT_S, U2, FL_YELLOW);
+        return;
+    }
+    draw_flare_logo_full();
 }
 
 void app_splash(void)
 {
     cv_begin(240, 240, C_BLACK);
-    draw_flare_logo();
+    draw_boot_splash();
     cv_blit(0, 0);
 }
 
 void app_ui_init(void)
 {
+    if (!g_sbank.count) sample_bank_init(&g_sbank);
     prev_keys = plat_keys();
     prev_btns = plat_buttons();
 }
@@ -3085,8 +3117,27 @@ static void draw_hot_list(void)
     }
 }
 
+static int splash_active(uint32_t now)
+{
+    if (!boot_splash_until) return 0;
+    if (now >= boot_splash_until) {
+        boot_splash_until = 0u;
+        prev_keys = plat_keys();
+        prev_btns = plat_buttons();
+        return 0;
+    }
+    if (plat_ota_just_booted() && now >= BOOT_SPLASH_OTA_DISMISS_MS && (plat_keys() || plat_buttons())) {
+        boot_splash_until = 0u;
+        prev_keys = plat_keys();
+        prev_btns = plat_buttons();
+        return 0;
+    }
+    return 1;
+}
+
 void app_input_only(void)
 {
+    if (splash_active(plat_ms())) return;
     handle_inputs();
     update_leds();
 }
@@ -3094,16 +3145,19 @@ void app_input_only(void)
 void app_frame(void)
 {
     uint32_t now = plat_ms();
-    handle_inputs();
-    update_leds();
+    int in_splash = splash_active(now);
+    if (!in_splash) {
+        handle_inputs();
+        update_leds();
+    }
 
     if (hot_list != HL_NONE && now >= hot_list_until) {
         hot_list = HL_NONE;
     }
 
     cv_begin(240, 240, C_BLACK);
-    if (now - boot_ms < 1400u) {
-        draw_flare_logo();
+    if (in_splash) {
+        draw_boot_splash();
     } else if (hot_list != HL_NONE) {
         draw_hot_list();
     } else {

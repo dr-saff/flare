@@ -307,12 +307,35 @@ expect step0_on 1
 expect step0_plock 1
 
 # Send A (b8): Tape Delay P1/P2, Tryad, Beady P1/P2, Cloudy, Ping Pong, Sap; Send B Reverb (b9); MASTER (b10)
+expect init_lvl100 1
 tapkey b8
 wait 60
 expect track 8
 expect screen 7
 expect fx1_algo 4
 shot flare_fx1.png
+# Returning from FX1 bus (b8) to HOME must snap lane back to last_trk so Send A P-locks clear on trig reset!
+tap HOME
+wait 40
+expect screen 0
+expect track 0
+key w0 down
+wait 30
+turn K3 6
+wait 30
+key w0 up
+wait 30
+expect step0_sa_plock 1
+tapkey w0
+wait 30
+expect step0_sa_plock 0
+expect step0_plock 0
+tapkey w0
+wait 30
+tapkey b8
+wait 40
+expect track 8
+expect screen 7
 tapkey b8
 wait 40
 expect fx1_page 1

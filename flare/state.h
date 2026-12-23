@@ -726,7 +726,7 @@ static inline void track_set_default(track_cfg_t *t, uint8_t mch, uint8_t sub, u
         };
         memcpy(t->lfo_st_val, DEF_ST, 16);
     }
-    t->level = 82;
+    t->level = 100;
     t->pan = 0;
     t->seq_mode = SEQM_STEP;
     t->seq_len = 16;
@@ -947,6 +947,7 @@ static inline void flare_load_init(pattern_t *p)
     p->fx.mst_sc_src = SC_OFF;
     p->fx.mst_mix = 0;
     for (i = 0; i < N_TRACKS; i++) {
+        p->trk[i].level = 100;
         p->trk[i].send_a = 0;
         p->trk[i].send_b = 0;
         p->trk[i].bark_mode = BARK_BYPASS;

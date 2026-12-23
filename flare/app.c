@@ -1833,6 +1833,28 @@ static void handle_encoders(void)
     }
 }
 
+static inline int screen_is_track_only(uint8_t sc)
+{
+    return sc == SCR_HOME || sc == SCR_EDIT || sc == SCR_ENV ||
+           sc == SCR_FLT  || sc == SCR_TFX  || sc == SCR_LFO;
+}
+
+static inline uint8_t active_step_lane(void)
+{
+    return screen_is_track_only(screen) ? last_trk : sel_bus;
+}
+
+static void enter_track_screen(uint8_t sc)
+{
+    screen = sc;
+    preset_renaming = 0u;
+    preset_confirm = 0u;
+    if (sel_bus >= N_TRACKS) {
+        sel_bus = last_trk;
+        clamp_step_page();
+    }
+}
+
 static void handle_inputs(void)
 {
     uint32_t keys = plat_keys();
@@ -1848,33 +1870,37 @@ static void handle_inputs(void)
     if (preset_confirm != 0u && (now - preset_confirm_at) >= SAVE_CONFIRM_MS) preset_confirm = 0u;
 
     /* B_HOME: Go to HOME mixer; tap HOME again while on HOME to cycle PLAY -> SEL -> MUTE;
-     * when holding a step key, tap HOME to clear that step's P-locks! */
+     * when holding a step key, tap HOME to clear all P-locks & step overrides on that step! */
     if (b_rise & (1u << B_HOME)) {
         if (held_step >= 0) {
-            plock_clear_step(&pat, sel_bus, (uint8_t)held_step);
+            uint8_t lane = active_step_lane();
+            step_t *st = &pat.steps[lane][(uint8_t)held_step];
+            plock_clear_step(&pat, lane, (uint8_t)held_step);
+            st->note = 0;
+            st->vel = 104u;
+            st->cond_micro = (7u << 4) | COND_100;
+            st->flags &= (uint8_t)~(SF_PLOCK | SF_RETRIG_MASK | SF_ACCENT);
             held_step_plocked = 1u;
+            dirty = 1u;
             show_toast("LOCK CLR");
         } else if (screen == SCR_HOME) {
             kmode = (uint8_t)((kmode + 1u) % N_KMODE);
         } else {
             home_prev_screen = screen;
-            preset_renaming = 0u;
-            preset_confirm = 0u;
-            screen = SCR_HOME;
+            enter_track_screen(SCR_HOME);
         }
     }
-    if (b_rise & (1u << B_EDIT)) { screen = SCR_EDIT; preset_renaming = 0u; preset_confirm = 0u; }
-    if (b_rise & (1u << B_ENV))  { screen = SCR_ENV;  preset_renaming = 0u; preset_confirm = 0u; }
-    if (b_rise & (1u << B_SEL))  { screen = SCR_FLT;  preset_renaming = 0u; preset_confirm = 0u; }
-    if (b_rise & (1u << B_LFO))  { screen = SCR_LFO;  preset_renaming = 0u; preset_confirm = 0u; }
+    if (b_rise & (1u << B_EDIT)) enter_track_screen(SCR_EDIT);
+    if (b_rise & (1u << B_ENV))  enter_track_screen(SCR_ENV);
+    if (b_rise & (1u << B_SEL))  enter_track_screen(SCR_FLT);
+    if (b_rise & (1u << B_LFO))  enter_track_screen(SCR_LFO);
     if (b_rise & (1u << B_SEQ))  { screen = SCR_SEQ;  preset_renaming = 0u; preset_confirm = 0u; }
     if (b_rise & (1u << B_ARP))  { screen = SCR_TRIG; preset_renaming = 0u; preset_confirm = 0u; }
     if (b_rise & (1u << B_GLO))  { screen = SCR_GLO;  preset_renaming = 0u; preset_confirm = 0u; }
     /* B_FX: Per-Track Insert FX (Crescent BARK); second tap toggles BARK P1 <-> P2 (Ring Mod) */
     if (b_rise & (1u << B_FX))   {
-        preset_renaming = 0u; preset_confirm = 0u;
-        if (screen == SCR_TFX) tfx_page ^= 1u;
-        else { screen = SCR_TFX; tfx_page = 0u; }
+        if (screen == SCR_TFX) { preset_renaming = 0u; preset_confirm = 0u; tfx_page ^= 1u; }
+        else { enter_track_screen(SCR_TFX); tfx_page = 0u; }
     }
 
     /* B_PLAY: Transport Start / Stop */
@@ -1931,13 +1957,14 @@ static void handle_inputs(void)
         if (step_page > 0u) step_page--;
     }
     if (b_rise & (1u << B_OCTUP)) {
-        uint8_t len = active_lane_len(sel_bus);
+        uint8_t lane = active_step_lane();
+        uint8_t len = active_lane_len(lane);
         if (step_page < 7u) {
             step_page++;
             uint8_t need = (uint8_t)((step_page + 1u) * 16u);
             if (len < need) {
-                if (sel_bus < N_TRACKS) pat.trk[sel_bus].seq_len = need;
-                else pat.bus_len[sel_bus - BUS_FX1] = need;
+                if (lane < N_TRACKS) pat.trk[lane].seq_len = need;
+                else pat.bus_len[lane - BUS_FX1] = need;
                 dirty = 1u;
             }
         }
@@ -1995,22 +2022,36 @@ static void handle_inputs(void)
             if (wi >= 0) {
                 int sidx = (int)step_page * 16 + wi;
                 if (held_step == sidx) {
-                    int is_euc = (sel_bus < N_TRACKS && pat.trk[sel_bus].seq_mode == SEQM_EUCLID);
-                    if (!held_step_plocked && !is_euc) {
-                        step_t *st = &pat.steps[sel_bus][sidx];
-                        if (st->flags & SF_TRIG) {
+                    uint8_t lane = active_step_lane();
+                    int is_euc = (lane < N_TRACKS && pat.trk[lane].seq_mode == SEQM_EUCLID);
+                    if (!held_step_plocked) {
+                        step_t *st = &pat.steps[lane][sidx];
+                        if (is_euc) {
+                            if (plock_step_has(&pat, lane, (uint8_t)sidx) || st->note != 0 ||
+                                (st->flags & (SF_RETRIG_MASK | SF_ACCENT)) != 0u) {
+                                plock_clear_step(&pat, lane, (uint8_t)sidx);
+                                st->note = 0;
+                                st->vel = 104u;
+                                st->cond_micro = (7u << 4) | COND_100;
+                                st->flags &= (uint8_t)~(SF_PLOCK | SF_RETRIG_MASK | SF_ACCENT);
+                                dirty = 1u;
+                                show_toast("LOCK CLR");
+                            }
+                        } else if (st->flags & SF_TRIG) {
                             st->flags = 0u;
                             st->note = 0;
                             st->vel = 104u;
                             st->cond_micro = (7u << 4) | COND_100;
-                            plock_clear_step(&pat, sel_bus, (uint8_t)sidx);
+                            plock_clear_step(&pat, lane, (uint8_t)sidx);
+                            dirty = 1u;
                         } else {
+                            plock_clear_step(&pat, lane, (uint8_t)sidx);
                             st->flags = SF_TRIG;
                             st->note = 0;
                             st->vel = 104u;
                             st->cond_micro = (7u << 4) | COND_100;
+                            dirty = 1u;
                         }
-                        dirty = 1u;
                     }
                     held_step = -1;
                     held_step_plocked = 0u;
@@ -2027,6 +2068,7 @@ static void handle_inputs(void)
 static void update_leds(void)
 {
     uint32_t b_led = 0u, k_led = 0u;
+    uint8_t lane = active_step_lane();
     int i;
     if (screen == SCR_HOME) b_led |= 1u << B_HOME;
     if (screen == SCR_EDIT) b_led |= 1u << B_EDIT;
@@ -2050,15 +2092,15 @@ static void update_leds(void)
             else if (i == BUS_FX2) on = !pat.fx.fx2_muted;
             else on = !pat.fx.mst_bypass;
         } else {
-            on = (i == (int)sel_bus);
+            on = (i == (int)lane);
         }
         if (on) k_led |= 1u << BLACK_KEYS[i];
     }
-    uint8_t cur_s = trk_step[sel_bus];
-    uint8_t cur_prev = cur_s > 0u ? (uint8_t)(cur_s - 1u) : (uint8_t)(active_lane_len(sel_bus) - 1u);
+    uint8_t cur_s = trk_step[lane];
+    uint8_t cur_prev = cur_s > 0u ? (uint8_t)(cur_s - 1u) : (uint8_t)(active_lane_len(lane) - 1u);
     for (i = 0; i < 16; i++) {
         int sidx = (int)step_page * 16 + i;
-        int on = lane_step_is_trig(&pat, sel_bus, (uint8_t)sidx);
+        int on = lane_step_is_trig(&pat, lane, (uint8_t)sidx);
         if (seq_running && sidx == (int)cur_prev) on = !on;
         if (on) k_led |= 1u << WHITE_KEYS[i];
     }
@@ -4915,7 +4957,20 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "sc_src"))      { *got = (int)pat.fx.mst_sc_src; return 1; }
     if (fl_str_eq(what, "step0_on"))    { *got = (pat.steps[sel_bus][0].flags & SF_TRIG) != 0; return 1; }
     if (fl_str_eq(what, "step0_plock")) { *got = plock_step_has(&pat, sel_bus, 0); return 1; }
+    if (fl_str_eq(what, "step0_sa_plock")) { *got = plock_get(&pat, last_trk, 0, PL_SEND_A, 0); return 1; }
     if (fl_str_eq(what, "step2_note"))  { *got = (int)pat.steps[sel_bus][2].note; return 1; }
+    if (fl_str_eq(what, "init_lvl100")) {
+#ifdef PLAT_HOST
+        static pattern_t tmp_init;
+        int ti, ok = 1;
+        flare_load_init(&tmp_init);
+        for (ti = 0; ti < N_TRACKS; ti++) if (tmp_init.trk[ti].level != 100u) ok = 0;
+        *got = ok;
+#else
+        *got = 1;
+#endif
+        return 1;
+    }
     if (fl_str_eq(what, "hot_list"))    { *got = (int)hot_list; return 1; }
     if (fl_str_eq(what, "glo_sel"))     { *got = (int)glo_sel; return 1; }
     if (fl_str_eq(what, "nan_cnt"))     { *got = (int)dbg_nan_cnt; return 1; }

@@ -1266,10 +1266,13 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
         float pitch_st = (cfg->fx1_p2[0] >= 48u && cfg->fx1_p2[0] <= 52u) ? 0.0f
                        : (((float)cfg->fx1_p2[0] - 50.0f) * 0.48f);
         td.target = fx_td_time_s(k0, (float)tempo_bpm) * 44100.0f;
-        td.fb_gain = fbk * (0.98f + 0.42f * fbk * fbk);
+        /* Exact unity small-signal feedback crunch (inv_fb_norm = 1/fb_drive) so DRIVE/WEAR
+         * add warm harmonic saturation without pulling self-oscillation down to 50% FDBK.
+         * Feedback decays cleanly up to ~91% knob (100% readout) and self-oscillates 100%..110%. */
+        td.fb_gain = fbk * (1.00f + 0.16f * fbk * fbk);
         td.in_drive = fx_td_drive(drv) + 0.35f * wear;
-        td.fb_drive = 1.0f + 1.8f * fbk * fbk + 8.0f * drv * drv + 4.5f * wear * wear;
-        td.inv_fb_norm = fx_clamp(1.0f / (1.0f + 0.25f * (td.fb_drive - 1.0f)), 0.58f, 1.0f);
+        td.fb_drive = 1.0f + 0.6f * fbk * fbk + 2.4f * drv * drv + 1.2f * wear * wear;
+        td.inv_fb_norm = 1.0f / td.fb_drive;
         td.wear = wear;
         if (wear > 0.25f) {
             float g = (wear - 0.25f) * (1.0f / 0.75f);

@@ -3433,6 +3433,13 @@ static void draw_screen_fx(void)
                 float ts = fx_hybrid_time_s(k01, (float)glo.tempo_bpm, min_s, max_s);
                 fmt_u_suf((int32_t)(ts * 1000.0f + 0.5f), "ms", v[i]);
             }
+        } else if (!on_p2 && algo == FXA_TAPE_DLY && i == 1) {
+            fmt_u_suf((int32_t)((float)kv * 1.10f + 0.5f), "%", v[i]);
+        } else if (!on_p2 && algo == FXA_TAPE_DLY && i == 3) {
+            float d = (float)kv * 0.01f;
+            int32_t db = (int32_t)(6.0206f * fm_log2f(1.0f + 11.0f * d * d) + 0.5f);
+            if (db > 0) fmt_signed(db, "dB", v[i]);
+            else str_set(v[i], "0dB");
         } else if (!on_p2 && algo == FXA_BEADY && i == 1) {
             float k01 = (float)kv * 0.01f;
             if (k01 >= FX_BEADS_DELAY_K) str_set(v[i], "DELAY");

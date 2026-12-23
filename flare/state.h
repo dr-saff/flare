@@ -122,14 +122,16 @@ enum {
     BARK_CRUSH,
     BARK_DRYAD,
     BARK_FOLD,
+    BARK_FUZZ,
     BARK_HARD,
     BARK_SCURVE,
     BARK_SHRED,
     BARK_TRI,
+    BARK_TUBE,
     N_BARK
 };
 static const char *const BARK_NAMES[N_BARK] = {
-    "BYPASS", "CRUSH", "DRYAD", "FOLD", "HARD", "S-CURVE", "SHRED", "TRI"
+    "BYPASS", "CRUSH", "DRYAD", "FOLD", "FUZZ", "HARD", "S-CURVE", "SHRED", "TRI", "TUBE"
 };
 
 /* LFO waves & modes */
@@ -224,6 +226,7 @@ enum {
     PL_BARK_TONE,   /* 0..100 */
     PL_BARK_RM,     /* 0..100 */
     PL_NOTE_LEN,    /* 0..N_NLEN-1 (TRIG, 1/8..64 steps, INF) */
+    PL_GLIDE,       /* 0..100 (portamento time, OFF / 5ms..1.50s) */
     PL_FX1_K1,      /* FX1 bus locks (lane BUS_FX1) */
     PL_FX1_K2,
     PL_FX1_K3,
@@ -331,7 +334,7 @@ typedef struct {
     uint8_t seq_len;     /* 1..128 */
     uint8_t clk_div;     /* DIV_* */
     uint8_t note_len;    /* 0..N_NLEN-1 (0=TRIG, 1..15=steps, 16=INF) */
-    uint8_t glide;       /* 0..100 (portamento time, reserved for next step) */
+    uint8_t glide;       /* 0..100 (portamento time, OFF / 5ms..1.50s) */
 } track_cfg_t;
 
 typedef struct {

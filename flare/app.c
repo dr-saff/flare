@@ -255,7 +255,7 @@ static void show_toast(const char *msg)
 }
 
 /* ---------------------------------------------------------- Flash Save/Load --- */
-#define STATE_MAGIC 0x35544C46u /* "FLT5" */
+#define STATE_MAGIC 0x36544C46u /* "FLT6" */
 #define GLO_MAGIC   0x33474C46u /* "FLG3" */
 
 typedef struct {
@@ -1313,12 +1313,12 @@ static void handle_encoders(void)
             touch_hot_list(HL_FLT);
             dirty = 1u;
         }
-        if (e_alg != 0) { dismiss_hot_list(); edit_u8_lockable(last_trk, PL_FLT_DEC, &tc->flt_dec, e_alg * 2, 0, 100); }
-        if (e_sel != 0) { dismiss_hot_list(); edit_u8_lockable(last_trk, PL_FLT_ENV, &tc->flt_env, e_sel * 2, 0, 100); }
-        if (e_k[0]) edit_u8_lockable(last_trk, PL_CUTOFF, &tc->cutoff, e_k[0] * 2, 0, 100);
-        if (e_k[1]) edit_u8_lockable(last_trk, PL_RESO,   &tc->reso,   e_k[1] * 2, 0, 100);
-        if (e_k[2]) edit_u8_lockable(last_trk, PL_DRIVE,  &tc->drive,  e_k[2] * 2, 0, 100);
-        if (e_k[3]) { tc->flt_keytrk = (uint8_t)clamp((int32_t)tc->flt_keytrk + e_k[3] * 3, 0, 100); dirty = 1u; }
+        if (e_alg != 0) { dismiss_hot_list(); edit_u8_lockable(last_trk, PL_GLIDE, &tc->glide, e_alg * 2, 0, 100); }
+        if (e_sel != 0) { dismiss_hot_list(); tc->flt_keytrk = (uint8_t)clamp((int32_t)tc->flt_keytrk + e_sel * 3, 0, 100); dirty = 1u; }
+        if (e_k[0]) edit_u8_lockable(last_trk, PL_CUTOFF,  &tc->cutoff,  e_k[0] * 2, 0, 100);
+        if (e_k[1]) edit_u8_lockable(last_trk, PL_RESO,    &tc->reso,    e_k[1] * 2, 0, 100);
+        if (e_k[2]) edit_u8_lockable(last_trk, PL_FLT_ENV, &tc->flt_env, e_k[2] * 2, 0, 100);
+        if (e_k[3]) edit_u8_lockable(last_trk, PL_FLT_DEC, &tc->flt_dec, e_k[3] * 2, 0, 100);
     } else if (screen == SCR_TFX) {
         if (e_pre != 0) {
             tc->bark_mode = (uint8_t)((tc->bark_mode + N_BARK + (e_pre > 0 ? 1 : -1)) % N_BARK);
@@ -2314,7 +2314,7 @@ static void draw_screen_env(void)
     draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)lvl * 0.01f, 0, "LEVEL",  v3, knob_col_for(last_trk, PL_LEVEL), LD_LEVEL);
 }
 
-/* SEL button: Dedicated Track FILTER — exact Crescent lib/filter_multi.h 6 modes (PRESET=Type, KA=Flt Dec, KS=Flt Env) */
+/* SEL button: Dedicated Track FILTER — exact Crescent lib/filter_multi.h 6 modes (PRESET=Type, KA=Glide, KS=Keytrk) */
 static void draw_screen_flt(void)
 {
     const track_cfg_t *c = &pat.trk[last_trk];
@@ -2322,7 +2322,7 @@ static void draw_screen_flt(void)
     int i;
     int32_t cut  = knob_val_u8(last_trk, PL_CUTOFF,  c->cutoff);
     int32_t res  = knob_val_u8(last_trk, PL_RESO,    c->reso);
-    int32_t drv  = knob_val_u8(last_trk, PL_DRIVE,   c->drive);
+    int32_t gld  = knob_val_u8(last_trk, PL_GLIDE,   c->glide);
     int32_t fenv = knob_val_u8(last_trk, PL_FLT_ENV, c->flt_env);
     int32_t fdec = knob_val_u8(last_trk, PL_FLT_DEC, c->flt_dec);
     uint8_t ft   = c->flt_type < N_FLT ? c->flt_type : FLT_LP24;
@@ -2340,10 +2340,25 @@ static void draw_screen_flt(void)
     str_append(title, FLT_NAMES[ft]);
     draw_header(badge, title, 0, C_GRAY);
 
-    fmt_u_suf(fdec, "%", vka);
-    fmt_signed(fenv - 50, "", vks);
-    draw_side_knobs("F DEC", vka, (float)fdec * 0.01f, 0, knob_col_for(last_trk, PL_FLT_DEC), LD_NONE,
-                    "F ENV", vks, (float)fenv * 0.01f, 1, knob_col_for(last_trk, PL_FLT_ENV), LD_NONE);
+    if (gld == 0) {
+        str_set(vka, "OFF");
+    } else {
+        float gs = fl_glide_time_s((uint8_t)gld);
+        if (gs < 1.0f) {
+            fmt_u_suf((int32_t)(gs * 1000.0f + 0.5f), "ms", vka);
+        } else {
+            char dig[4];
+            int32_t d10 = (int32_t)(gs * 10.0f + 0.5f);
+            itoa_dec(d10 / 10, vka);
+            str_append(vka, ".");
+            itoa_dec(d10 % 10, dig);
+            str_append(vka, dig);
+            str_append(vka, "s");
+        }
+    }
+    fmt_u_suf(c->flt_keytrk, "%", vks);
+    draw_side_knobs("GLIDE",  vka, (float)gld * 0.01f, 0, knob_col_for(last_trk, PL_GLIDE), LD_NONE,
+                    "KEYTRK", vks, (float)c->flt_keytrk * 0.01f, 0, FL_ORANGE, LD_NONE);
 
     /* Exact Crescent closed-form |H(jw)| across 20 Hz .. 18 kHz in right viewport (x=68..232, y=42..150) */
     cv_line(68, 150, 232, 150, C_LINE);
@@ -2418,12 +2433,12 @@ static void draw_screen_flt(void)
     const char *res_lbl = (ft == FLT_COMB) ? "FDBK" : (ft == FLT_NOTCH ? "Q" : "RESO");
     if (is_bip) fmt_signed((res - 50) * 2, "%", v1);
     else fmt_u_suf(res, "%", v1);
-    fmt_u_suf(drv, "%", v2);
-    fmt_u_suf(c->flt_keytrk, "%", v3);
+    fmt_signed(fenv - 50, "", v2);
+    fmt_u_suf(fdec, "%", v3);
     draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, cut01, 0, "CUTOFF", v0, knob_col_for(last_trk, PL_CUTOFF), LD_CUTOFF);
     draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, res01, is_bip, res_lbl, v1, knob_col_for(last_trk, PL_RESO), LD_RESO);
-    draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)drv * 0.01f, 0, "DRIVE",  v2, knob_col_for(last_trk, PL_DRIVE), LD_BARK);
-    draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)c->flt_keytrk * 0.01f, 0, "KEYTRK", v3, FL_ORANGE, LD_NONE);
+    draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)fenv * 0.01f, 1, "F ENV", v2, knob_col_for(last_trk, PL_FLT_ENV), LD_NONE);
+    draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)fdec * 0.01f, 0, "F DEC", v3, knob_col_for(last_trk, PL_FLT_DEC), LD_NONE);
 }
 
 /* FX button: Dedicated Per-Track Insert FX — Crescent BARK (PRESET=Mode, KA=Route, KS=RM Mix) */
@@ -3358,6 +3373,10 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "nlen0"))       { *got = (int)pat.trk[0].note_len; return 1; }
     if (fl_str_eq(what, "swarmz_mod"))  { *got = (int)pat.trk[7].sub; return 1; }
     if (fl_str_eq(what, "bark_mode0"))  { *got = (int)pat.trk[0].bark_mode; return 1; }
+    if (fl_str_eq(what, "glide6"))      { *got = (int)pat.trk[6].glide; return 1; }
+    if (fl_str_eq(what, "keytrk6"))     { *got = (int)pat.trk[6].flt_keytrk; return 1; }
+    if (fl_str_eq(what, "fenv6"))       { *got = (int)pat.trk[6].flt_env; return 1; }
+    if (fl_str_eq(what, "fdec6"))       { *got = (int)pat.trk[6].flt_dec; return 1; }
     if (fl_str_eq(what, "lfo_dest0"))   { *got = (int)pat.trk[0].lfo_dest; return 1; }
     if (fl_str_eq(what, "lfo_active0")) { *got = (fm_fabsf(g_vviz.lfo_val[0]) > 0.01f) ? 1 : 0; return 1; }
     if (fl_str_eq(what, "active_slot")) { *got = (int)active_pat_slot; return 1; }

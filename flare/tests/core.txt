@@ -107,8 +107,22 @@ shot flare_env.png
 tap SEL
 wait 40
 expect screen 3
+turn ALGO 20
+turn SELECT 10
+turn K3 5
+turn K4 5
 wait 80
+expect glide6 40
+expect keytrk6 30
+expect fenv6 84
+expect fdec6 52
+expect nan_cnt 0
 shot flare_flt.png
+turn ALGO -20
+turn SELECT -10
+turn K3 -5
+turn K4 -5
+wait 40
 
 tapkey b0
 wait 40
@@ -120,6 +134,25 @@ turn PRESET 1
 wait 40
 expect bark_mode0 3
 expect hot_list 7
+turn PRESET 1
+wait 40
+expect bark_mode0 4
+wait 1050
+expect hot_list 0
+wait 120
+expect nan_cnt 0
+shot flare_bark_fuzz.png
+turn PRESET 5
+wait 40
+expect bark_mode0 9
+wait 1050
+expect hot_list 0
+wait 120
+expect nan_cnt 0
+shot flare_bark_tube.png
+turn PRESET -6
+wait 40
+expect bark_mode0 3
 wait 1050
 expect hot_list 0
 shot flare_bark.png

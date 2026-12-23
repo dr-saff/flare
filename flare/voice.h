@@ -43,6 +43,15 @@ int  voice_poll_rains_events(int trk, uint32_t *cursor, voice_rains_ev_t *out, i
 float fl_bark_shape(uint8_t mode, float x, float k0, float k2);
 int   fl_bark_overdriven(uint8_t mode, float x, float k0, float k2);
 
+/* Exact Crescent exponential portamento time (0 -> 0s, 1..100 -> ~5 ms .. ~1.50 s) */
+static inline float fl_glide_time_s(uint8_t glide_u8)
+{
+    if (glide_u8 == 0u) return 0.0f;
+    float g01 = (float)glide_u8 * 0.01f;
+    if (g01 > 1.0f) g01 = 1.0f;
+    return 0.005f * fm_exp2f(g01 * 8.23f);
+}
+
 /* Dynamic Core 1 / Core 2 track balancer using measured per-track & FX CPU % */
 uint8_t voice_plan_core2_mask(const pattern_t *pat, uint32_t c2_fx_pct);
 

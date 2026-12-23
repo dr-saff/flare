@@ -975,7 +975,7 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_bark_fl(uint8_t dt, fl
     /* Wet processed wave: FL_ORANGE normally, FL_YELLOW wherever drive/fold/shred/crush bites */
     {
         float hold_px = (dt == BARK_CRUSH && k0 >= 0.01f) ? (1.0f + k0 * k0 * 14.0f) : 1.0f;
-        int32_t step = (dt == BARK_CRUSH || dt == BARK_SHRED || dt == BARK_FOLD) ? 1 : 2;
+        int32_t step = (dt == BARK_CRUSH || dt == BARK_SHRED || dt == BARK_FOLD || dt == BARK_FUZZ) ? 1 : 2;
         for (i = 0; i <= ww; i += step) {
             float u = (float)i / (float)ww;
             float dry = amp * (0.76f * fm_sinf(FM_TWO_PI * 2.0f * u + phase) +

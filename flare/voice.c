@@ -37,6 +37,7 @@ typedef struct {
     uint8_t  lfo_rate;
     int8_t   lfo_depth;
     uint8_t  note_len;
+    uint8_t  glide;
 } trk_lock_state_t;
 
 static float g_step_samples = 5334.677f; /* 16th-note duration at 124 BPM */
@@ -52,7 +53,10 @@ typedef struct {
     uint8_t  cur_sub;
     uint8_t  gate;
     uint8_t  sounding;
+    uint8_t  has_pitch;
     float    note_f;
+    float    pitch_cur;
+    float    pitch_target;
     float    vel;
     /* Per-track AMP Envelope (AD/AHD/GATE) & dedicated Filter Envelope */
     float    env_amp;
@@ -202,6 +206,7 @@ static void rebuild_arena(const pattern_t *pat)
         trk_rt[t].eng = track_arena + off;
         trk_rt[t].eng_bytes = need;
         trk_rt[t].sounding = 0;
+        trk_rt[t].has_pitch = 0;
         trk_rt[t].env_amp = 0.0f;
         off += need;
         init_track_engine(t, mch, pat->trk[t].sub);
@@ -235,6 +240,7 @@ int voice_sync_kit(const pattern_t *pat)
             if (trk_rt[t].eng && need <= trk_rt[t].eng_bytes) {
                 /* Fast in-place single-track swap without disturbing the other 7 tracks! */
                 trk_rt[t].sounding = 0;
+                trk_rt[t].has_pitch = 0;
                 trk_rt[t].env_amp = 0.0f;
                 init_track_engine(t, mch, pat->trk[t].sub);
                 g_vviz.trk_cpu_q8[t] = 0u;
@@ -301,6 +307,7 @@ static void load_step_locks(trk_lock_state_t *lk, const pattern_t *pat, int t, i
         case PL_BARK_TONE: lk->bark_tone = (uint8_t)v;  lk->mask |= (1u << PL_BARK_TONE); break;
         case PL_BARK_RM:   lk->bark_rm = (uint8_t)v;    lk->mask |= (1u << PL_BARK_RM); break;
         case PL_NOTE_LEN:  lk->note_len = (uint8_t)v;   lk->mask |= (1u << PL_NOTE_LEN); break;
+        case PL_GLIDE:     lk->glide = (uint8_t)v;      lk->mask |= (1u << PL_GLIDE); break;
         default: break;
         }
     }
@@ -351,13 +358,20 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     uint8_t eff_dec  = LK_U8(lk, PL_DECAY, decay);
     uint8_t eff_fdec = LK_U8(lk, PL_FLT_DEC, flt_dec);
     uint8_t eff_nlen = LK_U8(lk, PL_NOTE_LEN, note_len);
+    uint8_t eff_gld  = LK_U8(lk, PL_GLIDE, glide);
     if (eff_nlen >= N_NLEN) eff_nlen = NLEN_TRIG;
 
     float n_st = note_st + (float)eff_tune;
     if (r->cur_mch == MCH_SAMPLE) {
         n_st += ((float)eff_k0 - 50.0f) * 0.24f;
     }
-    r->note_f = fl_clamp(n_st, 12.0f, 116.0f);
+    float target_note = fl_clamp(n_st, 12.0f, 116.0f);
+    r->pitch_target = target_note;
+    if (eff_gld == 0u || !r->has_pitch) {
+        r->pitch_cur = target_note;
+    }
+    r->has_pitch = 1u;
+    r->note_f = r->pitch_cur;
     g_vviz.note[trk] = r->note_f;
     g_vviz.trig_cnt[trk]++;
     r->vel = fl_clamp(vel01, 0.05f, 1.0f);
@@ -466,6 +480,7 @@ void voice_panic(void)
     for (t = 0; t < N_TRACKS; t++) {
         trk_rt[t].sounding = 0;
         trk_rt[t].gate = 0;
+        trk_rt[t].has_pitch = 0;
         trk_rt[t].env_amp = 0.0f;
         trk_rt[t].env_flt = 0.0f;
         trk_rt[t].env_stage = 0u;
@@ -567,7 +582,9 @@ static inline __attribute__((always_inline)) float bark_drive_gain(uint8_t mode,
     switch (mode) {
     case BARK_HARD:  return fm_exp2f(k0 * 6.5f);
     case BARK_FOLD:  return fm_exp2f(k0 * 5.2f);
+    case BARK_FUZZ:  return 1.0f + 4.5f * k0;
     case BARK_TRI:   return fm_exp2f(k0 * 5.5f);
+    case BARK_TUBE:  return 1.0f + 2.8f * k0 + 2.8f * k0 * k0;
     case BARK_SHRED: return fm_exp2f(k0 * 5.8f);
     case BARK_DRYAD: return 1.0f + 3.0f * k0 + 5.2f * k0 * k0;
     default:         return fm_exp2f(k0 * 6.0f); /* BARK_SCURVE */
@@ -605,9 +622,52 @@ static inline __attribute__((always_inline)) float bark_curve(uint8_t mode, floa
     }
 }
 
+/* Exact Crescent 2-stage asymmetric filter drive circuits (FDRV_TUBE / FDRV_FUZZ) */
+typedef struct {
+    float g1, a1, dc1, h1;
+    float g2, a2, dc2, norm;
+    int   clean;
+} bark_fdrv_t;
+
+static inline __attribute__((always_inline)) void bark_fdrv_setup(uint8_t mode, float k0, float k2, bark_fdrv_t *c)
+{
+    c->clean = (k0 < 0.005f && k2 < 0.005f);
+    if (mode == BARK_TUBE) {
+        float d2 = k0 * k0;
+        c->g1 = 1.0f + 2.8f * k0 + 2.8f * d2;
+        c->a1 = 0.28f * k0 + 0.26f * k2;
+        c->dc1 = bark_soft_clip(c->a1);
+        c->h1 = 1.0f + 0.60f * k0;
+        c->g2 = 1.0f + 1.4f * k0 + 1.0f * d2;
+        c->a2 = 0.20f * k0 + 0.14f * k2;
+        c->dc2 = bark_soft_clip(c->a2);
+        c->norm = 1.0f / (1.0f + 0.22f * k0 + 0.30f * fm_fabsf(c->dc2));
+    } else { /* BARK_FUZZ */
+        c->g1 = 1.0f + 4.5f * k0;
+        c->a1 = 0.16f * k0 + 0.12f * k2;
+        c->dc1 = bark_soft_clip(c->a1);
+        c->h1 = 0.58f;
+        c->g2 = (k0 > 0.005f) ? fm_exp2f(k0 * 4.5f) : 1.0f;
+        c->a2 = 0.28f * k0 + 0.34f * k2;
+        c->dc2 = bark_soft_clip(c->a2);
+        c->norm = (1.0f + 0.35f * k0) / (1.0f + fm_fabsf(c->dc2));
+    }
+}
+
+static inline __attribute__((always_inline)) float bark_fdrv_apply(float x, const bark_fdrv_t *c)
+{
+    float s1 = (bark_soft_clip(x * c->g1 + c->a1) - c->dc1) * c->h1;
+    return fl_clamp((bark_soft_clip(s1 * c->g2 + c->a2) - c->dc2) * c->norm, -1.0f, 1.0f);
+}
+
 float fl_bark_shape(uint8_t mode, float x, float k0, float k2)
 {
     if (mode == BARK_BYPASS) return fl_clamp(x, -1.0f, 1.0f);
+    if (mode == BARK_TUBE || mode == BARK_FUZZ) {
+        bark_fdrv_t c;
+        bark_fdrv_setup(mode, k0, k2, &c);
+        return c.clean ? fl_clamp(x, -1.0f, 1.0f) : bark_fdrv_apply(x, &c);
+    }
     if (mode == BARK_DRYAD) {
         if (k0 < 0.005f && k2 < 0.005f) return x;
         float d = bark_drive_gain(BARK_DRYAD, k0);
@@ -646,7 +706,9 @@ int fl_bark_overdriven(uint8_t mode, float x, float k0, float k2)
         switch (mode) {
         case BARK_HARD:  return ax * d >= 0.98f;
         case BARK_FOLD:  return ax * d > 1.0f;
+        case BARK_FUZZ:  return (k0 >= 0.02f || k2 >= 0.02f) && (ax * d > 0.45f);
         case BARK_TRI:   return ax * d > 1.0f;
+        case BARK_TUBE:  return (k0 >= 0.02f || k2 >= 0.02f) && (ax * d > 0.85f);
         case BARK_SHRED: return ax * d > 0.65f;
         case BARK_DRYAD: return (k0 >= 0.02f || k2 >= 0.02f) && (ax * d > 0.72f || k2 > 0.25f);
         default:         return ax * d > 1.15f;
@@ -695,7 +757,10 @@ static PLAT_RAM_CODE __attribute__((noinline)) void bark_process_track(trk_rt_t 
             tone_a = fl_clamp(1.0f - fm_exp2f(-hz * (FM_TWO_PI * 1.442695f / 44100.0f)), 0.002f, 0.92f);
         }
         float drive = bark_drive_gain(mode, k0);
-        int has_asym = (mode != BARK_DRYAD && mode != BARK_CRUSH && k2 > 0.005f);
+        int is_fdrv = (mode == BARK_TUBE || mode == BARK_FUZZ);
+        bark_fdrv_t fd;
+        if (is_fdrv) bark_fdrv_setup(mode, k0, k2, &fd);
+        int has_asym = (!is_fdrv && mode != BARK_DRYAD && mode != BARK_CRUSH && k2 > 0.005f);
         float asym_b = 0.45f * k2;
         float asym_dc = has_asym ? bark_curve(mode, asym_b) : 0.0f;
         float d_bias = 0.34f * k0 + 0.14f * k2;
@@ -720,7 +785,9 @@ static PLAT_RAM_CODE __attribute__((noinline)) void bark_process_track(trk_rt_t 
                 hp1 += tone_a * (x - hp1); x -= hp1;
                 hp2 += tone_a * (x - hp2); x -= hp2;
             }
-            if (mode == BARK_DRYAD) {
+            if (is_fdrv) {
+                wet = fd.clean ? x : bark_fdrv_apply(x, &fd);
+            } else if (mode == BARK_DRYAD) {
                 if (dryad_clean) {
                     wet = x;
                 } else {
@@ -983,21 +1050,49 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         /* Keep live AMP decay responsive to both live DECAY knob turns & LFO->DECAY */
         r->env_amp_mul = env_decay_mul_from_u8(dec01);
 
+        /* Step Crescent exponential portamento (5ms..1.50s, tau = t * 0.35) */
+        int gliding = 0;
+        if (r->has_pitch) {
+            float diff = r->pitch_target - r->pitch_cur;
+            if (fm_fabsf(diff) > 0.005f) {
+                float t_s = fl_glide_time_s(LK_U8(lk, PL_GLIDE, glide));
+                if (t_s <= 0.0005f) {
+                    r->pitch_cur = r->pitch_target;
+                } else {
+                    float dt = (float)n * (1.0f / 44100.0f);
+                    float tau = t_s * 0.35f;
+                    r->pitch_cur += diff * (dt / (tau + dt));
+                }
+                gliding = 1;
+            } else {
+                r->pitch_cur = r->pitch_target;
+            }
+            r->note_f = r->pitch_cur;
+        }
+        int pitch_live = gliding || (tune_mod != 0.0f);
+        float eff_note = fl_clamp(r->note_f + tune_mod, 12.0f, 116.0f);
+
         /* 1. Render raw mono machine block */
         if (mch_is_lxr(r->cur_mch)) {
             lxr_voice_t *lv = (lxr_voice_t *)r->eng;
-            lxr_voice_set_params(lv, fl_clamp(k0 + tune_mod * 0.04f, 0.0f, 1.0f), k1, k2, k3);
+            lxr_voice_set_params(lv, k0, k1, k2, k3);
+            if (pitch_live) {
+                lv->base_hz = fl_clamp(440.0f * fm_exp2f((eff_note - 69.0f) * (1.0f / 12.0f)), 22.0f, 8000.0f);
+            }
             PLAT_FAR(lxr_voice_render)(lv, v_tmp, n);
             if (!lv->active) r->sounding = 0;
         } else if (r->cur_mch == MCH_SAMPLE) {
             sample_voice_t *sv = (sample_voice_t *)r->eng;
+            if (pitch_live) {
+                sv->rate = fl_clamp(fm_exp2f((eff_note - 60.0f) * (1.0f / 12.0f)), 0.25f, 4.0f);
+            }
             PLAT_FAR(sample_voice_render)(sv, v_tmp, n);
             if (!sv->active) r->sounding = 0;
         } else if (r->cur_mch == MCH_RIFTIA) {
             osc_riftia_t *rf = (osc_riftia_t *)r->eng;
             uint32_t off = 0u;
             osc_riftia_set_params(rf, k0, k1, k2, k3, 0.25f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
-            if (tune_mod != 0.0f) osc_riftia_set_note(rf, r->note_f + tune_mod);
+            if (pitch_live) osc_riftia_set_note(rf, eff_note);
             while (off < n) {
                 uint32_t ch = n - off;
                 if (ch > 24u) ch = 24u;
@@ -1008,7 +1103,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             osc_swarmz_t *sw = (osc_swarmz_t *)r->eng;
             uint32_t off = 0u;
             osc_swarmz_set_params(sw, k0, k1, k2, k3, 0.5f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
-            if (tune_mod != 0.0f) osc_swarmz_set_note(sw, r->note_f + tune_mod);
+            if (pitch_live) osc_swarmz_set_note(sw, eff_note);
             while (off < n) {
                 uint32_t ch = n - off;
                 if (ch > 64u) ch = 64u;
@@ -1019,6 +1114,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             osc_rains_t *rn = (osc_rains_t *)r->eng;
             uint32_t off = 0u;
             osc_rains_set_params(rn, k0, k1, k2, k3, 0.7f, (float)(sub % 5u) * 0.25f);
+            if (pitch_live) osc_rains_set_note(rn, eff_note);
             while (off < n) {
                 uint32_t ch = n - off;
                 if (ch > 24u) ch = 24u;
@@ -1028,14 +1124,16 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         } else if (r->cur_mch == MCH_DRYAD) {
             dryad_t *dr = (dryad_t *)r->eng;
             dryad_set_params(dr, k0, k1, k2, k3, 0.25f, (float)(sub % 5u) * 0.25f);
+            if (pitch_live) dryad_set_note(dr, eff_note);
             dryad_render_osc(dr, v_tmp, n, 44100.0f);
         } else if (r->cur_mch == MCH_TRYAD) {
             tryad_t *tr = (tryad_t *)r->eng;
             tryad_set_params(tr, k0, k1, k2, k3, 0.25f, k3);
+            if (pitch_live) tryad_set_note(tr, eff_note);
             tryad_render_osc(tr, v_tmp, n, 44100.0f);
         } else if (r->cur_mch == MCH_RINGY) {
             rings_voice_set_params(r->eng, k0, k1, k2, k3);
-            if (tune_mod != 0.0f) rings_voice_set_note(r->eng, r->note_f + tune_mod);
+            if (pitch_live) rings_voice_set_note(r->eng, eff_note);
             uint32_t off = 0u;
             while (off < n) {
                 uint32_t ch = n - off;
@@ -1045,7 +1143,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             }
         } else if (mch_is_plaits(r->cur_mch)) {
             plaits_voice_set_params(r->eng, k1, k2, k0);
-            if (tune_mod != 0.0f) plaits_voice_set_note(r->eng, r->note_f + tune_mod);
+            if (pitch_live) plaits_voice_set_note(r->eng, eff_note);
             uint32_t off = 0u;
             while (off < n) {
                 uint32_t ch = n - off;

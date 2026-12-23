@@ -10,10 +10,86 @@
 #define FX_VIZ_Y1 174
 #define FX_VS ((float)(FX_VIZ_Y1 - FX_VIZ_Y0) / 84.0f)
 
+/* Native Flare right-viewport transform (uniform 1:1 aspect ratio into x=[64..234], y=[46..152]) */
+#define FXV_VP_X0   64.0f
+#define FXV_VP_CY   99.0f
+#define FXV_VP_S    (170.0f / 240.0f)
+#define FXV_VP_XMIN 62
+#define FXV_VP_XMAX 238
+#define FXV_VP_YMIN 27
+#define FXV_VP_YMAX 168
+
+static inline float fxv_txf(float x) { return FXV_VP_X0 + x * FXV_VP_S; }
+static inline float fxv_tyf(float y) { return FXV_VP_CY + (y - 100.0f) * FXV_VP_S; }
+
+static APP_MINSIZE __attribute__((noinline)) void fxv_pset(int32_t x, int32_t y, uint16_t c)
+{
+    int32_t sx = pv_irnd(fxv_txf((float)x));
+    int32_t sy = pv_irnd(fxv_tyf((float)y));
+    if (sx >= FXV_VP_XMIN && sx < FXV_VP_XMAX && sy >= FXV_VP_YMIN && sy < FXV_VP_YMAX)
+        cv_pset(sx, sy, c);
+}
+
+static APP_MINSIZE __attribute__((noinline)) void fxv_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
+{
+    if (w <= 0 || h <= 0) return;
+    int32_t sx0 = pv_irnd(fxv_txf((float)x));
+    int32_t sx1 = pv_irnd(fxv_txf((float)(x + w)));
+    int32_t sy0 = pv_irnd(fxv_tyf((float)y));
+    int32_t sy1 = pv_irnd(fxv_tyf((float)(y + h)));
+    if (sx1 <= sx0) sx1 = sx0 + 1;
+    if (sy1 <= sy0) sy1 = sy0 + 1;
+    if (sx0 < FXV_VP_XMIN) sx0 = FXV_VP_XMIN;
+    if (sx1 > FXV_VP_XMAX) sx1 = FXV_VP_XMAX;
+    if (sy0 < FXV_VP_YMIN) sy0 = FXV_VP_YMIN;
+    if (sy1 > FXV_VP_YMAX) sy1 = FXV_VP_YMAX;
+    if (sx1 > sx0 && sy1 > sy0) cv_rect(sx0, sy0, sx1 - sx0, sy1 - sy0, c);
+}
+
+static APP_MINSIZE __attribute__((noinline)) void fxv_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
+{
+    float fx0 = fxv_txf((float)x0), fy0 = fxv_tyf((float)y0);
+    float fx1 = fxv_txf((float)x1), fy1 = fxv_tyf((float)y1);
+    if (c != C_BLACK && x0 != x1 && y0 != y1) {
+        cv_line_aa_clip(fx0, fy0, fx1, fy1, c, 1, FXV_VP_YMIN, FXV_VP_YMAX);
+        return;
+    }
+    {
+        int32_t sx0 = pv_irnd(fx0), sy0 = pv_irnd(fy0), sx1 = pv_irnd(fx1), sy1 = pv_irnd(fy1);
+        int32_t dx = sx1 > sx0 ? sx1 - sx0 : sx0 - sx1;
+        int32_t dy = sy1 > sy0 ? sy1 - sy0 : sy0 - sy1;
+        int32_t sx = sx0 < sx1 ? 1 : -1;
+        int32_t sy = sy0 < sy1 ? 1 : -1;
+        int32_t err = dx - dy;
+        for (;;) {
+            if (sx0 >= FXV_VP_XMIN && sx0 < FXV_VP_XMAX && sy0 >= FXV_VP_YMIN && sy0 < FXV_VP_YMAX)
+                cv_pset(sx0, sy0, c);
+            if (sx0 == sx1 && sy0 == sy1) break;
+            {
+                int32_t e2 = err * 2;
+                if (e2 > -dy) { err -= dy; sx0 += sx; }
+                if (e2 < dx)  { err += dx; sy0 += sy; }
+            }
+        }
+    }
+}
+
+static APP_MINSIZE __attribute__((noinline)) void fxv_outline(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
+{
+    if (w <= 0 || h <= 0) return;
+    int32_t sx0 = pv_irnd(fxv_txf((float)x));
+    int32_t sx1 = pv_irnd(fxv_txf((float)(x + w))) - 1;
+    int32_t sy0 = pv_irnd(fxv_tyf((float)y));
+    int32_t sy1 = pv_irnd(fxv_tyf((float)(y + h))) - 1;
+    if (sx1 < sx0) sx1 = sx0;
+    if (sy1 < sy0) sy1 = sy0;
+    outline(sx0, sy0, sx1 - sx0 + 1, sy1 - sy0 + 1, c);
+}
+
 static void fx_pset(int32_t x, int32_t y, uint16_t c)
 {
     if (x >= FX_VIZ_X0 && x <= FX_VIZ_X1 && y >= FX_VIZ_Y0 && y <= FX_VIZ_Y1)
-        cv_pset(x, y, c);
+        fxv_pset(x, y, c);
 }
 
 static uint32_t fx_hash(uint32_t x)
@@ -137,10 +213,10 @@ static APP_MINSIZE __attribute__((noinline)) void draw_rings_viz(uint8_t rm, flo
             int32_t r2_2 = (hole_r + 2) * (hole_r + 2), r3_2 = ro * ro;
             int32_t yy, xx;
 
-            cv_rect(box_x0, box_y0, bw_box, bh_box, COL_CASE_FILL);
-            cv_rect(box_x0 + 4, in_y0, bw_box - 8, in_y1 - in_y0 + 1, C_BLACK);
+            fxv_rect(box_x0, box_y0, bw_box, bh_box, COL_CASE_FILL);
+            fxv_rect(box_x0 + 4, in_y0, bw_box - 8, in_y1 - in_y0 + 1, C_BLACK);
             for (yy = in_y0 + 3; yy < in_y1; yy += 5)
-                cv_line(box_x0 + 5, yy, box_x1 - 5, yy, COL_CASE_GRN);
+                fxv_line(box_x0 + 5, yy, box_x1 - 5, yy, COL_CASE_GRN);
 
             for (yy = -ro; yy <= ro; yy++) {
                 for (xx = -ro; xx <= ro; xx++) {
@@ -153,14 +229,14 @@ static APP_MINSIZE __attribute__((noinline)) void draw_rings_viz(uint8_t rm, flo
                 }
             }
 
-            cv_line(box_x0 + 1, box_y0 + 1, box_x1 - 1, box_y0 + 1, CR_YELLOW_DIM);
-            cv_line(box_x0 + 1, box_y1 - 3, box_x1 - 1, box_y1 - 3, CR_YELLOW_DIM);
-            cv_line(x0, box_y0 + 3, x1, box_y0 + 3, C_BLACK);
-            cv_line(x0, box_y1 - 2, x1, box_y1 - 2, C_BLACK);
-            outline(box_x0, box_y0, bw_box, bh_box, COL_CASE_HI);
-            cv_line(box_x0, box_y1, box_x1, box_y1, COL_CASE_SHD);
-            cv_line(box_x1, box_y0, box_x1, box_y1, COL_CASE_SHD);
-            outline(box_x0 + 4, in_y0 - 1, bw_box - 8, (in_y1 - in_y0) + 3, CR_YELLOW_DIM);
+            fxv_line(box_x0 + 1, box_y0 + 1, box_x1 - 1, box_y0 + 1, CR_YELLOW_DIM);
+            fxv_line(box_x0 + 1, box_y1 - 3, box_x1 - 1, box_y1 - 3, CR_YELLOW_DIM);
+            fxv_line(x0, box_y0 + 3, x1, box_y0 + 3, C_BLACK);
+            fxv_line(x0, box_y1 - 2, x1, box_y1 - 2, C_BLACK);
+            fxv_outline(box_x0, box_y0, bw_box, bh_box, COL_CASE_HI);
+            fxv_line(box_x0, box_y1, box_x1, box_y1, COL_CASE_SHD);
+            fxv_line(box_x1, box_y0, box_x1, box_y1, COL_CASE_SHD);
+            fxv_outline(box_x0 + 4, in_y0 - 1, bw_box - 8, (in_y1 - in_y0) + 3, CR_YELLOW_DIM);
 
             if (pad_w > 3) {
                 int32_t py0 = in_y0 + 2, py1 = in_y1 - 2, ph = py1 - py0 + 1;
@@ -173,16 +249,16 @@ static APP_MINSIZE __attribute__((noinline)) void draw_rings_viz(uint8_t rm, flo
                     int32_t dir = side ? 1 : -1;
                     int32_t rx0 = px0 + (side ? 2 : 0), rx1 = px1 - (side ? 0 : 2);
                     if (pw < 3) continue;
-                    cv_line(in_x - dir, py0 + 2, in_x - dir, py1 - 1, C_BLACK);
-                    cv_rect(px0, py0 + 2, pw, ph - 4, COL_FELT_BG);
-                    cv_rect(rx0, py0, pw - 2, ph, COL_FELT_BG);
+                    fxv_line(in_x - dir, py0 + 2, in_x - dir, py1 - 1, C_BLACK);
+                    fxv_rect(px0, py0 + 2, pw, ph - 4, COL_FELT_BG);
+                    fxv_rect(rx0, py0, pw - 2, ph, COL_FELT_BG);
                     for (yy = py0 + 1; yy <= py1 - 1; yy++)
                         for (xx = px0 + 1; xx <= px1 - 1; xx++)
                             if (((xx + yy) % 5) == 0)
                                 fx_pset(xx, yy, COL_FELT_HI);
-                    cv_line(rx0, py0, rx1, py0, COL_FELT_RIM);
-                    cv_line(rx0, py1, rx1, py1, COL_FELT_HI);
-                    cv_line(in_x, py0 + 2, in_x, py1 - 2, COL_FELT_RIM);
+                    fxv_line(rx0, py0, rx1, py0, COL_FELT_RIM);
+                    fxv_line(rx0, py1, rx1, py1, COL_FELT_HI);
+                    fxv_line(in_x, py0 + 2, in_x, py1 - 2, COL_FELT_RIM);
                     fx_pset(in_x + dir, py0 + 1, COL_FELT_RIM);
                     fx_pset(in_x + dir, py1 - 1, COL_FELT_HI);
                 }
@@ -252,10 +328,10 @@ static APP_MINSIZE __attribute__((noinline)) void draw_rings_viz(uint8_t rm, flo
                             e * 0.52f * osc_c * (0.55f + 0.45f * fm_sinf(u * (harm + 1.0f) * FM_PI)) + 0.5f),
                             FX_VIZ_Y0 + 1, FX_VIZ_Y1 - 2);
                         if (i > 0) {
-                            cv_line(px, pu1, x, u1, col_faint);
-                            cv_line(px, pl1, x, l1, col_faint);
-                            cv_line(px, pm1, x, m1, col_mid);
-                            cv_line(px, pm2, x, m2, col_faint);
+                            fxv_line(px, pu1, x, u1, col_faint);
+                            fxv_line(px, pl1, x, l1, col_faint);
+                            fxv_line(px, pm1, x, m1, col_mid);
+                            fxv_line(px, pm2, x, m2, col_faint);
                         }
                         px = x; pu1 = u1; pl1 = l1; pm1 = m1; pm2 = m2;
                     }
@@ -270,12 +346,12 @@ static APP_MINSIZE __attribute__((noinline)) void draw_rings_viz(uint8_t rm, flo
                         int32_t x = bx0 + (i * bw) / 48, y = core_y[i];
                         if (coil_h > 0 && i > 1 && i < 47 && (i & coil_mask) == 0) {
                             int32_t ch = (i & 1) ? coil_h : (coil_h > 2 ? coil_h - 1 : coil_h);
-                            cv_line(x - 1, y - ch, x + 1, y + ch, col_edge);
+                            fxv_line(x - 1, y - ch, x + 1, y + ch, col_edge);
                             fx_pset(x - 1, y - ch, live ? CR_WHITE : C_GRAY);
                         }
-                        if (gauge >= 2) cv_line(cpx, cpy + 1, x, y + 1, col_edge);
-                        if (gauge >= 3) cv_line(cpx, cpy - 1, x, y - 1, col_edge);
-                        cv_line(cpx, cpy, x, y, col);
+                        if (gauge >= 2) fxv_line(cpx, cpy + 1, x, y + 1, col_edge);
+                        if (gauge >= 3) fxv_line(cpx, cpy - 1, x, y - 1, col_edge);
+                        fxv_line(cpx, cpy, x, y, col);
                         if (gauge >= 2 && (i & 3) == 0 && !live)
                             fx_pset(x, y, br > 0.35f ? CR_WHITE : C_GRAY);
                         cpx = x; cpy = y;
@@ -291,15 +367,15 @@ static APP_MINSIZE __attribute__((noinline)) void draw_rings_viz(uint8_t rm, flo
             int32_t by0 = y_top - rail_pad, bh = span_y + rail_pad * 2 + 1, side;
             for (side = 0; side < 2; side++) {
                 int32_t rx = side ? bx1 - 1 : bx0 - 3;
-                cv_rect(rx, by0, 5, bh, COL_BRG_FILL);
-                cv_line(side ? rx + 4 : rx, by0, side ? rx + 4 : rx, by0 + bh - 1, COL_BRG_DARK);
-                cv_line(side ? rx : rx + 4, by0, side ? rx : rx + 4, by0 + bh - 1, CR_WHITE);
+                fxv_rect(rx, by0, 5, bh, COL_BRG_FILL);
+                fxv_line(side ? rx + 4 : rx, by0, side ? rx + 4 : rx, by0 + bh - 1, COL_BRG_DARK);
+                fxv_line(side ? rx : rx + 4, by0, side ? rx : rx + 4, by0 + bh - 1, CR_WHITE);
             }
             for (s = 0; s < n_str; s++) {
                 int32_t sy = y_top + (n_str > 1 ? (s * span_y) / (n_str - 1) : 0);
                 uint16_t pin = live ? CR_WHITE : CR_YELLOW;
-                cv_rect(bx0 - 2, sy - 1, 3, 3, pin);
-                cv_rect(bx1, sy - 1, 3, 3, pin);
+                fxv_rect(bx0 - 2, sy - 1, 3, 3, pin);
+                fxv_rect(bx1, sy - 1, 3, 3, pin);
             }
         }
     } else {
@@ -367,9 +443,9 @@ static APP_MINSIZE __attribute__((noinline)) void draw_rings_viz(uint8_t rm, flo
                     int32_t halo_r = 6 + pv_irnd((0.3f * dp + 0.7f * env) * 4.5f);
                     uint16_t halo_c = live ? CR_GREEN_DIM : (br > 0.35f ? CR_YELLOW_DIM : C_LINE);
                     pv_circ((float)cx, (float)(ocy - PV_Y0), (float)halo_r, halo_c, 0);
-                    cv_rect(cx - 3, ocy - 2, 7, 5, live ? CR_YELLOW : CR_YELLOW_DIM);
-                    cv_rect(cx - 2, ocy - 3, 5, 7, live ? CR_YELLOW : CR_YELLOW_DIM);
-                    cv_rect(cx - 1, ocy - 1, 3, 3, live ? CR_WHITE : CR_YELLOW);
+                    fxv_rect(cx - 3, ocy - 2, 7, 5, live ? CR_YELLOW : CR_YELLOW_DIM);
+                    fxv_rect(cx - 2, ocy - 3, 5, 7, live ? CR_YELLOW : CR_YELLOW_DIM);
+                    fxv_rect(cx - 1, ocy - 1, 3, 3, live ? CR_WHITE : CR_YELLOW);
                 }
                 for (s = 0; s < n_active; s++) {
                     int tilted = (TILT_K[s] > 0.25f || TILT_K[s] < -0.25f);
@@ -381,18 +457,18 @@ static APP_MINSIZE __attribute__((noinline)) void draw_rings_viz(uint8_t rm, flo
                     for (i = 0; i < ORB_SEGS; i++) {
                         int32_t zm = (int32_t)sz[s][i] + (int32_t)sz[s][i + 1];
                         if ((pass == 0 && zm < 0) || (pass == 1 && zm >= 0)) {
-                            cv_line(sx[s][i], sy[s][i], sx[s][i + 1], sy[s][i + 1], col);
+                            fxv_line(sx[s][i], sy[s][i], sx[s][i + 1], sy[s][i + 1], col);
                         }
                     }
                     if (dp > 0.35f && ((pass == 0 && tz_pl[s] < 0) || (pass == 1 && tz_pl[s] >= 0))) {
-                        cv_rect(tx_pl[s], ty_pl[s], 2, 2, (live && tilted) ? CR_GREEN_DIM : CR_YELLOW_DIM);
+                        fxv_rect(tx_pl[s], ty_pl[s], 2, 2, (live && tilted) ? CR_GREEN_DIM : CR_YELLOW_DIM);
                     }
                     if ((pass == 0 && pz_pl[s] < 0) || (pass == 1 && pz_pl[s] >= 0)) {
                         if (pass == 0) {
-                            cv_rect(px_pl[s], py_pl[s], 2, 2, live ? CR_YELLOW_DIM : C_GRAY);
+                            fxv_rect(px_pl[s], py_pl[s], 2, 2, live ? CR_YELLOW_DIM : C_GRAY);
                         } else {
                             uint16_t pc = live ? (tilted ? CR_WHITE : CR_GREEN) : CR_YELLOW;
-                            cv_rect(px_pl[s] - 1, py_pl[s] - 1, 3, 3, pc);
+                            fxv_rect(px_pl[s] - 1, py_pl[s] - 1, 3, 3, pc);
                         }
                     }
                 }
@@ -462,8 +538,8 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_reverb_fl(float decay,
                 int32_t wy = cy + pv_irnd(pr * sin_cam * pv_sin(a));
                 fx_pset(wx, wy, pc);
             }
-            cv_rect(cx - 2, cy - 1, 5, 3, live ? CR_YELLOW : CR_YELLOW_DIM);
-            cv_rect(cx - 1, cy - 2, 3, 5, live ? CR_YELLOW : CR_YELLOW_DIM);
+            fxv_rect(cx - 2, cy - 1, 5, 3, live ? CR_YELLOW : CR_YELLOW_DIM);
+            fxv_rect(cx - 1, cy - 2, 3, 5, live ? CR_YELLOW : CR_YELLOW_DIM);
             fx_pset(cx, cy, env_in > 0.04f ? CR_WHITE : CR_GREEN);
         }
 
@@ -487,7 +563,7 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_reverb_fl(float decay,
                             ? (hi_damp < 0.55f ? C_DIM : RGB(40, 22, 8))
                             : ((i % 7 == 0 && hi_damp < 0.6f && live) ? CR_WHITE
                                : (mix > 0.25f ? CR_YELLOW_DIM : C_DIM));
-                        cv_pset(px, py, gc);
+                        fxv_pset(px, py, gc);
                     }
                 }
             }
@@ -510,13 +586,13 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_reverb_fl(float decay,
                 int32_t py = cy + pv_irnd(y3 * p);
                 if (px >= FX_VIZ_X0 + 2 && px <= FX_VIZ_X1 - 2 && py >= FX_VIZ_Y0 + 2 && py <= FX_VIZ_Y1 - 2) {
                     if (pass == 0) {
-                        cv_rect(px - 1, py - 1, 3, 3, CR_YELLOW_DIM);
+                        fxv_rect(px - 1, py - 1, 3, 3, CR_YELLOW_DIM);
                     } else {
                         uint16_t rim = (live && (i % 4 == 0)) ? CR_GREEN : CR_YELLOW;
-                        cv_rect(px - 2, py - 1, 5, 3, CR_YELLOW_DIM);
-                        cv_rect(px - 1, py - 2, 3, 5, CR_YELLOW_DIM);
-                        cv_rect(px - 1, py - 1, 3, 3, rim);
-                        cv_pset(px, py, CR_WHITE);
+                        fxv_rect(px - 2, py - 1, 5, 3, CR_YELLOW_DIM);
+                        fxv_rect(px - 1, py - 2, 3, 5, CR_YELLOW_DIM);
+                        fxv_rect(px - 1, py - 1, 3, 3, rim);
+                        fxv_pset(px, py, CR_WHITE);
                     }
                 }
             }
@@ -539,7 +615,7 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_reverb_fl(float decay,
                 int32_t py = cy + pv_irnd(y3 * p);
                 if (px >= FX_VIZ_X0 + 1 && px <= FX_VIZ_X1 - 1 && py >= FX_VIZ_Y0 + 1 && py <= FX_VIZ_Y1 - 1) {
                     uint16_t sc = (pass == 0) ? C_GRAY : ((i % 3 == 0) ? CR_WHITE : CR_YELLOW);
-                    cv_pset(px, py, sc);
+                    fxv_pset(px, py, sc);
                 }
             }
         }
@@ -582,13 +658,13 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_beads_fl(float time01,
         for (i = 0; i <= 72; i++) {
             int32_t x, y;
             beads_wire_pt((float)i / 72.0f, wire_len, fb, fx_in_phase[0], env_in, &x, &y);
-            if (i > 0) cv_line(px, py, x, y, wcol);
+            if (i > 0) fxv_line(px, py, x, y, wcol);
             px = x; py = y;
         }
         beads_wire_pt(0.0f, wire_len, fb, fx_in_phase[0], env_in, &px, &py);
-        cv_line(px, py - 2, px, py + 2, C_GRAY);
+        fxv_line(px, py - 2, px, py + 2, C_GRAY);
         beads_wire_pt(1.0f, wire_len, fb, fx_in_phase[0], env_in, &px, &py);
-        cv_line(px, py - 2, px, py + 2, C_GRAY);
+        fxv_line(px, py - 2, px, py + 2, C_GRAY);
     }
 
     beads_wire_pt(u_time, wire_len, fb, fx_in_phase[0], env_in, &tx, &ty);
@@ -671,7 +747,7 @@ static void draw_fx_pingpong_fl(float div01, float fb01, float tone, float width
     int live = raw_env_wet > 0.004f;
     int32_t now = live ? (int32_t)(fx_wet_phase[0] / (time_s > 0.01f ? time_s : 0.01f)) % 8 : -1, k;
     float a = 1.0f;
-    cv_line(120, cy - hmax, 120, cy + hmax, C_LINE);
+    fxv_line(120, cy - hmax, 120, cy + hmax, C_LINE);
     for (k = 1; k <= 8; k++) {
         int side = (k & 1) ? -1 : 1;
         float dist = gap * (float)((k + 1) / 2) * (0.25f + 0.75f * width) + 4.0f;
@@ -686,7 +762,7 @@ static void draw_fx_pingpong_fl(float div01, float fb01, float tone, float width
         if (ty1 > ymax) ty1 = ymax;
         col = (k - 1) == now ? CR_GREEN : (tone > 0.5f || k < 3 ? CR_YELLOW : CR_YELLOW_DIM);
         if (ty1 >= ty0)
-            cv_rect(x - 1, ty0, 3, ty1 - ty0 + 1, col);
+            fxv_rect(x - 1, ty0, 3, ty1 - ty0 + 1, col);
     }
 }
 
@@ -735,7 +811,7 @@ static __attribute__((noinline)) void draw_fx_tape_delay_fl(float time01, float 
         for (i = 0; i < 3; i++) {
             float a = a0 + (float)i * (FM_TWO_PI / 3.0f);
             float ca = fm_cosf(a), sa = fm_sinf(a);
-            cv_line(cx + pv_irnd((float)(r_hub + 2) * ca), cy + pv_irnd((float)(r_hub + 2) * sa),
+            fxv_line(cx + pv_irnd((float)(r_hub + 2) * ca), cy + pv_irnd((float)(r_hub + 2) * sa),
                     cx + pv_irnd((float)(R - 4) * ca), cy + pv_irnd((float)(R - 4) * sa),
                     live ? CR_WHITE : C_GRAY);
         }
@@ -758,14 +834,14 @@ static __attribute__((noinline)) void draw_fx_tape_delay_fl(float time01, float 
             float a = (deg0 - 140.0f * ((float)i / 28.0f)) * (3.14159265f / 180.0f);
             int32_t px = cx + pv_irnd((float)R * fm_cosf(a));
             int32_t py = cy + pv_irnd((float)R * fm_sinf(a));
-            if (i == 0 && s_idx == 1) cv_line(rx + 6, head_y, px, py, loop_col);
-            if (i > 0) cv_line(prev_x, prev_y, px, py, loop_col);
+            if (i == 0 && s_idx == 1) fxv_line(rx + 6, head_y, px, py, loop_col);
+            if (i > 0) fxv_line(prev_x, prev_y, px, py, loop_col);
             prev_x = px; prev_y = py;
         }
-        if (s_idx == 0) cv_line(prev_x, prev_y, lx - 6, head_y, loop_col);
+        if (s_idx == 0) fxv_line(prev_x, prev_y, lx - 6, head_y, loop_col);
     }
-    cv_rect(lx - 8, head_y - 2, 4, 4, C_GRAY);
-    cv_rect(rx + 4, head_y - 2, 4, 4, C_GRAY);
+    fxv_rect(lx - 8, head_y - 2, 4, 4, C_GRAY);
+    fxv_rect(rx + 4, head_y - 2, 4, 4, C_GRAY);
 
     for (x = lx - 4; x <= rx + 4; x++) {
         float u = (float)(x - (lx - 4)) / (float)((rx + 4) - (lx - 4));
@@ -784,14 +860,14 @@ static __attribute__((noinline)) void draw_fx_tape_delay_fl(float time01, float 
             fx_pset(x, ty - 1, (fb > 0.85f || drive > 0.78f) ? CR_GREEN_DIM : CR_YELLOW_DIM);
     }
 
-    cv_rect(wx - 6, head_y - 5, 13, 10, C_BLACK);
-    outline(wx - 6, head_y - 5, 13, 10,
+    fxv_rect(wx - 6, head_y - 5, 13, 10, C_BLACK);
+    fxv_outline(wx - 6, head_y - 5, 13, 10,
             live_in ? (drive > 0.70f ? CR_YELLOW : CR_WHITE) : (drive > 0.50f ? CR_YELLOW_DIM : C_GRAY));
-    cv_line(wx, head_y - 4, wx, head_y + 3,
+    fxv_line(wx, head_y - 4, wx, head_y + 3,
             live_in ? CR_WHITE : ((live || drive > 0.35f) ? CR_YELLOW : CR_YELLOW_DIM));
-    cv_rect(rxh - 6, head_y - 5, 13, 10, C_BLACK);
-    outline(rxh - 6, head_y - 5, 13, 10, live_wet ? CR_WHITE : C_GRAY);
-    cv_line(rxh, head_y - 4, rxh, head_y + 3,
+    fxv_rect(rxh - 6, head_y - 5, 13, 10, C_BLACK);
+    fxv_outline(rxh - 6, head_y - 5, 13, 10, live_wet ? CR_WHITE : C_GRAY);
+    fxv_line(rxh, head_y - 4, rxh, head_y + 3,
             (live_wet || fb > 0.90f) ? CR_GREEN : CR_GREEN_DIM);
 }
 
@@ -814,7 +890,7 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_cloudy_stretch_fl(floa
     slice_r = x1 - (int32_t)(pos01 * (float)(w - win_w) + 0.5f);
     slice_l = slice_r - win_w;
 
-    cv_line(x0, cy, x1, cy, C_LINE);
+    fxv_line(x0, cy, x1, cy, C_LINE);
 
     for (i = 0; i < CLOUDY_WAVE_BINS; i++) {
         int32_t x = x0 + 1 + (i * (w - 2)) / (CLOUDY_WAVE_BINS - 1);
@@ -823,16 +899,16 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_cloudy_stretch_fl(floa
         int in_slice = x >= slice_l && x <= slice_r;
         uint16_t col = in_slice ? (live ? CR_YELLOW : CR_YELLOW_DIM) : CR_YELLOW_DIM;
         if (h < 1 && amp > 2) h = 1;
-        if (h > 0) cv_line(x, cy - h, x, cy + h, col);
-        else if (in_slice) cv_pset(x, cy, col);
+        if (h > 0) fxv_line(x, cy - h, x, cy + h, col);
+        else if (in_slice) fxv_pset(x, cy, col);
     }
 
-    cv_line(slice_l, cy - hmax + 2, slice_l + 5, cy - hmax + 2, CR_WHITE);
-    cv_line(slice_l, cy - hmax + 2, slice_l, cy + hmax - 2, CR_WHITE);
-    cv_line(slice_l, cy + hmax - 2, slice_l + 5, cy + hmax - 2, CR_WHITE);
-    cv_line(slice_r - 5, cy - hmax + 2, slice_r, cy - hmax + 2, CR_WHITE);
-    cv_line(slice_r, cy - hmax + 2, slice_r, cy + hmax - 2, CR_WHITE);
-    cv_line(slice_r - 5, cy + hmax - 2, slice_r, cy + hmax - 2, CR_WHITE);
+    fxv_line(slice_l, cy - hmax + 2, slice_l + 5, cy - hmax + 2, CR_WHITE);
+    fxv_line(slice_l, cy - hmax + 2, slice_l, cy + hmax - 2, CR_WHITE);
+    fxv_line(slice_l, cy + hmax - 2, slice_l + 5, cy + hmax - 2, CR_WHITE);
+    fxv_line(slice_r - 5, cy - hmax + 2, slice_r, cy - hmax + 2, CR_WHITE);
+    fxv_line(slice_r, cy - hmax + 2, slice_r, cy + hmax - 2, CR_WHITE);
+    fxv_line(slice_r - 5, cy + hmax - 2, slice_r, cy + hmax - 2, CR_WHITE);
 
     if (live) {
         float ph = fx_wet_phase[0] * (0.45f / (0.18f + size01 * 0.82f));
@@ -841,7 +917,7 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_cloudy_stretch_fl(floa
         px = slice_l + 1 + (int32_t)(ph * (float)(win_w - 2));
         if (px < slice_l + 1) px = slice_l + 1;
         if (px > slice_r - 2) px = slice_r - 2;
-        cv_rect(px, cy - hmax + 4, 2, hmax * 2 - 8, CR_GREEN);
+        fxv_rect(px, cy - hmax + 4, 2, hmax * 2 - 8, CR_GREEN);
     }
 
     if (tex01 > 0.75f && live) {
@@ -879,8 +955,8 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_cloudy_loop_fl(float p
     memset(&viz, 0, sizeof(viz));
     if (cbuf) cloudy_fx_viz(cbuf, CLOUDY_MODE_LOOP, &viz);
 
-    cv_line(x0, cy, x1, cy, C_LINE);
-    cv_line(x0 + 8, cy - hmax + 4, x0 + 8, cy + hmax - 4, CR_WHITE);
+    fxv_line(x0, cy, x1, cy, C_LINE);
+    fxv_line(x0 + 8, cy - hmax + 4, x0 + 8, cy + hmax - 4, CR_WHITE);
     for (k = 1; k <= n_taps; k++) {
         int32_t tx = x0 + 8 + (int32_t)((float)k * gap);
         int32_t th = (int32_t)(a * (float)(hmax - 6));
@@ -891,13 +967,13 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_cloudy_loop_fl(float p
         if (ty0 < ymin) ty0 = ymin;
         if (ty1 > ymax) ty1 = ymax;
         if (ty1 >= ty0)
-            cv_rect(tx - stick_w / 2, ty0, stick_w, ty1 - ty0 + 1, col);
+            fxv_rect(tx - stick_w / 2, ty0, stick_w, ty1 - ty0 + 1, col);
         a *= (0.35f + 0.60f * fb);
     }
 
     if (viz.active) {
         int32_t hx = x0 + (int32_t)(fm_clampf(viz.head01, 0.0f, 1.0f) * (float)w);
-        cv_line(hx, cy + hmax - 4, hx, cy + hmax, C_GRAY);
+        fxv_line(hx, cy + hmax - 4, hx, cy + hmax, C_GRAY);
     }
 }
 
@@ -915,10 +991,10 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_bark_fl(uint8_t dt, fl
     int32_t i, px = 0, py = 0, rail;
 
     /* Left: true-square transfer box with diagonal unity line + live operating dot */
-    outline(bx0, by0, bw, bh, C_LINE);
-    cv_line(bx0 + 1, bcy, bx0 + bw - 2, bcy, C_LINE);
-    cv_line(bcx, by0 + 1, bcx, by0 + bh - 2, C_LINE);
-    cv_line(bcx - bhalf, bcy + bhalf, bcx + bhalf, bcy - bhalf, C_DIM);
+    fxv_outline(bx0, by0, bw, bh, C_LINE);
+    fxv_line(bx0 + 1, bcy, bx0 + bw - 2, bcy, C_LINE);
+    fxv_line(bcx, by0 + 1, bcx, by0 + bh - 2, C_LINE);
+    fxv_line(bcx - bhalf, bcy + bhalf, bcx + bhalf, bcy - bhalf, C_DIM);
 
     for (i = 0; i <= 48; i++) {
         float x = -1.0f + 2.0f * (float)i / 48.0f;
@@ -927,7 +1003,7 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_bark_fl(uint8_t dt, fl
         int32_t sy = bcy - pv_irnd(fm_clampf(y, -1.0f, 1.0f) * (float)bhalf);
         if (i > 0) {
             uint16_t col = (fl_bark_overdriven(dt, x, k0, k2) && mix > 0.05f) ? CR_GREEN : CR_YELLOW;
-            cv_line(px, py, sx, sy, col);
+            fxv_line(px, py, sx, sy, col);
         }
         px = sx; py = sy;
     }
@@ -946,7 +1022,7 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_bark_fl(uint8_t dt, fl
     }
 
     /* Right: zero line + dashed LEVEL ceiling rails */
-    cv_line(wx0, cy, wx1, cy, C_LINE);
+    fxv_line(wx0, cy, wx1, cy, C_LINE);
     rail = pv_irnd(level * (float)wh);
     if (rail > 1) {
         for (i = wx0; i <= wx1; i += 6) {
@@ -968,7 +1044,7 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_bark_fl(uint8_t dt, fl
                            0.24f * fm_sinf(FM_TWO_PI * 4.0f * u + phase));
         int32_t sx = wx0 + i;
         int32_t sy = cy - pv_irnd(fm_clampf(dry, -1.05f, 1.05f) * (float)wh);
-        if (i > 0) cv_line(px, py, sx, sy, CR_YELLOW_DIM);
+        if (i > 0) fxv_line(px, py, sx, sy, CR_YELLOW_DIM);
         px = sx; py = sy;
     }
 
@@ -993,7 +1069,7 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_bark_fl(uint8_t dt, fl
             sy = cy - pv_irnd(fm_clampf(wet, -1.05f, 1.05f) * (float)wh);
             if (i > 0) {
                 uint16_t col = (fl_bark_overdriven(dt, src, k0, k2) && mix > 0.05f) ? CR_GREEN : CR_YELLOW;
-                cv_line(px, py, sx, sy, col);
+                fxv_line(px, py, sx, sy, col);
             }
             px = sx; py = sy;
         }
@@ -1017,7 +1093,7 @@ static void draw_env_seg_fl(int32_t x0, int32_t y0, int32_t x1, int32_t y1, floa
         float f = fl_env_curve_eval(t, shape01);
         int32_t x = x0 + (int32_t)((float)(x1 - x0) * t);
         int32_t y = y0 + (int32_t)((float)(y1 - y0) * f);
-        cv_line(px, py, x, y, col);
+        fxv_line(px, py, x, y, col);
         px = x; py = y;
     }
 }
@@ -1033,14 +1109,14 @@ static APP_MINSIZE __attribute__((noinline)) void draw_env_ahd_fl(uint8_t emode,
     int32_t xh = xa + pv_irnd(wh);
     int32_t xd = xh + pv_irnd(wd);
     if (xd > 228) xd = 228;
-    cv_line(x0, y1, 228, y1, C_LINE);
-    if (wa <= 4.0f) cv_line(x0, y1, xa, y0, CR_YELLOW);
+    fxv_line(x0, y1, 228, y1, C_LINE);
+    if (wa <= 4.0f) fxv_line(x0, y1, xa, y0, CR_YELLOW);
     else draw_env_seg_fl(x0, y1, xa, y0, curve01, CR_YELLOW);
-    if (xh > xa) cv_line(xa, y0, xh, y0, emode == EMODE_GATE ? CR_GREEN : CR_YELLOW);
+    if (xh > xa) fxv_line(xa, y0, xh, y0, emode == EMODE_GATE ? CR_GREEN : CR_YELLOW);
     draw_env_seg_fl(xh, y0, xd, y1, 1.0f - curve01, CR_YELLOW);
     if (live_env > 0.01f) {
         int32_t ly = y1 - pv_irnd(fm_clampf(live_env, 0.0f, 1.0f) * (float)(y1 - y0));
-        cv_line(x0, ly, 228, ly, CR_YELLOW_DIM);
-        cv_rect(xa - 2, ly - 2, 5, 5, CR_GREEN);
+        fxv_line(x0, ly, 228, ly, CR_YELLOW_DIM);
+        fxv_rect(xa - 2, ly - 2, 5, 5, CR_GREEN);
     }
 }

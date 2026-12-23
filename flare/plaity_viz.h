@@ -67,14 +67,47 @@ static PV_NOINLINE float pv_hash(int32_t n)
     return (float)(x & 0xFFFFu) * (1.0f / 65536.0f);
 }
 
+/* Native Flare right-hand viewport mapping (uniform 1:1 aspect ratio, zero box-filter pixelation!):
+ * Maps Crescent [0..240] x [0..154] cleanly into x=[64..234], y=[44..154] centered at (149, 99). */
+#define PV_VP_X0   64.0f
+#define PV_VP_Y0   44.4583f
+#define PV_VP_S    (170.0f / 240.0f)
+#define PV_VP_XMIN 62
+#define PV_VP_XMAX 238
+#define PV_VP_CY0  27
+#define PV_VP_CY1  168
+static uint8_t pv_vp_on = 1u; /* 1 = scale Crescent coords natively; 0 = raw screen coords (pv_snare) */
+static uint8_t pv_aa_on;
+
+static inline float pv_txf(float x) { return pv_vp_on ? (PV_VP_X0 + x * PV_VP_S) : x; }
+static inline float pv_tyf(float y) { return pv_vp_on ? (PV_VP_Y0 + y * PV_VP_S) : ((float)PV_Y0 + y); }
+
 /* Clipped drawing primitives in local [0..239] x [0..153] coordinates */
 static PV_NOINLINE void pv_pset(int32_t x, int32_t y, uint16_t c)
 {
-    if ((uint32_t)x < (uint32_t)PV_W && (uint32_t)y < (uint32_t)PV_H)
-        cv_pset(x, PV_Y0 + y, c);
+    if ((uint32_t)x >= (uint32_t)PV_W || (uint32_t)y >= (uint32_t)PV_H) return;
+    if (pv_vp_on) {
+        int32_t sx = pv_irnd(PV_VP_X0 + (float)x * PV_VP_S);
+        int32_t sy = pv_irnd(PV_VP_Y0 + (float)y * PV_VP_S);
+        if (sx >= PV_VP_XMIN && sx < PV_VP_XMAX && sy >= PV_VP_CY0 && sy < PV_VP_CY1)
+            cv_pset(sx, sy, c);
+        return;
+    }
+    cv_pset(x, PV_Y0 + y, c);
 }
 
-static PV_NOINLINE void pv_psetf(float x, float y, uint16_t c) { pv_pset(pv_irnd(x), pv_irnd(y), c); }
+static PV_NOINLINE void pv_psetf(float x, float y, uint16_t c)
+{
+    if (pv_vp_on) {
+        if (x < 0.0f || x >= (float)PV_W || y < 0.0f || y >= (float)PV_H) return;
+        int32_t sx = pv_irnd(PV_VP_X0 + x * PV_VP_S);
+        int32_t sy = pv_irnd(PV_VP_Y0 + y * PV_VP_S);
+        if (sx >= PV_VP_XMIN && sx < PV_VP_XMAX && sy >= PV_VP_CY0 && sy < PV_VP_CY1)
+            cv_pset(sx, sy, c);
+        return;
+    }
+    pv_pset(pv_irnd(x), pv_irnd(y), c);
+}
 
 static PV_NOINLINE void pv_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
 {
@@ -83,26 +116,35 @@ static PV_NOINLINE void pv_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint
     if (y < 0) y = 0;
     if (x1 > PV_W) x1 = PV_W;
     if (y1 > PV_H) y1 = PV_H;
-    if (x1 > x && y1 > y) cv_rect(x, PV_Y0 + y, x1 - x, y1 - y, c);
-}
-
-static uint8_t pv_aa_on;
-
-static PV_NOINLINE void pv_line_ex(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c, int dash)
-{
-    int32_t dx, dy, sx, sy, err, step = 0;
-    if (!dash && pv_aa_on) {
-        cv_line_aa_clip((float)x0, (float)(PV_Y0 + y0), (float)x1, (float)(PV_Y0 + y1), c, 1, PV_Y0, PV_Y0 + PV_H);
+    if (x1 <= x || y1 <= y) return;
+    if (pv_vp_on) {
+        int32_t sx0 = pv_irnd(PV_VP_X0 + (float)x * PV_VP_S);
+        int32_t sx1 = pv_irnd(PV_VP_X0 + (float)x1 * PV_VP_S);
+        int32_t sy0 = pv_irnd(PV_VP_Y0 + (float)y * PV_VP_S);
+        int32_t sy1 = pv_irnd(PV_VP_Y0 + (float)y1 * PV_VP_S);
+        if (sx1 <= sx0) sx1 = sx0 + 1;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        if (sx0 < PV_VP_XMIN) sx0 = PV_VP_XMIN;
+        if (sx1 > PV_VP_XMAX) sx1 = PV_VP_XMAX;
+        if (sy0 < PV_VP_CY0)  sy0 = PV_VP_CY0;
+        if (sy1 > PV_VP_CY1)  sy1 = PV_VP_CY1;
+        if (sx1 > sx0 && sy1 > sy0) cv_rect(sx0, sy0, sx1 - sx0, sy1 - sy0, c);
         return;
     }
-    dx = x1 > x0 ? x1 - x0 : x0 - x1;
-    dy = y1 > y0 ? y1 - y0 : y0 - y1;
-    sx = x0 < x1 ? 1 : -1;
-    sy = y0 < y1 ? 1 : -1;
-    err = dx - dy;
+    cv_rect(x, PV_Y0 + y, x1 - x, y1 - y, c);
+}
+
+static PV_NOINLINE void pv_line_scr(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                                    uint16_t c, int dash, int32_t xmin, int32_t xmax, int32_t ymin, int32_t ymax)
+{
+    int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1;
+    int32_t dy = y1 > y0 ? y1 - y0 : y0 - y1;
+    int32_t sx = x0 < x1 ? 1 : -1;
+    int32_t sy = y0 < y1 ? 1 : -1;
+    int32_t err = dx - dy, step = 0;
     for (;;) {
-        if ((!dash || (step % 5) < 2) && (uint32_t)x0 < (uint32_t)PV_W && (uint32_t)y0 < (uint32_t)PV_H)
-            cv_pset(x0, PV_Y0 + y0, c);
+        if ((!dash || (step % 5) < 2) && x0 >= xmin && x0 < xmax && y0 >= ymin && y0 < ymax)
+            cv_pset(x0, y0, c);
         if (x0 == x1 && y0 == y1) break;
         {
             int32_t e2 = err * 2;
@@ -113,6 +155,22 @@ static PV_NOINLINE void pv_line_ex(int32_t x0, int32_t y0, int32_t x1, int32_t y
     }
 }
 
+static PV_NOINLINE void pv_line_ex(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c, int dash)
+{
+    if (!dash && pv_aa_on && c != PV_BG) {
+        cv_line_aa_clip(pv_txf((float)x0), pv_tyf((float)y0), pv_txf((float)x1), pv_tyf((float)y1),
+                        c, 1, pv_vp_on ? PV_VP_CY0 : PV_Y0, pv_vp_on ? PV_VP_CY1 : (PV_Y0 + PV_H));
+        return;
+    }
+    if (pv_vp_on) {
+        pv_line_scr(pv_irnd(PV_VP_X0 + (float)x0 * PV_VP_S), pv_irnd(PV_VP_Y0 + (float)y0 * PV_VP_S),
+                    pv_irnd(PV_VP_X0 + (float)x1 * PV_VP_S), pv_irnd(PV_VP_Y0 + (float)y1 * PV_VP_S),
+                    c, dash, PV_VP_XMIN, PV_VP_XMAX, PV_VP_CY0, PV_VP_CY1);
+        return;
+    }
+    pv_line_scr(x0, PV_Y0 + y0, x1, PV_Y0 + y1, c, dash, 0, PV_W, PV_Y0, PV_Y0 + PV_H);
+}
+
 static PV_NOINLINE void pv_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
 {
     pv_line_ex(x0, y0, x1, y1, c, 0);
@@ -120,16 +178,22 @@ static PV_NOINLINE void pv_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, 
 
 static PV_NOINLINE void pv_linef(float x0, float y0, float x1, float y1, uint16_t c)
 {
-    if (pv_aa_on) {
-        cv_line_aa_clip(x0, (float)PV_Y0 + y0, x1, (float)PV_Y0 + y1, c, 1, PV_Y0, PV_Y0 + PV_H);
+    float sx0 = pv_txf(x0), sy0 = pv_tyf(y0), sx1 = pv_txf(x1), sy1 = pv_tyf(y1);
+    if (pv_aa_on && c != PV_BG) {
+        cv_line_aa_clip(sx0, sy0, sx1, sy1, c, 1,
+                        pv_vp_on ? PV_VP_CY0 : PV_Y0, pv_vp_on ? PV_VP_CY1 : (PV_Y0 + PV_H));
         return;
     }
-    pv_line_ex(pv_irnd(x0), pv_irnd(y0), pv_irnd(x1), pv_irnd(y1), c, 0);
+    pv_line_scr(pv_irnd(sx0), pv_irnd(sy0), pv_irnd(sx1), pv_irnd(sy1), c, 0,
+                pv_vp_on ? PV_VP_XMIN : 0, pv_vp_on ? PV_VP_XMAX : PV_W,
+                pv_vp_on ? PV_VP_CY0 : PV_Y0, pv_vp_on ? PV_VP_CY1 : (PV_Y0 + PV_H));
 }
 
 static PV_NOINLINE void pv_dlinef(float x0, float y0, float x1, float y1, uint16_t c)
 {
-    pv_line_ex(pv_irnd(x0), pv_irnd(y0), pv_irnd(x1), pv_irnd(y1), c, 1);
+    pv_line_scr(pv_irnd(pv_txf(x0)), pv_irnd(pv_tyf(y0)), pv_irnd(pv_txf(x1)), pv_irnd(pv_tyf(y1)), c, 1,
+                pv_vp_on ? PV_VP_XMIN : 0, pv_vp_on ? PV_VP_XMAX : PV_W,
+                pv_vp_on ? PV_VP_CY0 : PV_Y0, pv_vp_on ? PV_VP_CY1 : (PV_Y0 + PV_H));
 }
 
 static PV_NOINLINE void pv_box(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
@@ -1847,10 +1911,11 @@ static void pv_snare(const pv_ctx_t *p)
     uint16_t cYF = pv_tint_green(PV_YF,  p->k4);
     uint16_t cD  = pv_tint_green(PV_D,   p->k4);
     uint16_t rimCol, silCol;
-    uint8_t prev_aa = pv_aa_on;
+    uint8_t prev_aa = pv_aa_on, prev_vp = pv_vp_on;
     int w, i, nRings;
 
     pv_aa_on = 1u;
+    pv_vp_on = 0u;
 
     for (i = 0; i < N_RIM; i++) {
         float a = (float)i * (FM_TWO_PI / (float)N_RIM);
@@ -1942,6 +2007,7 @@ static void pv_snare(const pv_ctx_t *p)
     if (p->hit > 0.15f) pv_ell(cx, topY, 8.5f + p->k1 * 10.0f, 2.8f + p->k1 * 2.8f, cW, 0);
 
     pv_aa_on = prev_aa;
+    pv_vp_on = prev_vp;
 }
 
 /* ==================================================== 14. PLAITY HI-HAT === */
@@ -4481,8 +4547,13 @@ static PV_NOINLINE void dy2_star_burst(const dy_mat_t *m, float midx, float midy
     pv_linef(midx, midy - cr, midx + cr, midy, m->c_hi);
     pv_linef(midx + cr, midy, midx, midy + cr, m->c_hi);
     pv_linef(midx, midy + cr, midx - cr, midy, m->c_hi);
-    cv_dot_aa_clip(midx, (float)PV_Y0 + midy, 2.4f + 2.2f * k, m->c_mint, PV_Y0, PV_Y0 + PV_H);
-    cv_dot_aa_clip(midx, (float)PV_Y0 + midy, 1.4f + 1.4f * k, m->c_hi,   PV_Y0, PV_Y0 + PV_H);
+    {
+        float rs = pv_vp_on ? PV_VP_S : 1.0f;
+        int32_t cy0 = pv_vp_on ? PV_VP_CY0 : PV_Y0;
+        int32_t cy1 = pv_vp_on ? PV_VP_CY1 : (PV_Y0 + PV_H);
+        cv_dot_aa_clip(pv_txf(midx), pv_tyf(midy), (2.4f + 2.2f * k) * rs, m->c_mint, cy0, cy1);
+        cv_dot_aa_clip(pv_txf(midx), pv_tyf(midy), (1.4f + 1.4f * k) * rs, m->c_hi,   cy0, cy1);
+    }
 }
 
 static PV_NOINLINE void draw_dryad_viz(float couple, float drive, float ratio, float filt,

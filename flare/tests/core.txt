@@ -70,18 +70,29 @@ tap HOME
 wait 40
 expect kmode 0
 
-# EDIT screen: PRESET picks instrument, SELECT sets pitch, ALGO picks sub-instrument (sample)
+# EDIT screen: PRESET picks grouped family (9 families), ALGORITHM picks LXR/PLAITY/SAMPLE/RINGY variant, SELECT sets pitch
 tap EDIT
 wait 40
+tapkey b6
+wait 140
+expect track 6
+shot flare_dryad.png
 tapkey b0
 wait 40
 turn PRESET 1
 wait 40
 expect hot_list 1
 shot flare_hotlist.png
+turn ALGO 1
+wait 40
+expect hot_list 3
+shot flare_hotlist_plaity.png
+turn ALGO -1
+wait 40
 turn PRESET -1
 wait 1050
 expect hot_list 0
+expect machine0 2
 turn SELECT 3
 wait 40
 expect tune0 3
@@ -133,7 +144,7 @@ expect bark_mode0 2
 turn PRESET 1
 wait 40
 expect bark_mode0 3
-expect hot_list 7
+expect hot_list 9
 turn PRESET 1
 wait 40
 expect bark_mode0 4
@@ -164,7 +175,7 @@ expect screen 5
 turn SELECT 7
 wait 40
 expect lfo_dest0 7
-expect hot_list 9
+expect hot_list 11
 shot flare_lfo_dest.png
 wait 1050
 expect hot_list 0

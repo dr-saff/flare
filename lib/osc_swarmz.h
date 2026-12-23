@@ -104,14 +104,6 @@ static SWARMZ_MINSIZE void osc_swarmz_init(osc_swarmz_t *s)
     s->dirty = 1u;
 }
 
-/* Pure-register -60 dB parabolic sine on 32-bit unsigned phase (ZERO Flash LUT reads, ZERO XIP cache thrashing!) */
-static inline __attribute__((always_inline)) float swarmz_sin32(uint32_t p)
-{
-    float x = (float)(int32_t)p * (1.0f / 2147483648.0f);
-    float y = 4.0f * x * (1.0f - fm_fabsf(x));
-    return y * (0.775f + 0.225f * fm_fabsf(y));
-}
-
 #ifdef PLAT_RAM_CODE
 #define SWARMZ_RAM_CODE PLAT_RAM_CODE
 #else
@@ -146,10 +138,11 @@ static inline void osc_swarmz_note_on(osc_swarmz_t *s, float note_f)
     s->last_fb = 0.0f;
 }
 
-/* Hot per-block DSP render in zero-wait-state SRAM (.app_ram): 64-sample chunks, pure-register sine, ZERO Flash reads! */
-static SWARMZ_RAM_CODE __attribute__((noinline)) void osc_swarmz_render_ram(osc_swarmz_t *__restrict s, float *__restrict out, int n, float sr)
+/* Exact Crescent 24-sample block DSP using rings_sine_lut() (passed in to keep .app_ram call-free!). */
+static SWARMZ_RAM_CODE __attribute__((noinline)) void osc_swarmz_render_ram(
+    osc_swarmz_t *__restrict s, const float *__restrict lut, float *__restrict out, int n, float sr)
 {
-    float prev_buf[64];
+    float prev_buf[24];
     float inv_sr = 1.0f / (sr > 1.0f ? sr : 44100.0f);
     float hz_to_u32 = 4294967296.0f * inv_sr;
     float nyq_lo = 0.36f * sr, nyq_hi = 0.45f * sr;
@@ -158,14 +151,13 @@ static SWARMZ_RAM_CODE __attribute__((noinline)) void osc_swarmz_render_ram(osc_
     float f0 = s->f0;
     float saw_mix = s->saw_mix, add_mix = s->add_mix;
     float rm_amt = s->rm_amt, chaos_amt = s->chaos_amt;
-    float drift_step_scale = (float)n * (1.0f / 24.0f);
     int k, i;
 
-    if (n > 64) n = 64;
+    if (n > 24) n = 24;
     for (i = 0; i < n; i++) { out[i] = 0.0f; prev_buf[i] = s->last_fb; }
 
     for (k = 0; k < SWARMZ_N; k++) {
-        float dp = s->drift_ph[k] + s->drift_s * drift_step_scale * (0.71f + 0.17f * (float)k);
+        float dp = s->drift_ph[k] + s->drift_s * (0.71f + 0.17f * (float)k);
         float tri, freq, ta = s->weights[k], ak = s->amp[k];
         if (dp >= 1.0f) dp -= 1.0f;
         s->drift_ph[k] = dp;
@@ -194,7 +186,7 @@ static SWARMZ_RAM_CODE __attribute__((noinline)) void osc_swarmz_render_ram(osc_
                     else if (pf > 1.0f - dt) { float u = (pf - 1.0f) * inv_dt; sv -= u * u + u + u + 1.0f; }
                     v = sv * saw_mix;
                 }
-                if (add_mix > 0.005f) v += swarmz_sin32(mph) * add_mix;
+                if (add_mix > 0.005f) v += lut[mph >> 20] * add_mix;
                 if (rm_g > 0.005f) v += (v * prev_buf[i] * 1.45f - v) * rm_g;
                 prev_buf[i] = lv = v;
                 ak += da;
@@ -214,7 +206,7 @@ static SWARMZ_RAM_CODE __attribute__((noinline)) void osc_swarmz_render_ram(osc_
         for (i = 0; i < n; i++) {
             float x = out[i], y;
             if (chaos_amt > 0.01f)
-                x += (swarmz_sin32((uint32_t)(int32_t)(x * fold_k) << 20) * 0.72f - x) * chaos_amt;
+                x += (lut[(uint32_t)(int32_t)(x * fold_k) & 4095u] * 0.72f - x) * chaos_amt;
             y = x - dc_x + 0.995f * dc_y;
             dc_x = x; dc_y = y;
             out[i] = y;
@@ -225,10 +217,11 @@ static SWARMZ_RAM_CODE __attribute__((noinline)) void osc_swarmz_render_ram(osc_
 
 static inline void osc_swarmz_render(osc_swarmz_t *__restrict s, float *__restrict out, int n, float sr)
 {
+    const float *lut = rings_sine_lut();
     if (s->dirty) { swarmz_eval_params(s); s->dirty = 0u; }
 #ifdef PLAT_FAR
-    PLAT_FAR(osc_swarmz_render_ram)(s, out, n, sr);
+    PLAT_FAR(osc_swarmz_render_ram)(s, lut, out, n, sr);
 #else
-    osc_swarmz_render_ram(s, out, n, sr);
+    osc_swarmz_render_ram(s, lut, out, n, sr);
 #endif
 }

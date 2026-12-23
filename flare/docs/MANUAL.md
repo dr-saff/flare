@@ -62,13 +62,13 @@ Shows live peak and level bars for all 8 tracks (`T1`–`T8`) with 2-letter mach
 ![Swarmz oscillator](img/edit_swarmz.png)
 ![Sample machine Flat Ride](img/edit_sample.png)
 
-`PRESET` picks any of **18 monophonic machines** alphabetically for the active track (`T1`–`T8`); `SELECT` sets **`PITCH`** (`-24..+24 st`, P-lockable); `ALGORITHM` selects the machine's sub-instrument, model, material morph, mod/twist, or quick **`DECAY`**; `K1`–`K4` control the machine's four primary parameters (all P-lockable and aligned with Crescent's parameter names and DSP):
+`PRESET` opens a grouped two-column menu across **9 alphabetical instrument families** (`DRYADS`, `LXR`, `PLAITY`, `RAINS`, `RIFTIA`, `RINGY`, `SAMPLE`, `SWARMZ`, `TRYADS`) for the active track (`T1`–`T8`); `SELECT` sets **`PITCH`** (`-24..+24 st`, P-lockable); `ALGORITHM` opens the secondary variant menu (`LXR`, `PLAITY`, `RINGY`, `SAMPLE`) or dials the engine's material morph / mod / twist; `K1`–`K4` control the machine's four primary parameters (all P-lockable and aligned with Crescent's parameter names, value labels, and DSP):
 
-- **LXR-02 Drum DSP (`LXR CYM`, `LXR DRUM`, `LXR FM`, `LXR SNARE`):** Ported from Erica Synths / Sonic Potions LXR-02 drum synthesis:
-  - **`LXR CYM`:** Metallic 6-oscillator cymbal/hat generator (`RATIO1`, `RATIO2`, `METAL`, `SHIM`; `ALGORITHM` `DECAY`).
-  - **`LXR DRUM`:** Punchy pitch-swept analog/FM kick & tom (`SWEEP`, `FM AMT`, `FM RAT`, `CLICK`; `ALGORITHM` `DECAY`).
-  - **`LXR FM`:** 2-operator percussive FM voice (`RATIO`, `INDEX`, `SWEEP`, `SNAP`; `ALGORITHM` `DECAY`).
-  - **`LXR SNARE`:** Dual-body resonant snare with noise burst (`SNAP`, `TONE`, `BODY`, `WIRE`; `ALGORITHM` `DECAY`).
+- **`LXR` (LXR-02 Drum DSP — `ALGORITHM` picks `CYMBAL`, `DRUM`, `FM`, `SNARE`):** Ported from Erica Synths / Sonic Potions LXR-02 drum synthesis:
+  - **`CYMBAL`:** Metallic 6-oscillator cymbal/hat generator (`RATIO1`, `RATIO2`, `METAL`, `SHIM`).
+  - **`DRUM`:** Punchy pitch-swept analog/FM kick & tom (`SWEEP`, `FM AMT`, `FM RAT`, `CLICK`).
+  - **`FM`:** 2-operator percussive FM voice (`RATIO`, `INDEX`, `SWEEP`, `SNAP`).
+  - **`SNARE`:** Dual-body resonant snare with noise burst (`SNAP`, `TONE`, `BODY`, `WIRE`).
 - **`SAMPLE` (44.1 kHz 4-Bit IMA-ADPCM Factory Bank, CC0):** 12 full-bandwidth rides, hats, crashes, rimshots, and claps streamed directly from resource flash with zero SRAM copy (`ALGORITHM` `SMPL` picks the sample slot, P-lockable for sample-flipping on any step!; `K1` `TUNE` `-12..+12 st`, `K2` `START`, `K3` `DECAY`, `K4` `SHIM` high-shelf air boost):
   1. `FLAT RIDE` (1.55 s) — Virtuosity Drums silky jazz flat ride
   2. `JAZZ RIDE` (1.45 s) — Virtuosity Drums warm jazz ride
@@ -82,21 +82,21 @@ Shows live peak and level bars for all 8 tracks (`T1`–`T8`) with 2-letter mach
   10. `909 RIDE` (0.95 s) — Classic 909 ride cymbal
   11. `909 CRASH` (0.95 s) — Classic 909 crash cymbal
   12. `909 CLAP` (0.32 s) — Classic 909 handclap
-- **Crescent Original Engines (`DRYAD`, `RAINS`, `RIFTIA`, `SWARMZ`, `TRYAD`):**
-  - **`DRYAD`:** Two coupled physical-modeling resonators driven into mutual feedback and asymmetric analogue overdrive (`COUPLE`, `DRIVE`, `RATIO`, `FILTER`; `ALGORITHM` `MORPH` across 15 cross-material pairs from `WOOD` / `SKIN` / `METAL` / `REED` / `TWIN-T`, P-lockable).
+- **Crescent Original Engines (`DRYADS`, `RAINS`, `RIFTIA`, `SWARMZ`, `TRYADS`):**
+  - **`DRYADS`:** Two coupled physical-modeling resonators driven into mutual feedback and asymmetric analogue overdrive (`COUPLE` `SOLO..HOWL`, `DRIVE` `CLEAN..BURN`, `RATIO` `0.50x..4.00x`, `FILTER` `DEEP..GLASS`; `ALGORITHM` `MORPH` across 15 cross-material pairs from `WOOD` / `SKIN` / `METAL` / `REED` / `TWIN-T`, P-lockable).
   - **`RAINS`:** Stochastic multi-material droplet synthesizer (`TONE`, `PITCH`, `SCATR`, `FLOW`; `ALGORITHM` `BODY` continuous morph across `ICE`, `METAL`, `CRYSTAL`, `GLASS`, `WOOD`, P-lockable).
   - **`RIFTIA`:** 16-partial additive synthesizer across **18 tuning worlds** (`12-TET`, `JUST`, `PYTHAG`, `MEANTN`, `MINOR`, `FIFTHS`, `WHOLE`, `DIMIN`, `CHROM`, `J.CHRM`, `GOURD`, `PELOG`, `SLENDR`, `OASIS`, `BOHLEN`, `CHLDNI`, `PRIME`, `GOLDEN`) with `CENTR`, `SHAPE`, `TUNING`, `DETUNE`, and `ALGORITHM` `TWIST` (P-lockable).
-  - **`SWARMZ`:** Detuned swarm oscillator across the same 18 tuning worlds (`SHAPE`, `SPREAD`, `TUNING`, `XMOD`; `ALGORITHM` `MOD` cross-mod/topology, P-lockable).
-  - **`TRYAD`:** Three coupled resonators in an equilateral feedback triangle with asymmetric analogue overdrive (`COUPLE`, `DRIVE`, `RATIO` across 11 voicings `SUB5..2OCT`, `FILTER`; `ALGORITHM` `MORPH` across 17 3-body material triples, P-lockable).
-- **`RINGY` (Mutable Instruments Rings):** Physical-modeling resonator synth (`ALGORITHM` picks `FM VOICE`, `MODAL`, `STRING`, or `SYMPATH` alphabetically; `K1`–`K4` control `STRUCT` / `CHORD` / `RATIO`, `BRIGHT`, `DAMP`, and `POS` / `FDBK`, following MI Rings `DAMP` polarity `0%` short/damped → `100%` long/open ring).
-- **Curated Plaits (`PL BD`, `PL FM`, `PL HH`, `PL MODAL`, `PL NOISE`, `PL SD`, `PL VA`):** Vendored Mutable Instruments Plaits v1.2 DSP with Crescent's exact parameter mappings, labels, and bespoke visuals:
-  - **`PL BD`:** Analog/synthetic bass drum (`BRIGHT`, `DECAY`, `ATTACK`, `SYNTH`).
-  - **`PL FM`:** 2-op FM voice (`INDEX`, `FDBK`, `RATIO`, `SUB`).
-  - **`PL HH`:** Metallic/noise hi-hat (`HPF`, `DECAY`, `NOISE`, `RING`).
-  - **`PL MODAL`:** Modal mallet resonator (`BRIGHT`, `DECAY`, `MATRL`, `MALLET`).
-  - **`PL NOISE`:** Variable-clock filtered noise (`CLOCK`, `RESO`, `FILTER`, `BANDS`).
-  - **`PL SD`:** Analog/synthetic snare drum (`TONE`, `DECAY`, `SNAP`, `SYNTH`) with native 1:1 transparent 3D snare animation.
-  - **`PL VA`:** Dual virtual-analog oscillators (`WAVE 1`, `WAVE 2`, `DETUNE`, `RAW`).
+  - **`SWARMZ`:** Detuned swarm oscillator across the same 18 tuning worlds (`SHAPE`, `SPREAD` with fine 1% low-end resolution below 24%, `TUNING`, `XMOD`; `ALGORITHM` `MOD` cross-mod/topology, P-lockable).
+  - **`TRYADS`:** Three coupled resonators in an equilateral feedback triangle with asymmetric analogue overdrive (`COUPLE` `SOLO..STORM`, `DRIVE` `CLEAN..BLAZE`, `RATIO` across 11 voicings `SUB5..2OCT`, `FILTER` `DEEP..GLASS`; `ALGORITHM` `MORPH` across 17 3-body material triples, P-lockable).
+- **`RINGY` (Mutable Instruments Rings):** Physical-modeling resonator synth (`ALGORITHM` picks `FM VOICE`, `MODAL`, `STRING`, or `SYMPATH` alphabetically; `K1`–`K4` control `STRUCT` / `CHORD` / `RATIO`, `BRIGHT`, `DAMP` up to `INF`, and `POS` / `FDBK`, following MI Rings `DAMP` polarity `0%` short/damped → `100%` long/open ring).
+- **`PLAITY` (Curated Plaits — `ALGORITHM` picks `BASS DR`, `FM`, `HI-HAT`, `MODAL`, `NOISE`, `SNARE`, `VIRT AN`):** Vendored Mutable Instruments Plaits v1.2 DSP with Crescent's exact parameter mappings, labels, and crisp native 1:1 visuals:
+  - **`BASS DR`:** Analog/synthetic bass drum (`BRIGHT`, `DECAY`, `ATTACK`, `SYNTH`).
+  - **`FM`:** 2-op FM voice (`INDEX`, `FDBK`, `RATIO`, `SUB`).
+  - **`HI-HAT`:** Metallic/noise hi-hat (`HPF`, `DECAY`, `NOISE`, `RING`).
+  - **`MODAL`:** Modal mallet resonator (`BRIGHT`, `DECAY`, `MATRL`, `MALLET`).
+  - **`NOISE`:** Variable-clock filtered noise (`CLOCK`, `RESO`, `FILTER`, `BANDS`).
+  - **`SNARE`:** Analog/synthetic snare drum (`TONE`, `DECAY`, `SNAP`, `SYNTH`).
+  - **`VIRT AN`:** Dual virtual-analog oscillators (`WAVE 1`, `WAVE 2`, `DETUNE`, `RAW`).
 
 ---
 

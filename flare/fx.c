@@ -108,6 +108,7 @@ static float mst_drv_hf_l, mst_drv_hf_r;
 static float mst_drv_dcx_l, mst_drv_dcy_l;
 static float mst_drv_dcx_r, mst_drv_dcy_r;
 static float mst_drv_sag;
+static float mst_drv_prev_l, mst_drv_prev_r;
 
 static inline __attribute__((always_inline)) float fx_clamp(float x, float lo, float hi)
 {
@@ -307,6 +308,7 @@ void fx_reset(void)
     mst_drv_dcx_l = mst_drv_dcy_l = 0.0f;
     mst_drv_dcx_r = mst_drv_dcy_r = 0.0f;
     mst_drv_sag = 0.0f;
+    mst_drv_prev_l = mst_drv_prev_r = 0.0f;
     g_fviz.fx1_env = 0.0f;
     g_fviz.fx1_env_in = 0.0f;
     g_fviz.fx2_env = 0.0f;
@@ -1062,35 +1064,67 @@ static PLAT_RAM_CODE __attribute__((noinline)) void fx_ping_pong_ram(
     fxa_pp_lp[1] = fx_finite(lpr);
 }
 
-/* ---------------- Master Bus: 4 Distinct Analog Drives + Sidechain Comp (.app_ram) ---------------- */
+/* ---------------- Master Bus: 2x-Oversampled C1 Analog Drives + Sidechain Comp (.app_ram) ---------------- */
+static inline __attribute__((always_inline)) float fx_safety_lim(float x)
+{
+    /* 100% unity-transparent below +-0.92 (-0.72 dBFS), exact C1 slope match into +-1.0 (0 fdiv) */
+    float ax = fm_fabsf(x);
+    if (ax <= 0.92f) return x;
+    float y = 0.92f + 0.08f * fx_tanh((ax - 0.92f) * 12.5f);
+    return (x > 0.0f) ? y : -y;
+}
+
+static inline __attribute__((always_inline)) float master_drive_shaper(
+    float s, uint8_t curve, float drv01, float gain, float bias)
+{
+    if (curve == MDRV_WARM) {
+        return fx_soft_clip(s * (1.0f + drv01 * 2.4f) * 0.78f) * 1.28f;
+    } else if (curve == MDRV_TAPE) {
+        return fx_tanh(s * (gain * 0.85f));
+    } else if (curve == MDRV_TUBE) {
+        /* Smooth C1 asymmetric triode saturation (matches Crescent FDRV_TUBE: zero slope-kink at 0!) */
+        return fx_soft_clip(s * (gain * 0.95f) + bias);
+    } else {
+        float pre = s * (gain * 2.2f);
+        float c = fx_tanh(pre * 0.85f);
+        float edge = fx_tanh((pre - c) * 0.65f);
+        return fx_clamp(c + edge * (0.22f * drv01), -1.0f, 1.0f);
+    }
+}
+
 static inline __attribute__((always_inline)) float master_drive_ch(
-    float x, uint8_t curve, float drv01, float gain, float inv_comp,
+    float x, float *prev_x, uint8_t curve, float drv01, float gain, float inv_comp,
     float sag, float hf_c, float *lp, float *hf, float *dcx, float *dcy)
 {
+    float mid = 0.5f * ((*prev_x) + x);
+    *prev_x = x;
     *lp += 0.016f * (x - *lp);
     if (curve == MDRV_WARM) {
-        float pre = (x + (*lp) * (0.75f * drv01)) * (1.0f + drv01 * 2.6f);
-        float y = fx_tanh(pre * 0.72f) * 1.32f;
-        return y * inv_comp;
+        float add = (*lp) * (0.65f * drv01);
+        float y0 = master_drive_shaper(mid + add, curve, drv01, gain, 0.0f);
+        float y1 = master_drive_shaper(x   + add, curve, drv01, gain, 0.0f);
+        return 0.5f * (y0 + y1) * inv_comp;
     } else if (curve == MDRV_TAPE) {
-        float pre = (x + (*lp) * (0.45f * drv01)) * (gain * 0.85f);
-        float sat = fx_tanh(pre);
+        float add = (*lp) * (0.40f * drv01);
+        float y0 = master_drive_shaper(mid + add, curve, drv01, gain, 0.0f);
+        float y1 = master_drive_shaper(x   + add, curve, drv01, gain, 0.0f);
+        float sat = 0.5f * (y0 + y1);
         *hf += hf_c * (sat - *hf);
-        return (*hf) * inv_comp * 1.08f;
+        return (*hf) * inv_comp * 1.06f;
     } else if (curve == MDRV_TUBE) {
-        float bias = drv01 * (0.42f + 0.55f * sag);
-        float s = x * (gain * 1.05f) + bias;
-        float y = (s >= 0.0f) ? (fx_tanh(s * 1.35f) * 0.82f) : (fx_tanh(s * 0.75f) * 1.18f);
+        float bias = drv01 * (0.38f + 0.45f * sag);
+        float y0 = master_drive_shaper(mid, curve, drv01, gain, bias);
+        float y1 = master_drive_shaper(x,   curve, drv01, gain, bias);
+        float y = 0.5f * (y0 + y1);
         float dc = y - (*dcx) + 0.994f * (*dcy);
         *dcx = y;
         *dcy = dc;
-        return dc * inv_comp * 1.12f;
+        return dc * inv_comp * 1.10f;
     } else {
-        float pre = (x - (*lp) * (0.52f * drv01)) * (gain * 2.4f);
-        float c = fx_clamp(pre, -1.0f, 1.0f);
-        float edge = fx_clamp(pre - c, -0.6f, 0.6f);
-        c = fx_clamp(c - edge * (0.28f * drv01), -1.0f, 1.0f);
-        return c * inv_comp * 1.12f;
+        float sub = (*lp) * (0.48f * drv01);
+        float y0 = master_drive_shaper(mid - sub, curve, drv01, gain, 0.0f);
+        float y1 = master_drive_shaper(x   - sub, curve, drv01, gain, 0.0f);
+        return 0.5f * (y0 + y1) * inv_comp * 1.10f;
     }
 }
 
@@ -1113,6 +1147,7 @@ static PLAT_RAM_CODE __attribute__((noinline)) void fx_master_ram(
     float dhfl = mst_drv_hf_l, dhfr = mst_drv_hf_r;
     float ddcxl = mst_drv_dcx_l, ddcyl = mst_drv_dcy_l;
     float ddcxr = mst_drv_dcx_r, ddcyr = mst_drv_dcy_r;
+    float dpxl = mst_drv_prev_l, dpxr = mst_drv_prev_r;
     float dsag = mst_drv_sag;
     float hf_c = 0.78f - 0.56f * mst_drv;
     if (hf_c < 0.16f) hf_c = 0.16f;
@@ -1123,8 +1158,11 @@ static PLAT_RAM_CODE __attribute__((noinline)) void fx_master_ram(
         if (do_drv) {
             float am = 0.5f * (fm_fabsf(ml) + fm_fabsf(mr));
             dsag += (am > dsag ? 0.018f : 0.0012f) * (am - dsag);
-            ml = master_drive_ch(ml, dcurve, mst_drv, drv_gain, drv_inv_comp, dsag, hf_c, &dlpl, &dhfl, &ddcxl, &ddcyl);
-            mr = master_drive_ch(mr, dcurve, mst_drv, drv_gain, drv_inv_comp, dsag, hf_c, &dlpr, &dhfr, &ddcxr, &ddcyr);
+            ml = master_drive_ch(ml, &dpxl, dcurve, mst_drv, drv_gain, drv_inv_comp, dsag, hf_c, &dlpl, &dhfl, &ddcxl, &ddcyl);
+            mr = master_drive_ch(mr, &dpxr, dcurve, mst_drv, drv_gain, drv_inv_comp, dsag, hf_c, &dlpr, &dhfr, &ddcxr, &ddcyr);
+        } else {
+            dpxl = ml;
+            dpxr = mr;
         }
         float pk = fm_fabsf(ml) > fm_fabsf(mr) ? fm_fabsf(ml) : fm_fabsf(mr);
         if (pk > in_pk) in_pk = pk;
@@ -1156,8 +1194,8 @@ static PLAT_RAM_CODE __attribute__((noinline)) void fx_master_ram(
             mr *= g_eff;
         }
 
-        out_l[i] = fx_tanh(fx_finite(ml));
-        out_r[i] = fx_tanh(fx_finite(mr));
+        out_l[i] = fx_safety_lim(fx_finite(ml));
+        out_r[i] = fx_safety_lim(fx_finite(mr));
     }
     mst_env = fx_finite(env);
     mst_sc_hp_x = fx_finite(hp_x); mst_sc_hp_y = fx_finite(hp_y);
@@ -1165,6 +1203,7 @@ static PLAT_RAM_CODE __attribute__((noinline)) void fx_master_ram(
     mst_drv_hf_l = fx_finite(dhfl); mst_drv_hf_r = fx_finite(dhfr);
     mst_drv_dcx_l = fx_finite(ddcxl); mst_drv_dcy_l = fx_finite(ddcyl);
     mst_drv_dcx_r = fx_finite(ddcxr); mst_drv_dcy_r = fx_finite(ddcyr);
+    mst_drv_prev_l = fx_finite(dpxl); mst_drv_prev_r = fx_finite(dpxr);
     mst_drv_sag = fx_finite(dsag);
     *out_in_pk = in_pk;
     *out_min_gr = min_gr;

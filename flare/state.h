@@ -42,7 +42,7 @@ enum {
 };
 
 static const char *const MCH_NAMES[N_MCH] = {
-    "DRYAD",
+    "DRYADS",
     "LXR CYM",
     "LXR DRUM",
     "LXR FM",
@@ -59,8 +59,61 @@ static const char *const MCH_NAMES[N_MCH] = {
     "RINGY",
     "SAMPLE",
     "SWARMZ",
-    "TRYAD",
+    "TRYADS",
 };
+
+/* Grouped top-level EDIT oscillator families on PRESET (strictly alphabetical, matching Crescent) */
+enum {
+    OSCFAM_DRYAD = 0,
+    OSCFAM_LXR,
+    OSCFAM_PLAITY,
+    OSCFAM_RAINS,
+    OSCFAM_RIFTIA,
+    OSCFAM_RINGY,
+    OSCFAM_SAMPLE,
+    OSCFAM_SWARMZ,
+    OSCFAM_TRYAD,
+    N_OSCFAM
+};
+
+static const char *const OSCFAM_NAMES[N_OSCFAM] = {
+    "DRYADS", "LXR", "PLAITY", "RAINS", "RIFTIA", "RINGY", "SAMPLE", "SWARMZ", "TRYADS"
+};
+
+/* Secondary menus picked via ALGORITHM when family is LXR or PLAITY (strictly alphabetical) */
+enum { N_LXR_SUB = 4, N_PL_SUB = 7 };
+static const uint8_t LXR_SUB_MCH[N_LXR_SUB] = {
+    MCH_LXR_CYM, MCH_LXR_DRUM, MCH_LXR_FM, MCH_LXR_SNARE
+};
+static const char *const LXR_SUB_NAMES[N_LXR_SUB] = {
+    "CYMBAL", "DRUM", "FM", "SNARE"
+};
+static const char *const LXR_SUB_SHORT[N_LXR_SUB] = {
+    "CYM", "DRUM", "FM", "SNR"
+};
+
+static const uint8_t PL_SUB_MCH[N_PL_SUB] = {
+    MCH_PL_BD, MCH_PL_FM, MCH_PL_HH, MCH_PL_MODAL, MCH_PL_NOISE, MCH_PL_SD, MCH_PL_VA
+};
+static const char *const PL_SUB_NAMES[N_PL_SUB] = {
+    "BASS DR", "FM", "HI-HAT", "MODAL", "NOISE", "SNARE", "VIRT AN"
+};
+static const char *const PL_SUB_SHORT[N_PL_SUB] = {
+    "BD", "FM", "HH", "MDL", "NOIS", "SD", "VA"
+};
+
+static inline uint8_t osc_family_of(uint8_t mch)
+{
+    if (mch == MCH_DRYAD) return OSCFAM_DRYAD;
+    if (mch >= MCH_LXR_CYM && mch <= MCH_LXR_SNARE) return OSCFAM_LXR;
+    if (mch >= MCH_PL_BD && mch <= MCH_PL_VA) return OSCFAM_PLAITY;
+    if (mch == MCH_RAINS) return OSCFAM_RAINS;
+    if (mch == MCH_RIFTIA) return OSCFAM_RIFTIA;
+    if (mch == MCH_RINGY) return OSCFAM_RINGY;
+    if (mch == MCH_SAMPLE) return OSCFAM_SAMPLE;
+    if (mch == MCH_SWARMZ) return OSCFAM_SWARMZ;
+    return OSCFAM_TRYAD;
+}
 
 static const char *const MCH_SHORT[N_MCH] = {
     "DR", "CY", "BD", "FM", "SD",
@@ -517,7 +570,7 @@ static inline void track_set_default(track_cfg_t *t, uint8_t mch, uint8_t sub, u
     t->atk = 0;
     t->hold = 0;
     t->decay = 60;
-    t->env_curve = 25;
+    t->env_curve = 50;
     t->choke = 0;
     t->flt_type = FLT_LP24;
     t->cutoff = 100;
@@ -758,9 +811,18 @@ static inline void flare_load_init(pattern_t *p)
     int i, s;
     flare_load_factory(p, 0);
     memcpy(p->name, "INIT PATCH", 11);
+    p->fx.mst_drive = 0;
+    p->fx.mst_sc_src = SC_OFF;
+    p->fx.mst_mix = 0;
     for (i = 0; i < N_TRACKS; i++) {
         p->trk[i].send_a = 0;
         p->trk[i].send_b = 0;
+        p->trk[i].bark_mode = BARK_BYPASS;
+        p->trk[i].drive = 0;
+        p->trk[i].cutoff = 100;
+        p->trk[i].reso = 0;
+        p->trk[i].flt_env = 50;
+        p->trk[i].env_curve = 50;
     }
     memset(p->steps, 0, sizeof(p->steps));
     plock_clear_all(p);

@@ -91,6 +91,8 @@ typedef struct {
     float    viz_lfo_ph;
     uint16_t cpu_q8;
     uint8_t  sel_wave_valid;
+    uint8_t  blk24_pos;
+    float    blk24[24];
     float    sel_wave[64];
 } __attribute__((aligned(32))) trk_rt_t;
 
@@ -169,6 +171,7 @@ static void init_track_engine(int t, uint8_t mch, uint8_t sub)
     trk_rt_t *r = &trk_rt[t];
     r->cur_mch = mch;
     r->cur_sub = sub;
+    r->blk24_pos = 24u;
     if (!r->eng) return;
     if (mch_is_lxr(mch)) {
         lxr_voice_init((lxr_voice_t *)r->eng, mch_to_lxr_kind(mch), 0x4C585200u + (uint32_t)t * 97u);
@@ -316,8 +319,9 @@ static void load_step_locks(trk_lock_state_t *lk, const pattern_t *pat, int t, i
 
 static inline float env_decay_mul_from_u8(float dec01)
 {
-    /* Musical decay-to-silence time (0.03 s .. 3.2 s) -> tau = T / 4.5 so voices sleep cleanly instead of lingering 10s! */
-    float dec_s = 0.03f + dec01 * dec01 * 3.20f;
+    /* Musical decay-to-silence time (0.025 s .. 6.5 s, 12 s at 100%) so drums stay snappy while
+     * Ringy / Dryads / Tryads / Swarmz / Riftia / Rains bloom and resonate naturally like Crescent! */
+    float dec_s = (dec01 >= 0.99f) ? 12.0f : (0.025f + dec01 * dec01 * 6.50f);
     float tau_samp = (dec_s * (1.0f / 4.5f)) * 44100.0f;
     if (tau_samp < 64.0f) tau_samp = 64.0f;
     return 1.0f - (1.0f / tau_samp);
@@ -380,6 +384,7 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     r->gate = 1;
     r->sounding = 1;
     r->choke_gain = 1.0f;
+    r->blk24_pos = 24u;
 
     /* Per-step / per-track Note Length (TRIG = one-shot drum, 1/8..64 = tempo-synced steps, INF = latched) */
     if (eff_nlen == N_NLEN - 1u) {
@@ -444,7 +449,7 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     } else if (r->cur_mch == MCH_SAMPLE) {
         sample_voice_trigger((sample_voice_t *)r->eng, &g_sbank, eff_sub, r->note_f, k1, k2, k3, r->vel);
     } else if (r->cur_mch == MCH_RIFTIA) {
-        osc_riftia_set_params((osc_riftia_t *)r->eng, k0, k1, k2, k3, 0.25f, sub01);
+        osc_riftia_set_params((osc_riftia_t *)r->eng, k0, k1, k2, k3, 0.0f, sub01);
         osc_riftia_note_on((osc_riftia_t *)r->eng, r->note_f);
     } else if (r->cur_mch == MCH_SWARMZ) {
         osc_swarmz_set_params((osc_swarmz_t *)r->eng, k0, k1, k2, k3, 0.5f, sub01);
@@ -1090,39 +1095,52 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             }
             PLAT_FAR(sample_voice_render)(sv, v_tmp, n);
             if (!sv->active) r->sounding = 0;
-        } else if (r->cur_mch == MCH_RIFTIA) {
-            osc_riftia_t *rf = (osc_riftia_t *)r->eng;
-            uint32_t off = 0u;
-            osc_riftia_set_params(rf, k0, k1, k2, k3, 0.25f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
-            if (pitch_live) osc_riftia_set_note(rf, eff_note);
-            while (off < n) {
-                uint32_t ch = n - off;
-                if (ch > 24u) ch = 24u;
-                osc_riftia_render(rf, v_tmp + off, (int)ch, 44100.0f);
-                off += ch;
+        } else if (r->cur_mch == MCH_RIFTIA || r->cur_mch == MCH_SWARMZ ||
+                   r->cur_mch == MCH_RAINS  || r->cur_mch == MCH_RINGY  ||
+                   mch_is_plaits(r->cur_mch)) {
+            /* Exact 24-sample block ring buffer (matches Crescent's voice_osc_fill_sub):
+             * eliminates 172 Hz (256 % 24 = 16) remainder block-size modulation in Rings/Plaits/Riftia/Swarmz/Rains! */
+            float sub01 = fl_clamp((float)sub * 0.01f, 0.0f, 1.0f);
+            if (r->cur_mch == MCH_RIFTIA) {
+                osc_riftia_set_params((osc_riftia_t *)r->eng, k0, k1, k2, k3, 0.0f, sub01);
+                if (pitch_live) osc_riftia_set_note((osc_riftia_t *)r->eng, eff_note);
+            } else if (r->cur_mch == MCH_SWARMZ) {
+                osc_swarmz_set_params((osc_swarmz_t *)r->eng, k0, k1, k2, k3, 0.5f, sub01);
+                if (pitch_live) osc_swarmz_set_note((osc_swarmz_t *)r->eng, eff_note);
+            } else if (r->cur_mch == MCH_RAINS) {
+                osc_rains_set_params((osc_rains_t *)r->eng, k0, k1, k2, k3, 0.78f, sub01);
+                if (pitch_live) osc_rains_set_note((osc_rains_t *)r->eng, eff_note);
+            } else if (r->cur_mch == MCH_RINGY) {
+                rings_voice_set_params(r->eng, k0, k1, k2, k3);
+                if (pitch_live) rings_voice_set_note(r->eng, eff_note);
+            } else {
+                plaits_voice_set_params(r->eng, k0, k1, k2);
+                if (pitch_live) plaits_voice_set_note(r->eng, eff_note);
             }
-        } else if (r->cur_mch == MCH_SWARMZ) {
-            osc_swarmz_t *sw = (osc_swarmz_t *)r->eng;
             uint32_t off = 0u;
-            osc_swarmz_set_params(sw, k0, k1, k2, k3, 0.5f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
-            if (pitch_live) osc_swarmz_set_note(sw, eff_note);
+            uint8_t pos = r->blk24_pos;
             while (off < n) {
-                uint32_t ch = n - off;
-                if (ch > 64u) ch = 64u;
-                osc_swarmz_render(sw, v_tmp + off, (int)ch, 44100.0f);
-                off += ch;
+                if (pos >= 24u) {
+                    if (r->cur_mch == MCH_RIFTIA)
+                        osc_riftia_render((osc_riftia_t *)r->eng, r->blk24, 24, 44100.0f);
+                    else if (r->cur_mch == MCH_SWARMZ)
+                        osc_swarmz_render((osc_swarmz_t *)r->eng, r->blk24, 24, 44100.0f);
+                    else if (r->cur_mch == MCH_RAINS)
+                        osc_rains_render((osc_rains_t *)r->eng, r->blk24, 24, 44100.0f);
+                    else if (r->cur_mch == MCH_RINGY)
+                        rings_voice_render(r->eng, r->blk24, RINGS_RENDER_BLOCK);
+                    else
+                        plaits_voice_render(r->eng, r->blk24, PLAITS_RENDER_BLOCK, k3);
+                    pos = 0u;
+                }
+                uint32_t avail = 24u - (uint32_t)pos;
+                uint32_t take = n - off;
+                if (take > avail) take = avail;
+                memcpy(v_tmp + off, r->blk24 + pos, take * sizeof(float));
+                pos = (uint8_t)(pos + take);
+                off += take;
             }
-        } else if (r->cur_mch == MCH_RAINS) {
-            osc_rains_t *rn = (osc_rains_t *)r->eng;
-            uint32_t off = 0u;
-            osc_rains_set_params(rn, k0, k1, k2, k3, 0.78f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
-            if (pitch_live) osc_rains_set_note(rn, eff_note);
-            while (off < n) {
-                uint32_t ch = n - off;
-                if (ch > 24u) ch = 24u;
-                osc_rains_render(rn, v_tmp + off, (int)ch, 44100.0f);
-                off += ch;
-            }
+            r->blk24_pos = pos;
         } else if (r->cur_mch == MCH_DRYAD) {
             dryad_t *dr = (dryad_t *)r->eng;
             dryad_set_params(dr, k0, k1, k2, k3, 0.25f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
@@ -1133,26 +1151,6 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             tryad_set_params(tr, k0, k1, k2, k3, 0.25f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
             if (pitch_live) tryad_set_note(tr, eff_note);
             tryad_render_osc(tr, v_tmp, n, 44100.0f);
-        } else if (r->cur_mch == MCH_RINGY) {
-            rings_voice_set_params(r->eng, k0, k1, k2, k3);
-            if (pitch_live) rings_voice_set_note(r->eng, eff_note);
-            uint32_t off = 0u;
-            while (off < n) {
-                uint32_t ch = n - off;
-                if (ch > RINGS_RENDER_BLOCK) ch = RINGS_RENDER_BLOCK;
-                rings_voice_render(r->eng, v_tmp + off, ch);
-                off += ch;
-            }
-        } else if (mch_is_plaits(r->cur_mch)) {
-            plaits_voice_set_params(r->eng, k0, k1, k2);
-            if (pitch_live) plaits_voice_set_note(r->eng, eff_note);
-            uint32_t off = 0u;
-            while (off < n) {
-                uint32_t ch = n - off;
-                if (ch > PLAITS_RENDER_BLOCK) ch = PLAITS_RENDER_BLOCK;
-                plaits_voice_render(r->eng, v_tmp + off, ch, k3);
-                off += ch;
-            }
         } else {
             memset(v_tmp, 0, n * sizeof(float));
         }

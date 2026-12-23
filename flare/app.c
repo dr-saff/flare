@@ -135,7 +135,8 @@ enum {
     UIEV_SYNC_KIT,
     UIEV_PANIC,
     UIEV_LOAD_FLASH,
-    UIEV_PLAY_START
+    UIEV_PLAY_START,
+    UIEV_PLAY_STOP
 };
 typedef struct {
     uint8_t kind;
@@ -227,6 +228,17 @@ static void fmt_u_suf(int32_t v, const char *suf, char *out)
     if (suf && suf[0]) str_append(out, suf);
 }
 
+static void fmt_midi_note(int32_t note, char *out)
+{
+    static const char *const NNAME[12] = {
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+    };
+    if (note < 0) note = 0;
+    if (note > 127) note = 127;
+    str_set(out, NNAME[note % 12]);
+    itoa_dec((note / 12) - 1, out + (out[1] ? 2 : 1));
+}
+
 static void fmt_hex8(uint32_t v, char *out)
 {
     static const char HEX[] = "0123456789ABCDEF";
@@ -242,7 +254,7 @@ static void show_toast(const char *msg)
 }
 
 /* ---------------------------------------------------------- Flash Save/Load --- */
-#define STATE_MAGIC 0x33544C46u /* "FLT3" */
+#define STATE_MAGIC 0x34544C46u /* "FLT4" */
 #define GLO_MAGIC   0x33474C46u /* "FLG3" */
 
 typedef struct {
@@ -473,6 +485,7 @@ static void seq_tick_block(uint32_t n)
     /* 16th-note step duration in samples */
     float bpm = (float)(glo.tempo_bpm >= 40u ? glo.tempo_bpm : 120u);
     float base_step = (44100.0f * 15.0f) / bpm;
+    voice_set_step_samples(base_step);
     /* Swing shifts odd 16th notes */
     float sw = (float)glo.swing * 0.01f; /* 0.50 .. 0.75 */
     float step_len = (seq_tick_cnt & 1u) ? (base_step * 2.0f * (1.0f - sw)) : (base_step * 2.0f * sw);
@@ -535,7 +548,9 @@ static void drain_ui_events(void)
             load_from_flash();
             (void)voice_sync_kit(&pat);
             break;
-        case UIEV_PLAY_START:
+        case UIEV_PLAY_START: {
+            float bpm = (float)(glo.tempo_bpm >= 40u ? glo.tempo_bpm : 120u);
+            voice_set_step_samples((44100.0f * 15.0f) / bpm);
             memset(trk_step, 0, sizeof(trk_step));
             memset(trk_bar_cnt, 0, sizeof(trk_bar_cnt));
             seq_tick_cnt = 0u;
@@ -543,6 +558,14 @@ static void drain_ui_events(void)
             seq_fire_now = 1u;
             seq_running = 1u;
             break;
+        }
+        case UIEV_PLAY_STOP: {
+            int t;
+            seq_running = 0u;
+            seq_fire_now = 0u;
+            for (t = 0; t < N_TRACKS; t++) voice_note_off(t);
+            break;
+        }
         case UIEV_PANIC:
             seq_running = 0u;
             seq_fire_now = 0u;
@@ -1205,6 +1228,8 @@ static void handle_encoders(void)
     } else if (screen == SCR_EDIT) {
         if (e_pre != 0) {
             tc->machine = (uint8_t)((tc->machine + N_MCH + (e_pre > 0 ? 1 : -1)) % N_MCH);
+            if (tc->machine == MCH_SWARMZ && (tc->sub == 0u || tc->sub > 100u)) tc->sub = 25u;
+            else if (tc->machine == MCH_RIFTIA && tc->sub > 100u) tc->sub = 25u;
             ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
             touch_hot_list(HL_MCH);
             dirty = 1u;
@@ -1234,6 +1259,9 @@ static void handle_encoders(void)
                 tc->sub = (uint8_t)((tc->sub + 5u + (e_alg > 0 ? 1u : 4u)) % 5u);
                 touch_hot_list(HL_BODY_SUB);
                 dirty = 1u;
+            } else if (tc->machine == MCH_SWARMZ || tc->machine == MCH_RIFTIA) {
+                dismiss_hot_list();
+                edit_u8_lockable(last_trk, PL_SUB, &tc->sub, e_alg * 2, 0, 100);
             } else {
                 dismiss_hot_list();
                 edit_u8_lockable(last_trk, PL_DECAY, &tc->decay, e_alg * 2, 0, 100);
@@ -1315,19 +1343,23 @@ static void handle_encoders(void)
         if (e_k[2]) { tc->lfo_phase = (uint8_t)((tc->lfo_phase + 100 + e_k[2] * 5) % 100); dirty = 1u; }
         if (e_k[3]) edit_s8_lockable(last_trk, PL_LFO_DEPTH, &tc->lfo_depth, e_k[3] * 3, -100, 100);
     } else if (screen == SCR_TRIG) {
-        /* ARP button -> TRIG screen (step grid + per-step PROB/MICRO/RETRIG/VEL + KA=PAGE, KS=LEN) */
-        if (e_sel != 0) {
-            if (sel_bus < N_TRACKS)
-                pat.trk[sel_bus].seq_len = (uint8_t)clamp((int32_t)pat.trk[sel_bus].seq_len + e_sel, 1, (int32_t)MAX_STEPS);
-            else
-                pat.bus_len[sel_bus - BUS_FX1] = (uint8_t)clamp((int32_t)pat.bus_len[sel_bus - BUS_FX1] + e_sel, 1, (int32_t)MAX_STEPS);
-            clamp_step_page();
-            dirty = 1u;
+        /* ARP button -> TRIG screen (4x4 step grid, OCT-/OCT+ pages; KS=NOTE, KA=N.LEN, K1..K4=PROB/MICRO/RETRIG/VEL) */
+        if (e_sel != 0 && sel_bus < N_TRACKS) {
+            dismiss_hot_list();
+            if (held_step >= 0) {
+                step_t *st = &pat.steps[sel_bus][held_step];
+                int32_t cur_n = st->note > 0 ? (int32_t)st->note : (int32_t)tc->base_note;
+                st->note = (int8_t)clamp(cur_n + e_sel, 12, 108);
+                held_step_plocked = 1u;
+                dirty = 1u;
+            } else {
+                tc->base_note = (uint8_t)clamp((int32_t)tc->base_note + e_sel, 12, 108);
+                dirty = 1u;
+            }
         }
-        if (e_alg != 0) {
-            uint8_t len = active_lane_len(sel_bus);
-            uint8_t maxp = len > 0u ? (uint8_t)((len - 1u) >> 4) : 0u;
-            step_page = (uint8_t)clamp((int32_t)step_page + (e_alg > 0 ? 1 : -1), 0, (int32_t)maxp);
+        if (e_alg != 0 && sel_bus < N_TRACKS) {
+            dismiss_hot_list();
+            edit_u8_lockable(sel_bus, PL_NOTE_LEN, &tc->note_len, e_alg > 0 ? 1 : -1, 0, N_NLEN - 1);
         }
         if (held_step >= 0) {
             step_t *st = &pat.steps[sel_bus][held_step];
@@ -1479,6 +1511,7 @@ static void handle_inputs(void)
         if (seq_running) {
             seq_running = 0u;
             seq_fire_now = 0u;
+            ui_ev_push(UIEV_PLAY_STOP, 0u, 0, 0u);
         } else {
             ui_ev_push(UIEV_PLAY_START, 0u, 0, 0u);
         }
@@ -2125,10 +2158,12 @@ static void draw_screen_edit(void)
         draw_rains_viz(1.0f - (float)c->atk * 0.01f, (float)(c->sub % 5u) * 0.25f);
         cv_shrink_viz_right();
     } else if (c->machine == MCH_SWARMZ) {
-        draw_swarmz_viz(0.5f, (float)(c->sub % 4u) * 0.33f);
+        int32_t sm = knob_val_u8(last_trk, PL_SUB, c->sub);
+        draw_swarmz_viz(0.5f, (float)sm * 0.01f);
         cv_shrink_viz_right();
     } else if (c->machine == MCH_RIFTIA) {
-        draw_riftia_viz(0.5f, 0.25f);
+        int32_t rt = knob_val_u8(last_trk, PL_SUB, c->sub);
+        draw_riftia_viz(0.25f, (float)rt * 0.01f);
         cv_shrink_viz_right();
     } else if (c->machine == MCH_DRYAD) {
         (void)pv_begin_frame(0, 0, 0);
@@ -2179,6 +2214,13 @@ static void draw_screen_edit(void)
         ka_lbl = "BODY";
         str_set(vka, BODY_SHORT[c->sub % 5u]);
         ka_norm = (float)(c->sub % 5u) / 4.0f;
+    } else if (c->machine == MCH_SWARMZ || c->machine == MCH_RIFTIA) {
+        int32_t mv = knob_val_u8(last_trk, PL_SUB, c->sub);
+        if (mv > 100) mv = 100;
+        ka_lbl = (c->machine == MCH_SWARMZ) ? "MOD" : "TWIST";
+        fmt_u_suf(mv, "%", vka);
+        ka_norm = (float)mv * 0.01f;
+        ka_col = knob_col_for(last_trk, PL_SUB);
     } else {
         int32_t dec = knob_val_u8(last_trk, PL_DECAY, c->decay);
         fmt_u_suf(dec, "%", vka);
@@ -2197,6 +2239,12 @@ static void draw_screen_edit(void)
         if (c->machine == MCH_SAMPLE && i == 0) {
             fmt_signed((kv - 50) * 12 / 50, "st", vt[i]);
             draw_dial_lfo(KNOB_COL(i), KNOB_Y, KNOB_RAD, (float)kv * 0.01f, 1, MCH_K_LABELS[c->machine][i], vt[i],
+                          knob_col_for(last_trk, (uint8_t)(PL_K1 + i)), ld);
+        } else if ((c->machine == MCH_SWARMZ || c->machine == MCH_RIFTIA) && i == 2) {
+            int ti = (int)((kv * 17 + 50) / 100);
+            if (ti < 0) ti = 0;
+            if (ti > 17) ti = 17;
+            draw_dial_lfo(KNOB_COL(i), KNOB_Y, KNOB_RAD, (float)kv * 0.01f, 0, MCH_K_LABELS[c->machine][i], RIFTIA_TUNING_NAMES[ti],
                           knob_col_for(last_trk, (uint8_t)(PL_K1 + i)), ld);
         } else {
             fmt_u_suf(kv, "%", vt[i]);
@@ -2426,7 +2474,7 @@ static void draw_screen_lfo(void)
     draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)(dp + 100) * 0.005f, 1, "DEPTH", v3, knob_col_for(last_trk, PL_LFO_DEPTH), LD_NONE);
 }
 
-/* ARP button -> TRIG screen (4x4 step grid + per-step PROB / MICRO / RETRIG / VEL + KA=PAGE, KS=LEN) */
+/* ARP button -> TRIG screen (4x4 step grid, OCT-/OCT+ pages; KS=NOTE, KA=N.LEN, K1..K4=PROB/MICRO/RETRIG/VEL) */
 static void draw_screen_trig(void)
 {
     char badge[6], pg[10], vka[8], vks[8], v1[8], v2[8], v3[8];
@@ -2441,10 +2489,28 @@ static void draw_screen_trig(void)
     pg[0] = (char)('1' + step_page); pg[1] = '/'; pg[2] = (char)('0' + npages); pg[3] = 0;
     draw_header(badge, "TRIG", pg, FL_WHITE);
 
-    str_set(vka, pg);
-    itoa_dec(len, vks);
-    draw_side_knobs("PAGE", vka, npages > 1u ? (float)step_page / (float)(npages - 1u) : 0.0f, 0, FL_ORANGE, LD_NONE,
-                    "LEN",  vks, (float)(len - 1u) / 127.0f, 0, FL_ORANGE, LD_NONE);
+    if (sel_bus < N_TRACKS) {
+        const track_cfg_t *tc = &pat.trk[sel_bus];
+        int32_t disp_note = (int32_t)tc->base_note;
+        uint16_t note_col = FL_ORANGE;
+        if (held_step >= 0) {
+            const step_t *hst = &pat.steps[sel_bus][held_step];
+            if (hst->note > 0) {
+                disp_note = (int32_t)hst->note;
+                if (hst->note != (int8_t)tc->base_note) note_col = FL_YELLOW;
+            }
+        }
+        int32_t nl = knob_val_u8(sel_bus, PL_NOTE_LEN, tc->note_len);
+        if (nl < 0) nl = 0;
+        if (nl >= N_NLEN) nl = N_NLEN - 1;
+        fmt_midi_note(disp_note, vks);
+        str_set(vka, NLEN_NAMES[nl]);
+        draw_side_knobs("N.LEN", vka, (float)nl / (float)(N_NLEN - 1), 0, knob_col_for(sel_bus, PL_NOTE_LEN), LD_NONE,
+                        "NOTE",  vks, (float)(disp_note - 12) / 96.0f, 0, note_col, LD_NONE);
+    } else {
+        draw_side_knobs("N.LEN", "---", 0.0f, 0, C_DIM, LD_NONE,
+                        "NOTE",  "---", 0.0f, 0, C_DIM, LD_NONE);
+    }
 
     /* Minimal page dots in right viewport */
     {
@@ -3216,6 +3282,9 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "muted0"))      { *got = (int)pat.trk[0].muted; return 1; }
     if (fl_str_eq(what, "machine0"))    { *got = (int)pat.trk[0].machine; return 1; }
     if (fl_str_eq(what, "tune0"))       { *got = (int)pat.trk[0].tune; return 1; }
+    if (fl_str_eq(what, "note0"))       { *got = (int)pat.trk[0].base_note; return 1; }
+    if (fl_str_eq(what, "nlen0"))       { *got = (int)pat.trk[0].note_len; return 1; }
+    if (fl_str_eq(what, "swarmz_mod"))  { *got = (int)pat.trk[7].sub; return 1; }
     if (fl_str_eq(what, "bark_mode0"))  { *got = (int)pat.trk[0].bark_mode; return 1; }
     if (fl_str_eq(what, "lfo_dest0"))   { *got = (int)pat.trk[0].lfo_dest; return 1; }
     if (fl_str_eq(what, "lfo_active0")) { *got = (fm_fabsf(g_vviz.lfo_val[0]) > 0.01f) ? 1 : 0; return 1; }

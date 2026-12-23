@@ -8,7 +8,7 @@
 #define PAT_BANK_COUNT   16u
 #define PAT_BANK_BASE    0xE5000u  /* PLAT_XDATA1_LO */
 #define PAT_SLOT_MAX     3840u     /* 0x000..0xEFF (< 0xF00 XDATA1 guard!) */
-#define PAT_SLOT_MAGIC   0x31504C46u /* "FLP1" */
+#define PAT_SLOT_MAGIC   0x32504C46u /* "FLP2" */
 #define PAT_NAME_MAX     11u       /* 11 chars + NUL (matches pattern_t.name[12]) */
 
 typedef struct {

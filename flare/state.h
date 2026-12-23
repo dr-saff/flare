@@ -82,11 +82,29 @@ static const char *const MCH_K_LABELS[N_MCH][4] = {
     /* PL SD     */ { "SNAP",   "TONE",   "DECAY",  "AUX"    },
     /* PL VA     */ { "DETUNE", "SHAPE",  "PW",     "SYNC"   },
     /* RAINS     */ { "DAMP",   "SIZE",   "SPLASH", "DENS"   },
-    /* RIFTIA    */ { "MORPH",  "ODDS",   "SPREAD", "TWIST"  },
+    /* RIFTIA    */ { "CENTR",  "SHAPE",  "TUNING", "DETUNE" },
     /* RINGY     */ { "STRUCT", "BRIGHT", "DAMP",   "POS"    },
     /* SAMPLE    */ { "TUNE",   "START",  "DECAY",  "SHIM"   },
-    /* SWARMZ    */ { "DETUNE", "SPREAD", "MORPH",  "CHAOS"  },
+    /* SWARMZ    */ { "SHAPE",  "SPREAD", "TUNING", "XMOD"   },
     /* TRYAD     */ { "COUPLE", "DRIVE",  "DAMP",   "MORPH"  },
+};
+
+/* 18 Riftia / Swarmz tuning world short names (matches Crescent 1:1) */
+static const char *const RIFTIA_TUNING_NAMES[18] = {
+    "12-TET", "JUST",   "PYTHAG", "MEANTN", "MINOR",  "FIFTHS",
+    "WHOLE",  "DIMIN",  "CHROM",  "J.CHRM", "GOURD",  "PELOG",
+    "SLENDR", "OASIS",  "BOHLEN", "CHLDNI", "PRIME",  "GOLDEN"
+};
+
+/* Per-track / per-step Note Length values (TRIG = one-shot drum, 1/8..64 = steps, INF = latched) */
+enum { NLEN_TRIG = 0, N_NLEN = 17 };
+static const char *const NLEN_NAMES[N_NLEN] = {
+    "TRIG", "1/8", "1/4", "1/2", "3/4", "1", "1.5", "2",
+    "3",    "4",   "6",   "8",   "12",  "16","32",  "64", "INF"
+};
+static const float NLEN_STEPS[N_NLEN] = {
+    0.0f, 0.125f, 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f,
+    3.0f, 4.0f,   6.0f,  8.0f, 12.0f, 16.0f,32.0f,64.0f,-1.0f
 };
 
 /* Per-track Amp Envelope modes (alphabetical) */
@@ -204,6 +222,7 @@ enum {
     PL_BARK_BIAS,   /* 0..100 */
     PL_BARK_TONE,   /* 0..100 */
     PL_BARK_RM,     /* 0..100 */
+    PL_NOTE_LEN,    /* 0..N_NLEN-1 (TRIG, 1/8..64 steps, INF) */
     PL_FX1_K1,      /* FX1 bus locks (lane BUS_FX1) */
     PL_FX1_K2,
     PL_FX1_K3,
@@ -310,6 +329,8 @@ typedef struct {
     uint8_t seq_mode;    /* SEQM_* (STEP now; EUCLID / TURING later) */
     uint8_t seq_len;     /* 1..128 */
     uint8_t clk_div;     /* DIV_* */
+    uint8_t note_len;    /* 0..N_NLEN-1 (0=TRIG, 1..15=steps, 16=INF) */
+    uint8_t glide;       /* 0..100 (portamento time, reserved for next step) */
 } track_cfg_t;
 
 typedef struct {
@@ -575,9 +596,9 @@ static inline void flare_load_factory(pattern_t *p, int idx)
     p->trk[6].cutoff = 54; p->trk[6].reso = 38; p->trk[6].flt_env = 74; p->trk[6].flt_dec = 42; p->trk[6].decay = 52;
     p->trk[6].bark_mode = BARK_DRYAD; p->trk[6].drive = 42; p->trk[6].send_b = 14; p->trk[6].level = 78;
 
-    track_set_default(&p->trk[7], MCH_SWARMZ, 0, 57);
-    p->trk[7].k[0] = 38; p->trk[7].k[1] = 54; p->trk[7].k[2] = 44; p->trk[7].k[3] = 22;
-    p->trk[7].cutoff = 62; p->trk[7].decay = 68; p->trk[7].send_a = 45; p->trk[7].send_b = 52; p->trk[7].level = 62;
+    track_set_default(&p->trk[7], MCH_SWARMZ, 25, 57); /* MOD=25% (Chain FM), 12-TET tuning */
+    p->trk[7].k[0] = 38; p->trk[7].k[1] = 54; p->trk[7].k[2] = 0; p->trk[7].k[3] = 28;
+    p->trk[7].cutoff = 78; p->trk[7].decay = 68; p->trk[7].send_a = 45; p->trk[7].send_b = 52; p->trk[7].level = 62;
 
     if (idx == 0) {
         memcpy(p->name, "SOLAR DUB", 10);

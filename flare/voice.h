@@ -32,6 +32,7 @@ extern sample_bank_t g_sbank;
 extern voice_viz_t   g_vviz;
 
 void voice_init(void);
+void voice_set_step_samples(float step_samps);
 int  voice_sync_kit(const pattern_t *pat);
 void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, int step_idx);
 void voice_note_off(int trk);

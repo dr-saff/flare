@@ -42,11 +42,16 @@ static int      bd_last_grain;
 static float    bd_spawn_acc;
 static uint32_t bd_rng = 0xB3AD5001u;
 
-/* Master Bus state (2x oversampled drive + sidechain compressor) */
+/* Master Bus state (analog drive circuits + sidechain compressor) */
 static float mst_prev_l, mst_prev_r;
 static float mst_sc_hp_x, mst_sc_hp_y;
 static float mst_env;
 static float mst_gr_smooth;
+static float mst_drv_lp_l, mst_drv_lp_r;
+static float mst_drv_hf_l, mst_drv_hf_r;
+static float mst_drv_dcx_l, mst_drv_dcy_l;
+static float mst_drv_dcx_r, mst_drv_dcy_r;
+static float mst_drv_sag;
 
 static inline __attribute__((always_inline)) float fx_clamp(float x, float lo, float hi)
 {
@@ -123,6 +128,11 @@ void fx_reset(void)
     mst_sc_hp_x = mst_sc_hp_y = 0.0f;
     mst_env = 0.0f;
     mst_gr_smooth = 1.0f;
+    mst_drv_lp_l = mst_drv_lp_r = 0.0f;
+    mst_drv_hf_l = mst_drv_hf_r = 0.0f;
+    mst_drv_dcx_l = mst_drv_dcy_l = 0.0f;
+    mst_drv_dcx_r = mst_drv_dcy_r = 0.0f;
+    mst_drv_sag = 0.0f;
     g_fviz.fx1_env = 0.0f;
     g_fviz.fx1_env_in = 0.0f;
     g_fviz.fx2_env = 0.0f;
@@ -172,24 +182,40 @@ static void fxa_switch_algo(uint8_t algo, uint8_t sub)
     }
 }
 
-static inline __attribute__((always_inline)) float master_drive_sample(float x, uint8_t curve, float drv01, float gain, float inv_comp)
+static inline __attribute__((always_inline)) float master_drive_ch(
+    float x, uint8_t curve, float drv01, float gain, float inv_comp,
+    float sag, float hf_c, float *lp, float *hf, float *dcx, float *dcy)
 {
-    float s = x * gain;
-    if (curve == MDRV_TUBE) {
-        /* Asymmetric triode warmth (even harmonics) */
-        s = fx_tanh(s + 0.14f * drv01) - 0.11f * drv01;
+    /* Track low-end (~110 Hz) for bass warmth / head-bump / fuzz tight-lows */
+    *lp += 0.016f * (x - *lp);
+    if (curve == MDRV_WARM) {
+        /* Neve/Console Transformer: lush low-shelf weight, clean silky highs, gentle soft knee */
+        float pre = (x + (*lp) * (0.75f * drv01)) * (1.0f + drv01 * 2.6f);
+        float y = fx_tanh(pre * 0.72f) * 1.32f;
+        return y * inv_comp;
     } else if (curve == MDRV_TAPE) {
-        /* Gentle magnetic tape compression */
-        s = fx_tanh(s * 0.9f) * 1.08f;
-    } else if (curve == MDRV_HARD) {
-        /* Punchy diode clip */
-        s = fx_clamp(s * 1.25f, -1.0f, 1.0f);
-        s = s - (1.0f / 3.0f) * s * s * s * 0.35f;
+        /* Reel-to-Reel Tape: bass head-bump -> hot magnetic saturation -> dynamic HF self-erasure glue */
+        float pre = (x + (*lp) * (0.45f * drv01)) * (gain * 0.85f);
+        float sat = fx_tanh(pre);
+        *hf += hf_c * (sat - *hf);
+        return (*hf) * inv_comp * 1.08f;
+    } else if (curve == MDRV_TUBE) {
+        /* Cranked Asymmetric Class-A Triode: strong 2nd-harmonic bias + dynamic cathode sag + DC block */
+        float bias = drv01 * (0.42f + 0.55f * sag);
+        float s = x * (gain * 1.05f) + bias;
+        float y = (s >= 0.0f) ? (fx_tanh(s * 1.35f) * 0.82f) : (fx_tanh(s * 0.75f) * 1.18f);
+        float dc = y - (*dcx) + 0.994f * (*dcy);
+        *dcx = y;
+        *dcy = dc;
+        return dc * inv_comp * 1.12f;
     } else {
-        /* Division-free warm console saturation (replaces 1,024 fdiv.s/block!) */
-        s = fx_tanh(s * 0.78f) * 1.18f;
+        /* HARD: Tight-lows pre-push -> high-gain brickwall diode clip + gritty wave-edge */
+        float pre = (x - (*lp) * (0.52f * drv01)) * (gain * 2.4f);
+        float c = fx_clamp(pre, -1.0f, 1.0f);
+        float edge = fx_clamp(pre - c, -0.6f, 0.6f);
+        c = fx_clamp(c - edge * (0.28f * drv01), -1.0f, 1.0f);
+        return c * inv_comp * 1.12f;
     }
-    return s * inv_comp;
 }
 
 static PLAT_RAM_CODE __attribute__((noinline)) void fx_tape_dly_ram(
@@ -322,13 +348,23 @@ static PLAT_RAM_CODE __attribute__((noinline)) void fx_master_ram(
     uint32_t i;
     float in_pk = 0.0f, min_gr = 1.0f, cur_gr = 1.0f;
     float env = mst_env, hp_x = mst_sc_hp_x, hp_y = mst_sc_hp_y;
+    float dlpl = mst_drv_lp_l, dlpr = mst_drv_lp_r;
+    float dhfl = mst_drv_hf_l, dhfr = mst_drv_hf_r;
+    float ddcxl = mst_drv_dcx_l, ddcyl = mst_drv_dcy_l;
+    float ddcxr = mst_drv_dcx_r, ddcyr = mst_drv_dcy_r;
+    float dsag = mst_drv_sag;
+    /* Tape dynamic HF self-erasure cutoff: open (~12 kHz) at low drive -> warm ~2.8 kHz glue at 100% */
+    float hf_c = 0.78f - 0.56f * mst_drv;
+    if (hf_c < 0.16f) hf_c = 0.16f;
     for (i = 0; i < n; i++) {
         float ml = fx_finite(dry_l[i]) + wa_l[i] * ret_a + wb_l[i] * ret_b;
         float mr = fx_finite(dry_r[i]) + wa_r[i] * ret_a + wb_r[i] * ret_b;
 
         if (do_drv) {
-            ml = master_drive_sample(ml, dcurve, mst_drv, drv_gain, drv_inv_comp);
-            mr = master_drive_sample(mr, dcurve, mst_drv, drv_gain, drv_inv_comp);
+            float am = 0.5f * (fm_fabsf(ml) + fm_fabsf(mr));
+            dsag += (am > dsag ? 0.018f : 0.0012f) * (am - dsag);
+            ml = master_drive_ch(ml, dcurve, mst_drv, drv_gain, drv_inv_comp, dsag, hf_c, &dlpl, &dhfl, &ddcxl, &ddcyl);
+            mr = master_drive_ch(mr, dcurve, mst_drv, drv_gain, drv_inv_comp, dsag, hf_c, &dlpr, &dhfr, &ddcxr, &ddcyr);
         }
         float pk = fm_fabsf(ml) > fm_fabsf(mr) ? fm_fabsf(ml) : fm_fabsf(mr);
         if (pk > in_pk) in_pk = pk;
@@ -368,6 +404,11 @@ static PLAT_RAM_CODE __attribute__((noinline)) void fx_master_ram(
     mst_env = fx_finite(env);
     mst_sc_hp_x = fx_finite(hp_x);
     mst_sc_hp_y = fx_finite(hp_y);
+    mst_drv_lp_l = fx_finite(dlpl); mst_drv_lp_r = fx_finite(dlpr);
+    mst_drv_hf_l = fx_finite(dhfl); mst_drv_hf_r = fx_finite(dhfr);
+    mst_drv_dcx_l = fx_finite(ddcxl); mst_drv_dcy_l = fx_finite(ddcyl);
+    mst_drv_dcx_r = fx_finite(ddcxr); mst_drv_dcy_r = fx_finite(ddcyr);
+    mst_drv_sag = fx_finite(dsag);
     *out_in_pk = in_pk;
     *out_min_gr = min_gr;
 }
@@ -521,8 +562,8 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
 
     /* ---------------- 3. Master Bus: Analog Drive + Sidechain Comp (runs in SRAM!) ---------------- */
     float mst_drv = cfg->mst_bypass ? 0.0f : (float)cfg->mst_drive * 0.01f;
-    float drv_gain = 1.0f + mst_drv * mst_drv * 5.5f;
-    float drv_inv_comp = 1.0f / (1.0f + mst_drv * 0.52f);
+    float drv_gain = 1.0f + mst_drv * mst_drv * 9.5f;
+    float drv_inv_comp = 1.0f / (1.0f + mst_drv * 0.58f);
     float sc_thr_db = -36.0f * ((float)cfg->mst_thresh * 0.01f);
     float sc_thr_lin = fm_exp2f(sc_thr_db * (1.0f / 6.0206f));
     float inv_sc_thr = 1.0f / (sc_thr_lin > 1e-4f ? sc_thr_lin : 1e-4f);

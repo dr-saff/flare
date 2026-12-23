@@ -139,7 +139,7 @@ wait 120
 expect lfo_active0 1
 shot flare_lfo.png
 
-# ARP button -> TRIG screen (4x4 grid + 128-step paging via OCT+/OCT-)
+# ARP button -> TRIG screen (4x4 grid, OCT+/OCT- paging, KS=NOTE, KA=N.LEN)
 tap ARP
 wait 40
 expect screen 8
@@ -150,7 +150,18 @@ expect seq_len 32
 tap OCT-
 wait 40
 expect page 0
+turn SELECT 2
+turn ALGO 5
+wait 40
+expect note0 38
+expect nlen0 5
 shot flare_trig.png
+turn SELECT -2
+turn ALGO -5
+wait 40
+expect note0 36
+expect nlen0 0
+expect swarmz_mod 25
 
 # SEQ button -> Step Sequencer screen (SELECT edits sequence length)
 tap SEQ

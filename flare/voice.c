@@ -33,7 +33,14 @@ typedef struct {
     int8_t   pan;
     uint8_t  lfo_rate;
     int8_t   lfo_depth;
+    uint8_t  note_len;
 } trk_lock_state_t;
+
+static float g_step_samples = 5334.677f; /* 16th-note duration at 124 BPM */
+void voice_set_step_samples(float step_samps)
+{
+    if (step_samps >= 400.0f && step_samps <= 180000.0f) g_step_samples = step_samps;
+}
 
 typedef struct {
     void    *eng;
@@ -49,6 +56,8 @@ typedef struct {
     float    env_amp_mul;
     float    env_atk_rate;
     uint32_t env_hold_left;
+    uint32_t gate_samples_left; /* tempo-synced note length countdown (0xFFFFFFFFu = INF) */
+    uint8_t  use_note_len;      /* 1 when step/track note_len != TRIG */
     uint8_t  env_stage; /* 0=off, 1=atk, 2=hold/gate, 3=decay */
     float    env_flt;
     float    env_flt_mul;
@@ -288,6 +297,7 @@ static void load_step_locks(trk_lock_state_t *lk, const pattern_t *pat, int t, i
         case PL_BARK_BIAS: lk->bark_bias = (uint8_t)v;  lk->mask |= (1u << PL_BARK_BIAS); break;
         case PL_BARK_TONE: lk->bark_tone = (uint8_t)v;  lk->mask |= (1u << PL_BARK_TONE); break;
         case PL_BARK_RM:   lk->bark_rm = (uint8_t)v;    lk->mask |= (1u << PL_BARK_RM); break;
+        case PL_NOTE_LEN:  lk->note_len = (uint8_t)v;   lk->mask |= (1u << PL_NOTE_LEN); break;
         default: break;
         }
     }
@@ -337,6 +347,8 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     uint8_t eff_hold = LK_U8(lk, PL_HOLD, hold);
     uint8_t eff_dec  = LK_U8(lk, PL_DECAY, decay);
     uint8_t eff_fdec = LK_U8(lk, PL_FLT_DEC, flt_dec);
+    uint8_t eff_nlen = LK_U8(lk, PL_NOTE_LEN, note_len);
+    if (eff_nlen >= N_NLEN) eff_nlen = NLEN_TRIG;
 
     float n_st = note_st + (float)eff_tune;
     if (r->cur_mch == MCH_SAMPLE) {
@@ -350,14 +362,29 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     r->sounding = 1;
     r->choke_gain = 1.0f;
 
-    /* AMP Envelope (AD / AHD / GATE) */
+    /* Per-step / per-track Note Length (TRIG = one-shot drum, 1/8..64 = tempo-synced steps, INF = latched) */
+    if (eff_nlen == N_NLEN - 1u) {
+        r->use_note_len = 1u;
+        r->gate_samples_left = 0xFFFFFFFFu;
+    } else if (eff_nlen > 0u) {
+        float div_mul = (c->clk_div == DIV_1_4) ? 4.0f : (c->clk_div == DIV_1_2 ? 2.0f : (c->clk_div == DIV_2_1 ? 0.5f : 1.0f));
+        uint32_t gs = (uint32_t)(NLEN_STEPS[eff_nlen] * g_step_samples * div_mul);
+        if (gs < 64u) gs = 64u;
+        r->use_note_len = 1u;
+        r->gate_samples_left = gs;
+    } else {
+        r->use_note_len = 0u;
+        r->gate_samples_left = 0u;
+    }
+
+    /* AMP Envelope (AD / AHD / GATE, overridden by note_len when != TRIG) */
     uint8_t hold_u = (c->env_mode == EMODE_AHD) ? eff_hold : 0u;
     float hold_s = (hold_u > 0u) ? (((float)hold_u * 0.01f) * ((float)hold_u * 0.01f) * 0.90f) : 0.0f;
     r->env_hold_left = (uint32_t)(hold_s * 44100.0f);
     if (eff_atk <= 1u) {
         r->env_amp = 1.0f;
         r->env_atk_rate = 1.0f;
-        r->env_stage = (r->env_hold_left > 0u || c->env_mode == EMODE_GATE) ? 2u : 3u;
+        r->env_stage = (r->use_note_len || r->env_hold_left > 0u || c->env_mode == EMODE_GATE) ? 2u : 3u;
     } else {
         float a01 = (float)eff_atk * 0.01f;
         float atk_s = 0.002f + a01 * a01 * 1.40f;
@@ -389,6 +416,7 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     float k1 = (float)eff_k1 * 0.01f;
     float k2 = (float)eff_k2 * 0.01f;
     float k3 = (float)eff_k3 * 0.01f;
+    float sub01 = fl_clamp((float)eff_sub * 0.01f, 0.0f, 1.0f);
 
     if (mch_is_lxr(r->cur_mch)) {
         lxr_voice_t *lv = (lxr_voice_t *)r->eng;
@@ -397,10 +425,10 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     } else if (r->cur_mch == MCH_SAMPLE) {
         sample_voice_trigger((sample_voice_t *)r->eng, &g_sbank, eff_sub, r->note_f, k1, k2, k3, r->vel);
     } else if (r->cur_mch == MCH_RIFTIA) {
-        osc_riftia_set_params((osc_riftia_t *)r->eng, k0, k1, k2, k3, 0.25f, k3);
+        osc_riftia_set_params((osc_riftia_t *)r->eng, k0, k1, k2, k3, 0.25f, sub01);
         osc_riftia_note_on((osc_riftia_t *)r->eng, r->note_f);
     } else if (r->cur_mch == MCH_SWARMZ) {
-        osc_swarmz_set_params((osc_swarmz_t *)r->eng, k0, k1, k2, k3, 0.5f, k3);
+        osc_swarmz_set_params((osc_swarmz_t *)r->eng, k0, k1, k2, k3, 0.5f, sub01);
         osc_swarmz_note_on((osc_swarmz_t *)r->eng, r->note_f);
     } else if (r->cur_mch == MCH_RAINS) {
         osc_rains_set_params((osc_rains_t *)r->eng, k0, k1, k2, k3, 0.7f, (float)(eff_sub % 5u) * 0.25f);
@@ -424,6 +452,7 @@ void voice_note_off(int trk)
 {
     if (trk < 0 || trk >= N_TRACKS) return;
     trk_rt[trk].gate = 0;
+    trk_rt[trk].gate_samples_left = 0u;
     if (mch_is_plaits(trk_rt[trk].cur_mch) && trk_rt[trk].eng)
         plaits_voice_note_off(trk_rt[trk].eng);
 }
@@ -438,6 +467,8 @@ void voice_panic(void)
         trk_rt[t].env_flt = 0.0f;
         trk_rt[t].env_stage = 0u;
         trk_rt[t].env_hold_left = 0u;
+        trk_rt[t].gate_samples_left = 0u;
+        trk_rt[t].use_note_len = 0u;
         trk_rt[t].s1_ic1 = trk_rt[t].s1_ic2 = 0.0f;
         trk_rt[t].s2_ic1 = trk_rt[t].s2_ic2 = 0.0f;
         trk_rt[t].bark_hp1 = trk_rt[t].bark_hp2 = trk_rt[t].bark_lp = 0.0f;
@@ -998,7 +1029,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         } else if (r->cur_mch == MCH_RIFTIA) {
             osc_riftia_t *rf = (osc_riftia_t *)r->eng;
             uint32_t off = 0u;
-            osc_riftia_set_params(rf, k0, k1, k2, k3, 0.25f, k3);
+            osc_riftia_set_params(rf, k0, k1, k2, k3, 0.25f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
             if (tune_mod != 0.0f) osc_riftia_set_note(rf, r->note_f + tune_mod);
             while (off < n) {
                 uint32_t ch = n - off;
@@ -1009,7 +1040,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         } else if (r->cur_mch == MCH_SWARMZ) {
             osc_swarmz_t *sw = (osc_swarmz_t *)r->eng;
             uint32_t off = 0u;
-            osc_swarmz_set_params(sw, k0, k1, k2, k3, 0.5f, k3);
+            osc_swarmz_set_params(sw, k0, k1, k2, k3, 0.5f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
             if (tune_mod != 0.0f) osc_swarmz_set_note(sw, r->note_f + tune_mod);
             while (off < n) {
                 uint32_t ch = n - off;
@@ -1059,31 +1090,37 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             memset(v_tmp, 0, n * sizeof(float));
         }
 
-        /* 2. Per-track AMP Envelope (AD / AHD / GATE with Attack, Hold, Decay, Curve) */
+        /* 2. Per-track AMP Envelope (AD / AHD / GATE + tempo-synced Note Length countdown) */
         int self_enveloped = mch_is_lxr(r->cur_mch) || (r->cur_mch == MCH_SAMPLE) ||
                              r->cur_mch == MCH_PL_BD || r->cur_mch == MCH_PL_SD ||
                              r->cur_mch == MCH_PL_HH;
         uint8_t emode = c->env_mode;
+        uint8_t use_nl = r->use_note_len;
         float curve01 = (float)c->env_curve * 0.01f;
-        int shape_amp = (!self_enveloped) || (r->env_stage == 1u) || (emode == EMODE_GATE) ||
+        int shape_amp = (!self_enveloped) || use_nl || (r->env_stage == 1u) || (emode == EMODE_GATE) ||
                         (dec01 < 0.96f) || (c->hold > 0u);
         {
             float ea = r->env_amp, emul = r->env_amp_mul, eatk = r->env_atk_rate, vel = r->vel;
             uint8_t stg = r->env_stage; /* 0=off, 1=atk, 2=hold/gate, 3=decay */
             uint32_t hleft = r->env_hold_left;
+            uint32_t gleft = r->gate_samples_left;
             if (shape_amp) {
                 float vel_g = self_enveloped ? 1.0f : vel;
                 int do_curve = (curve01 < 0.44f || curve01 > 0.56f);
                 float c_mix = (curve01 - 0.5f) * 2.0f;
                 for (i = 0; i < n; i++) {
+                    if (use_nl && r->gate && gleft != 0xFFFFFFFFu) {
+                        if (gleft > 0u) gleft--;
+                        if (gleft == 0u) r->gate = 0u;
+                    }
                     if (stg == 1u) {
                         ea += eatk;
                         if (ea >= 1.0f) {
                             ea = 1.0f;
-                            stg = (hleft > 0u || emode == EMODE_GATE) ? 2u : 3u;
+                            stg = (use_nl || hleft > 0u || emode == EMODE_GATE) ? 2u : 3u;
                         }
                     } else if (stg == 2u) {
-                        if (emode == EMODE_GATE) {
+                        if (use_nl || emode == EMODE_GATE) {
                             if (!r->gate) stg = 3u;
                         } else if (hleft > 0u) {
                             hleft--;
@@ -1116,6 +1153,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             r->env_amp = ea;
             r->env_stage = stg;
             r->env_hold_left = hleft;
+            r->gate_samples_left = gleft;
             r->viz_env_amp = ea;
         }
 

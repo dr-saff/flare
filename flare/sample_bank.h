@@ -40,14 +40,15 @@ typedef struct {
     const uint8_t *data;
 } sample_voice_t;
 
-static const int16_t kImaStep[89] = {
+/* 194 B in RAM (.data) so ADPCM decoding never hits SPI Flash for step/index LUTs */
+static int16_t kImaStep[89] = {
     7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,
     130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,
     1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,
     5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,
     27086,29794,32767
 };
-static const int8_t kImaIdx[16] = { -1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8 };
+static int8_t kImaIdx[16] = { -1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8 };
 
 static inline uint32_t flsb_u32(const uint8_t *p)
 {
@@ -75,7 +76,7 @@ static inline const char *sample_bank_name(const sample_bank_t *b, uint32_t slot
     return b->entries[slot % b->count].name;
 }
 
-static inline float ima_step_one(sample_voice_t *sv)
+static inline __attribute__((always_inline)) float ima_step_one(sample_voice_t *sv)
 {
     if (sv->dec_pos >= sv->nframes) return 0.0f;
     uint8_t byte = sv->data[sv->dec_pos >> 1];
@@ -160,7 +161,7 @@ static inline float sample_voice_step(sample_voice_t *sv)
     return y;
 }
 
-static inline void sample_voice_render(sample_voice_t *__restrict sv, float *__restrict out, uint32_t n)
+static PLAT_RAM_CODE __attribute__((noinline)) void sample_voice_render(sample_voice_t *__restrict sv, float *__restrict out, uint32_t n)
 {
     uint32_t i;
     if (!sv->active) {

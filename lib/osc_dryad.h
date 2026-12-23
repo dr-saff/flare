@@ -119,7 +119,7 @@ typedef struct {
 } dryad_sub_t;
 
 /* IEEE-754 finite check (0 libm, catches both NaN and +-Inf) */
-static inline int dryad_is_finite(float x)
+static inline __attribute__((always_inline)) int dryad_is_finite(float x)
 {
     fm_bits_t b;
     b.f = x;
@@ -127,7 +127,7 @@ static inline int dryad_is_finite(float x)
 }
 
 /* Fast 1-branch common-path C1-continuous division-free cubic soft-clipper in [-1, +1] (NaN-safe, 0 fdiv). */
-static inline float dryad_tanh(float x)
+static inline __attribute__((always_inline)) float dryad_tanh(float x)
 {
     if (fm_fabsf(x) < 1.5f)
         return x * (1.0f - (4.0f / 27.0f) * x * x);
@@ -137,7 +137,7 @@ static inline float dryad_tanh(float x)
 /* Unconditionally positive, division-free 1/den for TPT-SVF den = 1 + g*(g + k) in [1.0, 3.0]:
  * Linear seed r0 = 1.38 - 0.38*den + 2 Newton-Raphson steps -> <0.35% error across the entire
  * audio/FM range and NEVER flips negative (eliminates TPT-SVF pole-flip blowups!). */
-static inline float dryad_inv_den(float den)
+static inline __attribute__((always_inline)) float dryad_inv_den(float den)
 {
     float r;
     if (!(den >= 1.0f && den <= 3.0f)) return 0.5f;
@@ -167,7 +167,7 @@ static inline float dryad_ratio_st(float k_ratio)
     return 7.0f + 34.0f * (r - 0.5f);
 }
 
-static inline float dryad_rng_f(uint32_t *s)
+static inline __attribute__((always_inline)) float dryad_rng_f(uint32_t *s)
 {
     uint32_t x = *s;
     x ^= x << 13;
@@ -178,7 +178,7 @@ static inline float dryad_rng_f(uint32_t *s)
 }
 
 /* Fast fractional delay read for pre-clamped finite d in [2.0f, DRYAD_DLEN - 3u] */
-static inline float dryad_delay_read_fast(const float *buf, uint32_t wr, float d)
+static inline __attribute__((always_inline)) float dryad_delay_read_fast(const float *buf, uint32_t wr, float d)
 {
     uint32_t di = (uint32_t)d;
     float frac = d - (float)di;
@@ -250,6 +250,11 @@ void dryad_render_core(dryad_t *d, const float *in_l, const float *in_r,
 #ifndef DRYAD_MINSIZE
 #define DRYAD_MINSIZE
 #endif
+#ifdef PLAT_RAM_CODE
+#define DRYAD_RAM_CODE PLAT_RAM_CODE
+#else
+#define DRYAD_RAM_CODE
+#endif
 
 DRYAD_SHARED_ATTR DRYAD_MINSIZE void dryad_knot_lerp(const float *tbl, int cols, int n_knots, float u, float *out)
 {
@@ -283,8 +288,8 @@ DRYAD_SHARED_ATTR DRYAD_MINSIZE void dryad_filter_coeffs(float tk, float inv_sr,
 }
 
 /* Block post-resonator analog triode + West-Coast wavefold coloring stage (1 call per block instead of 256-512!). */
-DRYAD_SHARED_ATTR void dryad_drive_block(float *__restrict buf, uint32_t n, float out_pre, float out_bias,
-                                         float out_dc, float out_fold, float out_comp, float out_gain)
+DRYAD_SHARED_ATTR DRYAD_RAM_CODE void dryad_drive_block(float *__restrict buf, uint32_t n, float out_pre, float out_bias,
+                                                        float out_dc, float out_fold, float out_comp, float out_gain)
 {
     uint32_t i;
     float g_out = 0.96f * out_gain;
@@ -322,7 +327,7 @@ DRYAD_SHARED_ATTR void dryad_drive_block(float *__restrict buf, uint32_t n, floa
  * Runs with all 12 PI32V2 registers dedicated to the sample loop (zero pressure from outer setup),
  * __restrict pointers to eliminate spurious aliasing reloads across d_buf/out_l stores,
  * and 100% shared XIP icache lines across both cores. */
-DRYAD_SHARED_ATTR void dryad_step_subblock(dryad_body_t *__restrict bodies, dryad_bpar_t *__restrict bpar, int nb,
+DRYAD_SHARED_ATTR DRYAD_RAM_CODE void dryad_step_subblock(dryad_body_t *__restrict bodies, dryad_bpar_t *__restrict bpar, int nb,
                                            const dryad_sub_t *__restrict sub, const float *__restrict in_l, const float *__restrict in_r,
                                            float *__restrict out_l, float *__restrict out_r, uint32_t blk, float sum_e[3])
 {
@@ -922,9 +927,15 @@ DRYAD_SHARED_ATTR DRYAD_MINSIZE void dryad_run_blocks(const dryad_run_cfg_t *c, 
             bp->sv_cg   = k[16] + k[17] * bp->sv_k;
         }
 
+#ifdef PLAT_FAR
+        PLAT_FAR(dryad_step_subblock)(c->bodies, c->bpar, nb, c->sub,
+                                      in_l ? (in_l + off) : 0, in_r ? (in_r + off) : 0,
+                                      out_l + off, out_r ? (out_r + off) : 0, blk, sum_e);
+#else
         dryad_step_subblock(c->bodies, c->bpar, nb, c->sub,
                             in_l ? (in_l + off) : 0, in_r ? (in_r + off) : 0,
                             out_l + off, out_r ? (out_r + off) : 0, blk, sum_e);
+#endif
 
         for (b = 0; b < nb; b++) {
             float avg = sum_e[b] * inv_blk;
@@ -937,12 +948,21 @@ DRYAD_SHARED_ATTR DRYAD_MINSIZE void dryad_run_blocks(const dryad_run_cfg_t *c, 
     }
 
     /* Post-resonator drive & wavefold stage once per block (trimmed headroom prevents hot-sat clipping). */
+#ifdef PLAT_FAR
+    if (c->is_fx) {
+        PLAT_FAR(dryad_drive_block)(out_l, n, c->out_pre, c->out_bias, c->out_dc, c->out_fold, c->out_comp, 0.48f);
+        if (out_r) PLAT_FAR(dryad_drive_block)(out_r, n, c->out_pre, -c->out_bias, -c->out_dc, c->out_fold, c->out_comp, 0.48f);
+    } else {
+        PLAT_FAR(dryad_drive_block)(out_l, n, c->out_pre, c->out_bias, c->out_dc, c->out_fold, c->out_comp, 0.80f);
+    }
+#else
     if (c->is_fx) {
         dryad_drive_block(out_l, n, c->out_pre, c->out_bias, c->out_dc, c->out_fold, c->out_comp, 0.48f);
         if (out_r) dryad_drive_block(out_r, n, c->out_pre, -c->out_bias, -c->out_dc, c->out_fold, c->out_comp, 0.48f);
     } else {
         dryad_drive_block(out_l, n, c->out_pre, c->out_bias, c->out_dc, c->out_fold, c->out_comp, 0.80f);
     }
+#endif
 
     /* Once-per-call NaN/Inf state guard */
     for (b = 0; b < nb; b++) {

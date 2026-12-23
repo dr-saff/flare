@@ -67,12 +67,21 @@ typedef struct {
     uint32_t rng;
     /* Active step P-Lock snapshot */
     trk_lock_state_t lk;
-} trk_rt_t;
+    /* Private per-track telemetry (written only by the core owning this track -> zero false sharing!) */
+    float    viz_peak;
+    float    viz_env_amp;
+    float    viz_env_flt;
+    float    viz_lfo_val;
+    float    viz_lfo_ph;
+    uint16_t cpu_q8;
+    uint8_t  sel_wave_valid;
+    float    sel_wave[64];
+} __attribute__((aligned(32))) trk_rt_t;
 
-static trk_rt_t trk_rt[N_TRACKS];
+static trk_rt_t trk_rt[N_TRACKS] __attribute__((aligned(32)));
 static uint32_t g_arena_used;
 
-static inline float fl_clamp(float x, float lo, float hi)
+static inline __attribute__((always_inline)) float fl_clamp(float x, float lo, float hi)
 {
     return x < lo ? lo : (x > hi ? hi : x);
 }
@@ -230,6 +239,7 @@ int voice_sync_kit(const pattern_t *pat)
     }
     if (need_rebuild) {
         rebuild_arena(pat);
+        for (t = 0; t < N_TRACKS; t++) trk_rt[t].cpu_q8 = 0u;
         memset(g_vviz.trk_cpu_q8, 0, sizeof(g_vviz.trk_cpu_q8));
         return 1;
     }
@@ -241,33 +251,46 @@ int voice_sync_kit(const pattern_t *pat)
 
 static void load_step_locks(trk_lock_state_t *lk, const pattern_t *pat, int t, int step_idx)
 {
-    int8_t v;
     lk->mask = 0u;
-    if (step_idx < 0) return;
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_TUNE, &v))      { lk->tune = v;              lk->mask |= (1u << PL_TUNE); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_K1, &v))        { lk->k[0] = (uint8_t)v;     lk->mask |= (1u << PL_K1); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_K2, &v))        { lk->k[1] = (uint8_t)v;     lk->mask |= (1u << PL_K2); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_K3, &v))        { lk->k[2] = (uint8_t)v;     lk->mask |= (1u << PL_K3); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_K4, &v))        { lk->k[3] = (uint8_t)v;     lk->mask |= (1u << PL_K4); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_SUB, &v))       { lk->sub = (uint8_t)v;      lk->mask |= (1u << PL_SUB); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_CUTOFF, &v))    { lk->cutoff = (uint8_t)v;   lk->mask |= (1u << PL_CUTOFF); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_RESO, &v))      { lk->reso = (uint8_t)v;     lk->mask |= (1u << PL_RESO); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_DECAY, &v))     { lk->decay = (uint8_t)v;    lk->mask |= (1u << PL_DECAY); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_DRIVE, &v))     { lk->drive = (uint8_t)v;    lk->mask |= (1u << PL_DRIVE); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_LEVEL, &v))     { lk->level = (uint8_t)v;    lk->mask |= (1u << PL_LEVEL); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_PAN, &v))       { lk->pan = v;               lk->mask |= (1u << PL_PAN); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_SEND_A, &v))    { lk->send_a = (uint8_t)v;   lk->mask |= (1u << PL_SEND_A); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_SEND_B, &v))    { lk->send_b = (uint8_t)v;   lk->mask |= (1u << PL_SEND_B); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_LFO_RATE, &v))  { lk->lfo_rate = (uint8_t)v; lk->mask |= (1u << PL_LFO_RATE); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_LFO_DEPTH, &v)) { lk->lfo_depth = v;         lk->mask |= (1u << PL_LFO_DEPTH); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_FLT_ENV, &v))   { lk->flt_env = (uint8_t)v;  lk->mask |= (1u << PL_FLT_ENV); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_FLT_DEC, &v))   { lk->flt_dec = (uint8_t)v;  lk->mask |= (1u << PL_FLT_DEC); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_ATK, &v))       { lk->atk = (uint8_t)v;      lk->mask |= (1u << PL_ATK); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_HOLD, &v))      { lk->hold = (uint8_t)v;     lk->mask |= (1u << PL_HOLD); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_BARK_LVL, &v))  { lk->bark_level = (uint8_t)v; lk->mask |= (1u << PL_BARK_LVL); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_BARK_BIAS, &v)) { lk->bark_bias = (uint8_t)v;  lk->mask |= (1u << PL_BARK_BIAS); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_BARK_TONE, &v)) { lk->bark_tone = (uint8_t)v;  lk->mask |= (1u << PL_BARK_TONE); }
-    if (plock_get(pat, (uint8_t)t, (uint8_t)step_idx, PL_BARK_RM, &v))   { lk->bark_rm = (uint8_t)v;    lk->mask |= (1u << PL_BARK_RM); }
+    if (step_idx < 0 || t < 0 || t >= N_TRACKS) return;
+    uint8_t st = (uint8_t)(step_idx & 127);
+    /* O(1) instant exit for steps without P-locks (eliminates 24,576 iterations/track!) */
+    if (!(pat->steps[t][st].flags & SF_PLOCK)) return;
+    uint16_t k = pl_make_key((uint8_t)t, st);
+    uint32_t i, lim = pat->lock_hi;
+    if (lim > MAX_PLOCKS) lim = MAX_PLOCKS;
+    for (i = 0; i < lim; i++) {
+        if (pat->locks[i].key != k) continue;
+        uint8_t p = pat->locks[i].param;
+        int8_t  v = pat->locks[i].val;
+        switch (p) {
+        case PL_TUNE:      lk->tune = v;                lk->mask |= (1u << PL_TUNE); break;
+        case PL_K1:        lk->k[0] = (uint8_t)v;       lk->mask |= (1u << PL_K1); break;
+        case PL_K2:        lk->k[1] = (uint8_t)v;       lk->mask |= (1u << PL_K2); break;
+        case PL_K3:        lk->k[2] = (uint8_t)v;       lk->mask |= (1u << PL_K3); break;
+        case PL_K4:        lk->k[3] = (uint8_t)v;       lk->mask |= (1u << PL_K4); break;
+        case PL_SUB:       lk->sub = (uint8_t)v;        lk->mask |= (1u << PL_SUB); break;
+        case PL_CUTOFF:    lk->cutoff = (uint8_t)v;     lk->mask |= (1u << PL_CUTOFF); break;
+        case PL_RESO:      lk->reso = (uint8_t)v;       lk->mask |= (1u << PL_RESO); break;
+        case PL_DECAY:     lk->decay = (uint8_t)v;      lk->mask |= (1u << PL_DECAY); break;
+        case PL_DRIVE:     lk->drive = (uint8_t)v;      lk->mask |= (1u << PL_DRIVE); break;
+        case PL_LEVEL:     lk->level = (uint8_t)v;      lk->mask |= (1u << PL_LEVEL); break;
+        case PL_PAN:       lk->pan = v;                 lk->mask |= (1u << PL_PAN); break;
+        case PL_SEND_A:    lk->send_a = (uint8_t)v;     lk->mask |= (1u << PL_SEND_A); break;
+        case PL_SEND_B:    lk->send_b = (uint8_t)v;     lk->mask |= (1u << PL_SEND_B); break;
+        case PL_LFO_RATE:  lk->lfo_rate = (uint8_t)v;   lk->mask |= (1u << PL_LFO_RATE); break;
+        case PL_LFO_DEPTH: lk->lfo_depth = v;           lk->mask |= (1u << PL_LFO_DEPTH); break;
+        case PL_FLT_ENV:   lk->flt_env = (uint8_t)v;    lk->mask |= (1u << PL_FLT_ENV); break;
+        case PL_FLT_DEC:   lk->flt_dec = (uint8_t)v;    lk->mask |= (1u << PL_FLT_DEC); break;
+        case PL_ATK:       lk->atk = (uint8_t)v;        lk->mask |= (1u << PL_ATK); break;
+        case PL_HOLD:      lk->hold = (uint8_t)v;       lk->mask |= (1u << PL_HOLD); break;
+        case PL_BARK_LVL:  lk->bark_level = (uint8_t)v; lk->mask |= (1u << PL_BARK_LVL); break;
+        case PL_BARK_BIAS: lk->bark_bias = (uint8_t)v;  lk->mask |= (1u << PL_BARK_BIAS); break;
+        case PL_BARK_TONE: lk->bark_tone = (uint8_t)v;  lk->mask |= (1u << PL_BARK_TONE); break;
+        case PL_BARK_RM:   lk->bark_rm = (uint8_t)v;    lk->mask |= (1u << PL_BARK_RM); break;
+        default: break;
+        }
+    }
 }
 
 static inline float env_decay_mul_from_u8(float dec01)
@@ -282,10 +305,12 @@ static inline float env_decay_mul_from_u8(float dec01)
 void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, int step_idx)
 {
     if (trk < 0 || trk >= N_TRACKS) return;
-    voice_sync_kit(pat);
     trk_rt_t *r = &trk_rt[trk];
+    if (!r->eng) {
+        (void)voice_sync_kit(pat);
+        if (!r->eng) return;
+    }
     const track_cfg_t *c = &pat->trk[trk];
-    if (!r->eng) return;
 
     /* Choke other tracks sharing the same non-zero choke group */
     if (c->choke != 0u) {
@@ -417,6 +442,11 @@ void voice_panic(void)
         trk_rt[t].s2_ic1 = trk_rt[t].s2_ic2 = 0.0f;
         trk_rt[t].bark_hp1 = trk_rt[t].bark_hp2 = trk_rt[t].bark_lp = 0.0f;
         trk_rt[t].bark_sag = 0.0f;
+        trk_rt[t].viz_peak = 0.0f;
+        trk_rt[t].viz_env_amp = 0.0f;
+        trk_rt[t].viz_env_flt = 0.0f;
+        trk_rt[t].viz_lfo_val = 0.0f;
+        trk_rt[t].sel_wave_valid = 0u;
         g_vviz.peak[t] = 0.0f;
         g_vviz.env_amp[t] = 0.0f;
         g_vviz.env_flt[t] = 0.0f;
@@ -430,7 +460,7 @@ static const float LFO_SYNC_CYC_PER_BEAT[8] = {
     0.0625f, 0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f
 };
 
-static float lfo_step_block(int trk, trk_rt_t *r, const track_cfg_t *c, uint16_t tempo_bpm, uint32_t n)
+static float lfo_step_block(trk_rt_t *r, const track_cfg_t *c, uint16_t tempo_bpm, uint32_t n)
 {
     uint8_t rate_u = (r->lk.mask & (1u << PL_LFO_RATE)) ? r->lk.lfo_rate : c->lfo_rate;
     float hz;
@@ -473,33 +503,33 @@ static float lfo_step_block(int trk, trk_rt_t *r, const track_cfg_t *c, uint16_t
     if (c->lfo_mode == LMODE_HOLD) v = r->lfo_sh;
     int8_t d_i = (r->lk.mask & (1u << PL_LFO_DEPTH)) ? r->lk.lfo_depth : c->lfo_depth;
     float out = v * ((float)d_i * 0.01f);
-    g_vviz.lfo_ph[trk]  = p;
-    g_vviz.lfo_val[trk] = out;
+    r->viz_lfo_ph  = p;
+    r->viz_lfo_val = out;
     return out;
 }
 
-static inline float fl_finite(float x)
+static inline __attribute__((always_inline)) float fl_finite(float x)
 {
     if (!(x == x) || x > 8.0f || x < -8.0f) return 0.0f;
     return x;
 }
 
 /* ---- Crescent BARK Per-Track Insert DSP (28 B/track state, 0% CPU when BYPASS) ---- */
-static inline float bark_soft_clip(float x)
+static inline __attribute__((always_inline)) float bark_soft_clip(float x)
 {
     float ax = fm_fabsf(x);
     if (ax < 2.5f) return x * (1.0f - ax * (0.32f - 0.032f * ax));
     return (x > 0.0f) ? 1.0f : ((x < 0.0f) ? -1.0f : 0.0f);
 }
 
-static inline float bark_tri_fold(float xf)
+static inline __attribute__((always_inline)) float bark_tri_fold(float xf)
 {
     float y = fm_fabsf(xf + 1.0f);
     y -= 4.0f * fm_floorf(y * 0.25f);
     return y <= 2.0f ? (y - 1.0f) : (3.0f - y);
 }
 
-static float bark_drive_gain(uint8_t mode, float k0)
+static inline __attribute__((always_inline)) float bark_drive_gain(uint8_t mode, float k0)
 {
     switch (mode) {
     case BARK_HARD:  return fm_exp2f(k0 * 6.5f);
@@ -511,7 +541,7 @@ static float bark_drive_gain(uint8_t mode, float k0)
     }
 }
 
-static float bark_curve(uint8_t mode, float v)
+static inline __attribute__((always_inline)) float bark_curve(uint8_t mode, float v)
 {
     switch (mode) {
     case BARK_HARD:
@@ -591,7 +621,7 @@ int fl_bark_overdriven(uint8_t mode, float x, float k0, float k2)
     }
 }
 
-static inline float bark_rm_sample(float x, float ph, float wave01)
+static inline __attribute__((always_inline)) float bark_rm_sample(float x, float ph, float wave01)
 {
     /* Morph SIN (parabolic fast sine) -> TRI -> SQR */
     float tri = 1.0f - 4.0f * fm_fabsf(ph - 0.5f);
@@ -602,7 +632,7 @@ static inline float bark_rm_sample(float x, float ph, float wave01)
     return x * car;
 }
 
-static void bark_process_track(trk_rt_t *__restrict r, uint8_t mode, float k0, float lvl, float k2,
+static PLAT_RAM_CODE __attribute__((noinline)) void bark_process_track(trk_rt_t *__restrict r, uint8_t mode, float k0, float lvl, float k2,
                                float tone, float rm_mix, float rm_freq01, float rm_wave,
                                int rm_post, float *__restrict buf, uint32_t n)
 {
@@ -753,14 +783,75 @@ int voice_poll_rains_events(int trk, uint32_t *cursor, voice_rains_ev_t *out, in
     return got;
 }
 
+static PLAT_RAM_CODE __attribute__((noinline)) void flt_svf_ram(
+    trk_rt_t *__restrict r, float *__restrict buf, uint32_t n,
+    uint8_t ft, float c_eff, float fg, float fq_g, float finv1, float f14_g, float finv2)
+{
+    uint32_t i;
+    float ic1 = r->s1_ic1, ic2 = r->s1_ic2;
+    float ic3 = r->s2_ic1, ic4 = r->s2_ic2;
+    if (ft == FLT_LP24) {
+        for (i = 0; i < n; i++) {
+            float hp = (buf[i] - fq_g * ic1 - ic2) * finv1;
+            float bp = fg * hp + ic1; ic1 = fg * hp + bp;
+            float lp = fg * bp + ic2; ic2 = fg * bp + lp;
+            float hp2 = (lp - f14_g * ic3 - ic4) * finv2;
+            float bp2 = fg * hp2 + ic3; ic3 = fg * hp2 + bp2;
+            float lp2 = fg * bp2 + ic4; ic4 = fg * bp2 + lp2;
+            buf[i] = lp2;
+        }
+    } else if (ft == FLT_LP12) {
+        for (i = 0; i < n; i++) {
+            float hp = (buf[i] - fq_g * ic1 - ic2) * finv1;
+            float bp = fg * hp + ic1; ic1 = fg * hp + bp;
+            float lp = fg * bp + ic2; ic2 = fg * bp + lp;
+            buf[i] = lp;
+        }
+    } else if (ft == FLT_HP || (ft == FLT_DJ && c_eff >= 0.5f)) {
+        for (i = 0; i < n; i++) {
+            float hp = (buf[i] - fq_g * ic1 - ic2) * finv1;
+            float bp = fg * hp + ic1; ic1 = fg * hp + bp;
+            float lp = fg * bp + ic2; ic2 = fg * bp + lp;
+            buf[i] = hp;
+        }
+    } else if (ft == FLT_BP) {
+        for (i = 0; i < n; i++) {
+            float hp = (buf[i] - fq_g * ic1 - ic2) * finv1;
+            float bp = fg * hp + ic1; ic1 = fg * hp + bp;
+            float lp = fg * bp + ic2; ic2 = fg * bp + lp;
+            buf[i] = bp;
+        }
+    } else {
+        for (i = 0; i < n; i++) {
+            float hp = (buf[i] - fq_g * ic1 - ic2) * finv1;
+            float bp = fg * hp + ic1; ic1 = fg * hp + bp;
+            float lp = fg * bp + ic2; ic2 = fg * bp + lp;
+            buf[i] = lp;
+        }
+    }
+    r->s1_ic1 = fl_finite(ic1); r->s1_ic2 = fl_finite(ic2);
+    r->s2_ic1 = fl_finite(ic3); r->s2_ic2 = fl_finite(ic4);
+}
+
+static uint32_t fx_algo_floor_pct(uint8_t fx1_algo)
+{
+    switch (fx1_algo) {
+    case FXA_TRYAD:     return 44u;
+    case FXA_CLOUDY:    return 40u;
+    case FXA_SAP:       return 36u;
+    case FXA_BEADY:     return 34u;
+    default:            return 28u; /* TAPE_DLY / PING_PONG + Clouds Reverb + Master */
+    }
+}
+
 uint8_t voice_plan_core2_mask(const pattern_t *pat, uint32_t c2_fx_pct)
 {
     uint32_t w[N_TRACKS];
     int active_idx[N_TRACKS];
     int n_act = 0;
     uint32_t total_v = 0u;
-    /* Conservative baseline when FX hasn't warmed up yet so Core 2 NEVER gets over-subscribed on block 0! */
-    uint32_t c2_base = (c2_fx_pct < 28u) ? 28u : c2_fx_pct;
+    uint32_t floor_pct = fx_algo_floor_pct(pat->fx.fx1_algo);
+    uint32_t c2_base = (c2_fx_pct < floor_pct) ? floor_pct : c2_fx_pct;
     uint8_t sc_src = pat->fx.mst_sc_src;
     uint8_t am = 0u;
     int t;
@@ -775,7 +866,7 @@ uint8_t voice_plan_core2_mask(const pattern_t *pat, uint32_t c2_fx_pct)
         if (!r->sounding || !r->eng || (c->muted && !is_sc)) {
             w[t] = 0u;
         } else {
-            uint32_t meas = (uint32_t)(g_vviz.trk_cpu_q8[t] >> 8);
+            uint32_t meas = (uint32_t)(r->cpu_q8 >> 8);
             w[t] = meas > 0u ? meas : (uint32_t)mch_cpu_weight(r->cur_mch);
             total_v += w[t];
             active_idx[n_act++] = t;
@@ -838,7 +929,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         trk_rt_t *r = &trk_rt[t];
         const track_cfg_t *c = &pat->trk[t];
         /* Always step LFO when destination is active OR track is selected (so UI playhead moves live!) */
-        float lfo = (c->lfo_dest != LD_NONE || t == sel_trk) ? lfo_step_block(t, r, c, tempo_bpm, n) : 0.0f;
+        float lfo = (c->lfo_dest != LD_NONE || t == sel_trk) ? lfo_step_block(r, c, tempo_bpm, n) : 0.0f;
         if (c->lfo_dest == LD_NONE) lfo = 0.0f;
 
         /* Always allow sidechain tap on T1/T2 even when track is muted (ghost sidechain!) */
@@ -846,9 +937,10 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
                     (sc_src == SC_T2 && t == 1) ||
                     (sc_src == SC_T1_T2 && (t == 0 || t == 1));
         if (!r->sounding || !r->eng || (c->muted && !is_sc)) {
-            g_vviz.peak[t] *= 0.84f;
+            r->viz_peak *= 0.84f;
             if (t == sel_trk) {
-                for (i = 0; i < 64u; i++) g_vviz.wave[i] *= 0.8f;
+                for (i = 0; i < 64u; i++) r->sel_wave[i] *= 0.8f;
+                r->sel_wave_valid = 1u;
             }
             continue;
         }
@@ -893,15 +985,15 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         /* Keep live AMP decay responsive to both live DECAY knob turns & LFO->DECAY */
         r->env_amp_mul = env_decay_mul_from_u8(dec01);
 
-        /* 1. Render raw mono machine block (STRICT 24-sample chunking for 24-max engines!) */
+        /* 1. Render raw mono machine block */
         if (mch_is_lxr(r->cur_mch)) {
             lxr_voice_t *lv = (lxr_voice_t *)r->eng;
             lxr_voice_set_params(lv, fl_clamp(k0 + tune_mod * 0.04f, 0.0f, 1.0f), k1, k2, k3);
-            lxr_voice_render(lv, v_tmp, n);
+            PLAT_FAR(lxr_voice_render)(lv, v_tmp, n);
             if (!lv->active) r->sounding = 0;
         } else if (r->cur_mch == MCH_SAMPLE) {
             sample_voice_t *sv = (sample_voice_t *)r->eng;
-            sample_voice_render(sv, v_tmp, n);
+            PLAT_FAR(sample_voice_render)(sv, v_tmp, n);
             if (!sv->active) r->sounding = 0;
         } else if (r->cur_mch == MCH_RIFTIA) {
             osc_riftia_t *rf = (osc_riftia_t *)r->eng;
@@ -921,7 +1013,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             if (tune_mod != 0.0f) osc_swarmz_set_note(sw, r->note_f + tune_mod);
             while (off < n) {
                 uint32_t ch = n - off;
-                if (ch > 24u) ch = 24u;
+                if (ch > 64u) ch = 64u;
                 osc_swarmz_render(sw, v_tmp + off, (int)ch, 44100.0f);
                 off += ch;
             }
@@ -1024,7 +1116,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             r->env_amp = ea;
             r->env_stage = stg;
             r->env_hold_left = hleft;
-            g_vviz.env_amp[t] = ea;
+            r->viz_env_amp = ea;
         }
 
         /* Advance dedicated Filter Envelope (block-rate + live telemetry) */
@@ -1034,7 +1126,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             for (j = 0u; j < n; j += 8u) ef *= r->env_flt_mul;
             if (ef < 0.0005f) ef = 0.0f;
             r->env_flt = ef;
-            g_vviz.env_flt[t] = ef;
+            r->viz_env_flt = ef;
         }
 
         /* Resolve BARK parameters (pre/post filter routing support) */
@@ -1047,12 +1139,12 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         int bark_pre = (c->bark_flags & 1u) != 0u;
 
         if (bark_on && bark_pre) {
-            bark_process_track(r, bmode, drv01, b_lvl, b_bias, b_tone, b_rm,
-                               (float)c->bark_rm_freq * 0.01f, (float)c->bark_rm_wave * 0.01f,
-                               (c->bark_flags & 2u) != 0u, v_tmp, n);
+            PLAT_FAR(bark_process_track)(r, bmode, drv01, b_lvl, b_bias, b_tone, b_rm,
+                                         (float)c->bark_rm_freq * 0.01f, (float)c->bark_rm_wave * 0.01f,
+                                         (c->bark_flags & 2u) != 0u, v_tmp, n);
         }
 
-        /* 3. Per-track Filter (ZERO-COST BYPASS when wide open; dedicated Filter Env + Keytracking!) */
+        /* 3. Per-track Filter (ZERO-COST BYPASS when wide open; inner loop in zero-wait-state SRAM!) */
         float flt_env_amt = ((float)LK_U8(lk, PL_FLT_ENV, flt_env) - 50.0f) * 0.016f;
         float keytrk_off  = ((float)c->flt_keytrk * 0.01f) * ((r->note_f - 60.0f) * (1.0f / 48.0f));
         int has_fenv = (flt_env_amt > 0.01f || flt_env_amt < -0.01f);
@@ -1070,58 +1162,14 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             float finv1 = 1.0f / (1.0f + fg * fq_g);
             float f14_g = 1.414f + fg;
             float finv2 = 1.0f / (1.0f + fg * f14_g);
-            float ic1 = r->s1_ic1, ic2 = r->s1_ic2;
-            float ic3 = r->s2_ic1, ic4 = r->s2_ic2;
-            uint8_t ft = c->flt_type;
-
-            if (ft == FLT_LP24) {
-                for (i = 0; i < n; i++) {
-                    float hp = (v_tmp[i] - fq_g * ic1 - ic2) * finv1;
-                    float bp = fg * hp + ic1; ic1 = fg * hp + bp;
-                    float lp = fg * bp + ic2; ic2 = fg * bp + lp;
-                    float hp2 = (lp - f14_g * ic3 - ic4) * finv2;
-                    float bp2 = fg * hp2 + ic3; ic3 = fg * hp2 + bp2;
-                    float lp2 = fg * bp2 + ic4; ic4 = fg * bp2 + lp2;
-                    v_tmp[i] = lp2;
-                }
-            } else if (ft == FLT_LP12) {
-                for (i = 0; i < n; i++) {
-                    float hp = (v_tmp[i] - fq_g * ic1 - ic2) * finv1;
-                    float bp = fg * hp + ic1; ic1 = fg * hp + bp;
-                    float lp = fg * bp + ic2; ic2 = fg * bp + lp;
-                    v_tmp[i] = lp;
-                }
-            } else if (ft == FLT_HP || (ft == FLT_DJ && c_eff >= 0.5f)) {
-                for (i = 0; i < n; i++) {
-                    float hp = (v_tmp[i] - fq_g * ic1 - ic2) * finv1;
-                    float bp = fg * hp + ic1; ic1 = fg * hp + bp;
-                    float lp = fg * bp + ic2; ic2 = fg * bp + lp;
-                    v_tmp[i] = hp;
-                }
-            } else if (ft == FLT_BP) {
-                for (i = 0; i < n; i++) {
-                    float hp = (v_tmp[i] - fq_g * ic1 - ic2) * finv1;
-                    float bp = fg * hp + ic1; ic1 = fg * hp + bp;
-                    float lp = fg * bp + ic2; ic2 = fg * bp + lp;
-                    v_tmp[i] = bp;
-                }
-            } else { /* FLT_DJ < 0.5 -> LP */
-                for (i = 0; i < n; i++) {
-                    float hp = (v_tmp[i] - fq_g * ic1 - ic2) * finv1;
-                    float bp = fg * hp + ic1; ic1 = fg * hp + bp;
-                    float lp = fg * bp + ic2; ic2 = fg * bp + lp;
-                    v_tmp[i] = lp;
-                }
-            }
-            r->s1_ic1 = fl_finite(ic1); r->s1_ic2 = fl_finite(ic2);
-            r->s2_ic1 = fl_finite(ic3); r->s2_ic2 = fl_finite(ic4);
+            PLAT_FAR(flt_svf_ram)(r, v_tmp, n, c->flt_type, c_eff, fg, fq_g, finv1, f14_g, finv2);
         }
 
-        /* 4. Per-track Insert FX: Crescent BARK (Post-Filter default, 0% CPU when BYPASS!) */
+        /* 4. Per-track Insert FX: Crescent BARK (Post-Filter default, runs in SRAM!) */
         if (bark_on && !bark_pre) {
-            bark_process_track(r, bmode, drv01, b_lvl, b_bias, b_tone, b_rm,
-                               (float)c->bark_rm_freq * 0.01f, (float)c->bark_rm_wave * 0.01f,
-                               (c->bark_flags & 2u) != 0u, v_tmp, n);
+            PLAT_FAR(bark_process_track)(r, bmode, drv01, b_lvl, b_bias, b_tone, b_rm,
+                                         (float)c->bark_rm_freq * 0.01f, (float)c->bark_rm_wave * 0.01f,
+                                         (c->bark_flags & 2u) != 0u, v_tmp, n);
         }
 
         /* 5. Branch-hoisted Sidechain tap + Stereo Pan + Send A/B accumulation */
@@ -1159,18 +1207,39 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         }
         if (t == sel_trk) {
             for (i = 0; i < 64u && (i << 2) < n; i++) {
-                g_vviz.wave[i] = fl_clamp(v_tmp[i << 2], -1.0f, 1.0f);
+                r->sel_wave[i] = fl_clamp(v_tmp[i << 2], -1.0f, 1.0f);
             }
+            r->sel_wave_valid = 1u;
         }
-        g_vviz.peak[t] = pk > g_vviz.peak[t] ? pk : g_vviz.peak[t] * 0.86f;
+        r->viz_peak = pk > r->viz_peak ? pk : r->viz_peak * 0.86f;
 
-        /* Measure actual per-track CPU % (Q8.8) for exact Core 1 / Core 2 load balancing */
+        /* Fast-attack / slow-release per-track CPU % (Q8.8) stored privately in trk_rt[t] */
         {
             uint32_t dt = plat_ticks24() - tt0;
             uint32_t q8 = (uint32_t)((float)dt * inv_budget_q8);
             if (q8 > 65000u) q8 = 65000u;
-            uint32_t prev_q8 = g_vviz.trk_cpu_q8[t];
-            g_vviz.trk_cpu_q8[t] = prev_q8 ? (uint16_t)((prev_q8 * 7u + q8) >> 3) : (uint16_t)q8;
+            uint32_t prev_q8 = r->cpu_q8;
+            if (prev_q8 == 0u) r->cpu_q8 = (uint16_t)q8;
+            else if (q8 > prev_q8) r->cpu_q8 = (uint16_t)((prev_q8 + q8) >> 1);
+            else r->cpu_q8 = (uint16_t)((prev_q8 * 15u + q8) >> 4);
+        }
+    }
+}
+
+void voice_publish_viz(void)
+{
+    int t;
+    for (t = 0; t < N_TRACKS; t++) {
+        trk_rt_t *r = &trk_rt[t];
+        g_vviz.peak[t]       = r->viz_peak;
+        g_vviz.env_amp[t]    = r->viz_env_amp;
+        g_vviz.env_flt[t]    = r->viz_env_flt;
+        g_vviz.lfo_val[t]    = r->viz_lfo_val;
+        g_vviz.lfo_ph[t]     = r->viz_lfo_ph;
+        g_vviz.trk_cpu_q8[t] = r->cpu_q8;
+        if (r->sel_wave_valid) {
+            memcpy(g_vviz.wave, r->sel_wave, sizeof(g_vviz.wave));
+            r->sel_wave_valid = 0u;
         }
     }
 }
@@ -1186,6 +1255,7 @@ void voice_render_block(const pattern_t *pat, uint16_t tempo_bpm, int sel_trk,
     voice_sync_kit(pat);
     voice_render_mask(pat, tempo_bpm, 0xFFu, sel_trk, v_tmp_default,
                       dry_l, dry_r, send_a_l, send_a_r, send_b_l, send_b_r, sc_mono, n);
+    voice_publish_viz();
     for (t = 0; t < N_TRACKS; t++) if (trk_rt[t].sounding) am |= (uint8_t)(1u << t);
     g_vviz.active_mask = am;
 }

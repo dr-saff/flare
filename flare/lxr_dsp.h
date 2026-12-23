@@ -31,7 +31,7 @@ typedef struct {
     float    clap_t;
 } lxr_voice_t;
 
-static inline float lxr_randf(uint32_t *st)
+static inline __attribute__((always_inline)) float lxr_randf(uint32_t *st)
 {
     uint32_t x = *st * 1664525u + 1013904223u;
     *st = x;
@@ -39,7 +39,7 @@ static inline float lxr_randf(uint32_t *st)
 }
 
 /* Pure-register -60 dB parabolic sine on 32-bit unsigned phase (ZERO wrap, ZERO Flash LUT!) */
-static inline float lxr_sin32(uint32_t p)
+static inline __attribute__((always_inline)) float lxr_sin32(uint32_t p)
 {
     float x = (float)(int32_t)p * (1.0f / 2147483648.0f);
     float y = 4.0f * x * (1.0f - fm_fabsf(x));
@@ -80,15 +80,24 @@ static inline void lxr_voice_trigger(lxr_voice_t *v, float note_st, float decay0
     v->clap_t = 0.0f;
     v->svf_ic1 = v->svf_ic2 = 0.0f;
 
-    float dec_s = 0.035f + decay01 * decay01 * 1.45f;
-    if (v->kind == LXR_KIND_CYM) dec_s = 0.025f + decay01 * decay01 * 1.80f;
-    v->env_amp_mul   = 1.0f - (1.0f / (dec_s * 44100.0f));
+    /* Musical decay-to-silence time (tau = dec_s / 4.5) so drum voices release CPU cleanly instead of lingering 4s! */
+    float dec_s = 0.045f + decay01 * decay01 * 2.20f;
+    if (v->kind == LXR_KIND_CYM) dec_s = 0.035f + decay01 * decay01 * 2.80f;
+    float tau_samp = (dec_s * (1.0f / 4.5f)) * 44100.0f;
+    if (tau_samp < 64.0f) tau_samp = 64.0f;
+    v->env_amp_mul   = 1.0f - (1.0f / tau_samp);
     v->env_pitch_mul = 1.0f - (1.0f / ((0.012f + v->k[0] * 0.085f) * 44100.0f));
     v->env_snap_mul  = 1.0f - (1.0f / (0.0045f * 44100.0f));
     v->env_click_mul = 1.0f - (1.0f / (0.0030f * 44100.0f));
 }
 
-static inline void lxr_voice_render(lxr_voice_t *__restrict v, float *__restrict out, uint32_t n)
+#ifdef PLAT_RAM_CODE
+#define LXR_RAM_CODE PLAT_RAM_CODE
+#else
+#define LXR_RAM_CODE
+#endif
+
+static LXR_RAM_CODE __attribute__((noinline)) void lxr_voice_render(lxr_voice_t *__restrict v, float *__restrict out, uint32_t n)
 {
     const float hz_to_u32 = 4294967296.0f / 44100.0f;
     uint32_t i;
@@ -110,6 +119,7 @@ static inline void lxr_voice_render(lxr_voice_t *__restrict v, float *__restrict
         uint32_t pc = v->ph_c, pm = v->ph_m1, pk = v->click_ph, rng = v->rng;
         float ea = v->env_amp, ep = v->env_pitch, es = v->env_snap, ec = v->env_click;
         float ma = v->env_amp_mul, mp = v->env_pitch_mul, ms = v->env_snap_mul, mc = v->env_click_mul;
+        int has_clk = (ec > 0.001f && k3g > 0.005f);
         for (i = 0; i < n; i++) {
             float inc = base_inc * (1.0f + ep * k0s + es * k3s);
             pm += (uint32_t)(inc * fm_rat);
@@ -120,13 +130,17 @@ static inline void lxr_voice_render(lxr_voice_t *__restrict v, float *__restrict
                 float saw = (float)(int32_t)cph * (1.0f / 2147483648.0f);
                 body += (saw - body) * shp;
             }
-            pk += clk_inc;
-            float click = (lxr_sin32(pk) + 0.5f * lxr_randf(&rng)) * ec * k3g;
+            float click = 0.0f;
+            if (has_clk) {
+                pk += clk_inc;
+                click = (lxr_sin32(pk) + 0.5f * lxr_randf(&rng)) * ec * k3g;
+                ec *= mc;
+            }
             out[i] = (body * ea + click) * vel;
-            ea *= ma; ep *= mp; es *= ms; ec *= mc;
+            ea *= ma; ep *= mp; es *= ms;
         }
         v->ph_c = pc; v->ph_m1 = pm; v->click_ph = pk; v->rng = rng;
-        v->env_amp = ea; v->env_pitch = ep; v->env_snap = es; v->env_click = ec;
+        v->env_amp = ea; v->env_pitch = ep; v->env_snap = es; v->env_click = has_clk ? ec : 0.0f;
     } else if (v->kind == LXR_KIND_SNARE) {
         float base_inc = v->base_hz * 1.8f * hz_to_u32;
         float k2s = 0.4f + v->k[2] * 2.8f;
@@ -223,5 +237,9 @@ static inline void lxr_voice_render(lxr_voice_t *__restrict v, float *__restrict
         v->env_amp = ea; v->env_click *= 0.5f;
     }
 
-    if (v->env_amp < 0.0004f && v->env_click < 0.0004f) v->active = 0;
+    if (v->env_amp < 0.002f && v->env_click < 0.002f) {
+        float fade = 1.0f, df = 1.0f / (float)(n ? n : 1u);
+        for (i = 0; i < n; i++) { out[i] *= fade; fade -= df; }
+        v->active = 0;
+    }
 }

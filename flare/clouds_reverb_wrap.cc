@@ -2,6 +2,7 @@
 // Copyright (C) 2026 the Crescent project
 // Implements lib/clouds_reverb.h around the vendored, unmodified Clouds reverb (Emilie Gillet, MIT).
 #include "clouds_reverb.h"
+#include "plat.h"
 
 #include <new>
 #include <cstring>
@@ -11,7 +12,7 @@
 
 static_assert(sizeof(clouds::Reverb) <= CLOUDS_REVERB_OBJ_BYTES, "CLOUDS_REVERB_OBJ_BYTES: too small");
 
-static inline clouds::Reverb *rv(clouds_reverb_t *r) { return reinterpret_cast<clouds::Reverb *>(r->obj.bytes); }
+static inline __attribute__((always_inline)) clouds::Reverb *rv(clouds_reverb_t *r) { return reinterpret_cast<clouds::Reverb *>(r->obj.bytes); }
 
 #if defined(__clang__)
 #define CR_MINSIZE __attribute__((minsize, noinline))
@@ -41,15 +42,7 @@ extern "C" CR_MINSIZE void clouds_reverb_set(clouds_reverb_t *r, float amount, f
     v->set_input_gain(input_gain);
 }
 
-extern "C" void clouds_reverb_process(clouds_reverb_t *r, float *l, float *rr)
-{
-    clouds::FloatFrame f = {*l, *rr};
-    rv(r)->Process(&f, 1);
-    *l = f.l;
-    *rr = f.r;
-}
-
-extern "C" void clouds_reverb_process_block(clouds_reverb_t *r, float *l, float *rr, uint32_t n)
+extern "C" PLAT_RAM_CODE __attribute__((noinline, flatten)) void clouds_reverb_process_block(clouds_reverb_t *r, float *l, float *rr, uint32_t n)
 {
     clouds::Reverb *v = rv(r);
     clouds::FloatFrame tmp[64];
@@ -70,35 +63,7 @@ extern "C" void clouds_reverb_process_block(clouds_reverb_t *r, float *l, float 
     }
 }
 
-extern "C" void clouds_reverb_process_mix(clouds_reverb_t *__restrict r, float *__restrict l,
-                                          float *__restrict rr, uint32_t n,
-                                          float lo_c, float width_scale, float mix, float *__restrict rv_lc)
+extern "C" void clouds_reverb_process(clouds_reverb_t *r, float *l, float *rr)
 {
-    clouds::Reverb *v = rv(r);
-    clouds::FloatFrame tmp[64];
-    float lc0 = rv_lc[0], lc1 = rv_lc[1];
-    float w_same = 0.5f + 0.5f * width_scale;
-    float w_cross = 0.5f - 0.5f * width_scale;
-    uint32_t off = 0;
-    while (off < n) {
-        uint32_t chunk = n - off;
-        if (chunk > 64u) chunk = 64u;
-        for (uint32_t i = 0; i < chunk; ++i) {
-            tmp[i].l = l[off + i];
-            tmp[i].r = rr[off + i];
-        }
-        v->Process(tmp, chunk);
-        for (uint32_t i = 0; i < chunk; ++i) {
-            float wl = tmp[i].l, wr = tmp[i].r;
-            lc0 += lo_c * (wl - lc0); wl -= lc0;
-            lc1 += lo_c * (wr - lc1); wr -= lc1;
-            float sl = wl * w_same + wr * w_cross;
-            float sr = wr * w_same + wl * w_cross;
-            l[off + i] += (sl - l[off + i]) * mix;
-            rr[off + i] += (sr - rr[off + i]) * mix;
-        }
-        off += chunk;
-    }
-    rv_lc[0] = lc0;
-    rv_lc[1] = lc1;
+    PLAT_FAR(clouds_reverb_process_block)(r, l, rr, 1u);
 }

@@ -27,13 +27,14 @@
 
 typedef union { float f; uint32_t u; int32_t i; } fm_bits_t;
 
-static inline float fm_fabsf(float x) { fm_bits_t b; b.f = x; b.u &= 0x7FFFFFFFu; return b.f; }
-static inline float fm_minf(float a, float b) { return a < b ? a : b; }
-static inline float fm_maxf(float a, float b) { return a > b ? a : b; }
-static inline float fm_clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
+#define FM_INLINE static inline __attribute__((always_inline))
+FM_INLINE float fm_fabsf(float x) { fm_bits_t b; b.f = x; b.u &= 0x7FFFFFFFu; return b.f; }
+FM_INLINE float fm_minf(float a, float b) { return a < b ? a : b; }
+FM_INLINE float fm_maxf(float a, float b) { return a > b ? a : b; }
+FM_INLINE float fm_clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
 
 /* floor for |x| < 2^31 */
-static inline float fm_floorf(float x)
+FM_INLINE float fm_floorf(float x)
 {
     int32_t i = (int32_t)x;
     float f = (float)i;
@@ -41,7 +42,7 @@ static inline float fm_floorf(float x)
 }
 
 /* 2^n * 2^f for an integer n and |f| <= 0.5 (or a little more) */
-static inline float fm_exp2_nf(int32_t n, float f)
+FM_INLINE float fm_exp2_nf(int32_t n, float f)
 {
     fm_bits_t b;
     float p;
@@ -60,7 +61,7 @@ static inline float fm_exp2_nf(int32_t n, float f)
 }
 
 /* 2^x. Split x = n + f, f in [-0.5, 0.5]; fitted polynomial for 2^f. */
-static inline float fm_exp2f(float x)
+FM_INLINE float fm_exp2f(float x)
 {
     float fl;
     if (x < -126.0f)
@@ -85,7 +86,7 @@ static inline float fm_expf(float x)
 }
 
 /* log2(x), x > 0 (denormals and 0 return -126 / -127-ish, never NaN) */
-static inline float fm_log2f(float x)
+FM_INLINE float fm_log2f(float x)
 {
     fm_bits_t b;
     float m, t, t2, p;
@@ -213,4 +214,4 @@ static inline float fm_rsqrtf(float x)
 }
 
 /* denormal / tiny-value flush for filter states */
-static inline float fm_flush(float x) { return fm_fabsf(x) < 1e-20f ? 0.0f : x; }
+FM_INLINE float fm_flush(float x) { return fm_fabsf(x) < 1e-20f ? 0.0f : x; }

@@ -347,6 +347,7 @@ static void load_from_flash(void)
                 memcpy(&pat.locks[i], flare_store_buf + off, sizeof(plock_t));
                 off += (uint32_t)sizeof(plock_t);
             }
+            plock_rebuild_index(&pat);
             dirty = 0u;
         }
     }
@@ -394,22 +395,26 @@ static int cond_passes(uint8_t cond, uint8_t bar_cnt)
 
 static void apply_bus_plocks(fx_cfg_t *fx, uint8_t lane, uint8_t step)
 {
-    int8_t v;
-    if (lane == BUS_FX1) {
-        if (plock_get(&pat, lane, step, PL_FX1_K1, &v)) fx->fx1_k[0] = (uint8_t)v;
-        if (plock_get(&pat, lane, step, PL_FX1_K2, &v)) fx->fx1_k[1] = (uint8_t)v;
-        if (plock_get(&pat, lane, step, PL_FX1_K3, &v)) fx->fx1_k[2] = (uint8_t)v;
-        if (plock_get(&pat, lane, step, PL_FX1_K4, &v)) fx->fx1_k[3] = (uint8_t)v;
-    } else if (lane == BUS_FX2) {
-        if (plock_get(&pat, lane, step, PL_FX2_K1, &v)) fx->fx2_k[0] = (uint8_t)v;
-        if (plock_get(&pat, lane, step, PL_FX2_K2, &v)) fx->fx2_k[1] = (uint8_t)v;
-        if (plock_get(&pat, lane, step, PL_FX2_K3, &v)) fx->fx2_k[2] = (uint8_t)v;
-        if (plock_get(&pat, lane, step, PL_FX2_K4, &v)) fx->fx2_k[3] = (uint8_t)v;
-    } else if (lane == BUS_MASTER) {
-        if (plock_get(&pat, lane, step, PL_MST_DRIVE, &v))  fx->mst_drive  = (uint8_t)v;
-        if (plock_get(&pat, lane, step, PL_MST_THRESH, &v)) fx->mst_thresh = (uint8_t)v;
-        if (plock_get(&pat, lane, step, PL_MST_REL, &v))    fx->mst_rel    = (uint8_t)v;
-        if (plock_get(&pat, lane, step, PL_MST_MIX, &v))    fx->mst_mix    = (uint8_t)v;
+    uint8_t st = (uint8_t)(step & 127u);
+    /* O(1) instant exit when bus step has no P-locks (saves 12,288 scans per 5.8 ms block!) */
+    if (lane >= N_BUS || !(pat.steps[lane][st].flags & SF_PLOCK)) return;
+    uint16_t k = pl_make_key(lane, st);
+    uint32_t i, lim = pat.lock_hi;
+    if (lim > MAX_PLOCKS) lim = MAX_PLOCKS;
+    for (i = 0; i < lim; i++) {
+        if (pat.locks[i].key != k) continue;
+        uint8_t p = pat.locks[i].param;
+        uint8_t v = (uint8_t)pat.locks[i].val;
+        if (lane == BUS_FX1) {
+            if (p >= PL_FX1_K1 && p <= PL_FX1_K4) fx->fx1_k[p - PL_FX1_K1] = v;
+        } else if (lane == BUS_FX2) {
+            if (p >= PL_FX2_K1 && p <= PL_FX2_K4) fx->fx2_k[p - PL_FX2_K1] = v;
+        } else if (lane == BUS_MASTER) {
+            if (p == PL_MST_DRIVE) fx->mst_drive = v;
+            else if (p == PL_MST_THRESH) fx->mst_thresh = v;
+            else if (p == PL_MST_REL) fx->mst_rel = v;
+            else if (p == PL_MST_MIX) fx->mst_mix = v;
+        }
     }
 }
 
@@ -669,10 +674,12 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
             core2_fx_job(prev);
             tv = plat_ticks24() - t0;
         }
+        plat_cpu2_sync();
     } else if (prev_valid) {
         core2_fx_job(prev);
         tv = plat_ticks24() - t0;
     }
+    voice_publish_viz();
 
     /* 5. Sum Core 2's offloaded tracks into current slot (fast linear pass) */
     if (c2_trk_mask) {
@@ -713,7 +720,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     }
     fx_cur ^= 1u;
 
-    /* Per-core Performance telemetry for GLO PERF strip */
+    /* Per-core Performance telemetry for GLO PERF strip (fast-attack FX load for instant Core 2 balancing!) */
     {
         uint32_t budget = (uint32_t)((float)n * (float)PLAT_TICKS_PER_US * (1000000.0f / 44100.0f));
         if (budget) {
@@ -722,7 +729,10 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
             uint32_t fo_q8 = (uint32_t)((float)fx_only_ticks * 25600.0f / (float)budget);
             prof_voice_q8   = (prof_voice_q8 * 15u + v_q8) >> 4;
             prof_fx_q8      = (prof_fx_q8    * 15u + f_q8) >> 4;
-            prof_fx_only_q8 = (prof_fx_only_q8 * 15u + fo_q8) >> 4;
+            if (fo_q8 > prof_fx_only_q8)
+                prof_fx_only_q8 = (prof_fx_only_q8 + fo_q8) >> 1;
+            else
+                prof_fx_only_q8 = (prof_fx_only_q8 * 15u + fo_q8) >> 4;
             uint32_t c1_pct = v_q8 >> 8;
             uint32_t c2_pct = f_q8 >> 8;
             if (c1_pct > prof_c1_peak_pct) prof_c1_peak_pct = c1_pct;
@@ -885,11 +895,10 @@ static void pb_revert(void)
 {
     if (!pat_revert_valid) return;
     uint32_t f = plat_lock();
-    if (pat_unpack_from_buf(pat_revert_buf, pat_revert_len, &pat) == 0) {
-        active_pat_slot = pat_revert_slot;
-        (void)voice_sync_kit(&pat);
-    }
+    int rc = pat_unpack_from_buf(pat_revert_buf, pat_revert_len, &pat);
+    if (rc == 0) active_pat_slot = pat_revert_slot;
     plat_unlock(f);
+    if (rc == 0) ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
     dirty = 0u;
     clamp_step_page();
 }
@@ -899,8 +908,8 @@ static void preset_load_init_live(void)
     uint32_t f = plat_lock();
     flare_load_init(&pat);
     active_pat_slot = 0u;
-    (void)voice_sync_kit(&pat);
     plat_unlock(f);
+    ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
     dirty = 0u;
     clamp_step_page();
 }
@@ -912,12 +921,10 @@ static int preset_load_slot_live(uint8_t idx0)
     if (pat_flash_read(pat_slot_addr(idx0), flare_store_buf, h.total_len) != 0) return -1;
     uint32_t f = plat_lock();
     int rc = pat_unpack_from_buf(flare_store_buf, h.total_len, &pat);
-    if (rc == 0) {
-        active_pat_slot = (uint8_t)(idx0 + 1u);
-        (void)voice_sync_kit(&pat);
-    }
+    if (rc == 0) active_pat_slot = (uint8_t)(idx0 + 1u);
     plat_unlock(f);
     if (rc == 0) {
+        ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
         dirty = 0u;
         clamp_step_page();
     }
@@ -1635,13 +1642,13 @@ static void draw_header(const char *badge, const char *title, const char *right_
     }
 }
 
-/* Uniform 4-column knob geometry aligned vertically with the left-side KA / KS stack above K1! */
+/* Uniform 4-column knob geometry aligned vertically with left-side SELECT (top) / ALGO (bottom) above K1! */
 #define KNOB_COL(i) (30 + (i) * 60) /* K1=30, K2=90, K3=150, K4=210 */
 #define KNOB_Y      191
 #define KNOB_RAD    14
 #define SIDE_X      30
-#define SIDE_KA_Y   48
-#define SIDE_KS_Y   114
+#define SIDE_KS_Y   48
+#define SIDE_KA_Y   114
 #define SIDE_RAD    13
 
 static void draw_dial(int32_t cx, int32_t cy, int32_t r, float v01, int bipolar,
@@ -1696,13 +1703,13 @@ static void draw_dial_lfo(int32_t cx, int32_t cy, int32_t r, float v01, int bipo
     }
 }
 
-/* Always-visible left-side KA (ALGO, top) and KS (SELECT, mid) stack directly above K1! */
+/* Always-visible left-side KS (SELECT, top) and KA (ALGO, bottom) stack directly above K1! */
 static void draw_side_knobs(const char *ka_lbl, const char *ka_val, float ka_v01, int ka_bip, uint16_t ka_col, uint8_t ka_ld,
                             const char *ks_lbl, const char *ks_val, float ks_v01, int ks_bip, uint16_t ks_col, uint8_t ks_ld)
 {
     cv_line(60, 28, 60, 164, C_LINE);
-    draw_dial_lfo(SIDE_X, SIDE_KA_Y, SIDE_RAD, ka_v01, ka_bip, ka_lbl, ka_val, ka_col, ka_ld);
     draw_dial_lfo(SIDE_X, SIDE_KS_Y, SIDE_RAD, ks_v01, ks_bip, ks_lbl, ks_val, ks_col, ks_ld);
+    draw_dial_lfo(SIDE_X, SIDE_KA_Y, SIDE_RAD, ka_v01, ka_bip, ka_lbl, ka_val, ka_col, ka_ld);
 }
 
 /* Aspect-preserving 2x2 max-luminance shrink of verbatim full-width Crescent visuals (x=4..235, y=26..165)

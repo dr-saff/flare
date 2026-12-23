@@ -244,6 +244,7 @@ static const char *const DIV_NAMES[N_DIV] = { "1/4x", "1/2x", "1x", "2x" };
 #define SF_ACCENT   0x04u
 #define SF_RETRIG_SHIFT 4u
 #define SF_RETRIG_MASK  0x30u  /* 0=1x, 1=2x, 2=3x, 3=4x */
+#define SF_PLOCK        0x40u  /* O(1) hint: step has >= 1 active P-lock in pat->locks[] */
 
 typedef struct {
     uint8_t flags;       /* SF_* */
@@ -353,36 +354,66 @@ typedef struct {
     uint8_t     bus_len[3]; /* FX1, FX2, MASTER lane lengths (1..128) */
     step_t      steps[N_BUS][MAX_STEPS];
     plock_t     locks[MAX_PLOCKS];
+    uint16_t    lock_hi;    /* 1 + highest occupied index in locks[] (runtime acceleration, rebuilt on load) */
 } pattern_t;
 
-/* Sparse P-Lock helpers */
+/* Sparse P-Lock helpers (O(1) fast exit via SF_PLOCK + tight lock_hi scan bound) */
 static inline uint16_t pl_make_key(uint8_t lane, uint8_t step)
 {
     return (uint16_t)(((uint16_t)lane << 7) | (step & 127u));
 }
 
+static inline void plock_rebuild_index(pattern_t *pat)
+{
+    uint32_t i, l, s;
+    uint16_t hi = 0u;
+    for (l = 0; l < N_BUS; l++)
+        for (s = 0; s < MAX_STEPS; s++)
+            pat->steps[l][s].flags &= (uint8_t)~SF_PLOCK;
+    for (i = 0; i < MAX_PLOCKS; i++) {
+        uint16_t k = pat->locks[i].key;
+        if (k != PL_EMPTY) {
+            uint8_t lane = (uint8_t)(k >> 7);
+            uint8_t step = (uint8_t)(k & 127u);
+            if (lane < N_BUS) pat->steps[lane][step].flags |= SF_PLOCK;
+            hi = (uint16_t)(i + 1u);
+        }
+    }
+    pat->lock_hi = hi;
+}
+
 static inline void plock_clear_all(pattern_t *pat)
 {
-    uint32_t i;
+    uint32_t i, l, s;
     for (i = 0; i < MAX_PLOCKS; i++) pat->locks[i].key = PL_EMPTY;
+    for (l = 0; l < N_BUS; l++)
+        for (s = 0; s < MAX_STEPS; s++)
+            pat->steps[l][s].flags &= (uint8_t)~SF_PLOCK;
+    pat->lock_hi = 0u;
 }
 
 static inline int plock_set(pattern_t *pat, uint8_t lane, uint8_t step, uint8_t param, int8_t val)
 {
-    uint16_t k = pl_make_key(lane, step);
+    uint8_t st = (uint8_t)(step & 127u);
+    uint16_t k = pl_make_key(lane, st);
     int free_i = -1;
-    uint32_t i;
-    for (i = 0; i < MAX_PLOCKS; i++) {
+    uint32_t i, lim = pat->lock_hi;
+    if (lim > MAX_PLOCKS) lim = MAX_PLOCKS;
+    for (i = 0; i < lim; i++) {
         if (pat->locks[i].key == k && pat->locks[i].param == param) {
             pat->locks[i].val = val;
+            if (lane < N_BUS) pat->steps[lane][st].flags |= SF_PLOCK;
             return 1;
         }
         if (free_i < 0 && pat->locks[i].key == PL_EMPTY) free_i = (int)i;
     }
+    if (free_i < 0 && lim < MAX_PLOCKS) free_i = (int)lim;
     if (free_i >= 0) {
         pat->locks[free_i].key = k;
         pat->locks[free_i].param = param;
         pat->locks[free_i].val = val;
+        if ((uint16_t)(free_i + 1) > pat->lock_hi) pat->lock_hi = (uint16_t)(free_i + 1);
+        if (lane < N_BUS) pat->steps[lane][st].flags |= SF_PLOCK;
         return 1;
     }
     return 0;
@@ -390,9 +421,12 @@ static inline int plock_set(pattern_t *pat, uint8_t lane, uint8_t step, uint8_t 
 
 static inline int plock_get(const pattern_t *pat, uint8_t lane, uint8_t step, uint8_t param, int8_t *out)
 {
-    uint16_t k = pl_make_key(lane, step);
-    uint32_t i;
-    for (i = 0; i < MAX_PLOCKS; i++) {
+    uint8_t st = (uint8_t)(step & 127u);
+    if (lane >= N_BUS || !(pat->steps[lane][st].flags & SF_PLOCK)) return 0;
+    uint16_t k = pl_make_key(lane, st);
+    uint32_t i, lim = pat->lock_hi;
+    if (lim > MAX_PLOCKS) lim = MAX_PLOCKS;
+    for (i = 0; i < lim; i++) {
         if (pat->locks[i].key == k && pat->locks[i].param == param) {
             if (out) *out = pat->locks[i].val;
             return 1;
@@ -403,27 +437,31 @@ static inline int plock_get(const pattern_t *pat, uint8_t lane, uint8_t step, ui
 
 static inline int plock_step_has(const pattern_t *pat, uint8_t lane, uint8_t step)
 {
-    uint16_t k = pl_make_key(lane, step);
-    uint32_t i;
-    for (i = 0; i < MAX_PLOCKS; i++)
-        if (pat->locks[i].key == k) return 1;
-    return 0;
+    return (lane < N_BUS) && ((pat->steps[lane][step & 127u].flags & SF_PLOCK) != 0u);
 }
 
 static inline void plock_clear_step(pattern_t *pat, uint8_t lane, uint8_t step)
 {
-    uint16_t k = pl_make_key(lane, step);
-    uint32_t i;
-    for (i = 0; i < MAX_PLOCKS; i++)
+    uint8_t st = (uint8_t)(step & 127u);
+    uint16_t k = pl_make_key(lane, st);
+    uint32_t i, lim = pat->lock_hi;
+    if (lim > MAX_PLOCKS) lim = MAX_PLOCKS;
+    for (i = 0; i < lim; i++)
         if (pat->locks[i].key == k) pat->locks[i].key = PL_EMPTY;
+    if (lane < N_BUS) pat->steps[lane][st].flags &= (uint8_t)~SF_PLOCK;
+    while (pat->lock_hi > 0u && pat->locks[pat->lock_hi - 1u].key == PL_EMPTY) pat->lock_hi--;
 }
 
 static inline void plock_clear_lane(pattern_t *pat, uint8_t lane)
 {
-    uint32_t i;
-    for (i = 0; i < MAX_PLOCKS; i++)
+    uint32_t i, s, lim = pat->lock_hi;
+    if (lim > MAX_PLOCKS) lim = MAX_PLOCKS;
+    for (i = 0; i < lim; i++)
         if (pat->locks[i].key != PL_EMPTY && (pat->locks[i].key >> 7) == lane)
             pat->locks[i].key = PL_EMPTY;
+    if (lane < N_BUS)
+        for (s = 0; s < MAX_STEPS; s++) pat->steps[lane][s].flags &= (uint8_t)~SF_PLOCK;
+    while (pat->lock_hi > 0u && pat->locks[pat->lock_hi - 1u].key == PL_EMPTY) pat->lock_hi--;
 }
 
 static inline void track_set_default(track_cfg_t *t, uint8_t mch, uint8_t sub, uint8_t base_note)

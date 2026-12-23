@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 the Flare project */
 #include "fx.h"
+#include "plat.h"
 #include "fastmath.h"
 #include "clouds_reverb.h"
 #include "cloudy_fx.h"
@@ -47,27 +48,27 @@ static float mst_sc_hp_x, mst_sc_hp_y;
 static float mst_env;
 static float mst_gr_smooth;
 
-static inline float fx_clamp(float x, float lo, float hi)
+static inline __attribute__((always_inline)) float fx_clamp(float x, float lo, float hi)
 {
     return x < lo ? lo : (x > hi ? hi : x);
 }
 
 /* Division-free C1 cubic soft clipper (~3 FPU cycles vs ~22 cycles for fdiv.s Padé tanh!) */
-static inline float fx_tanh(float x)
+static inline __attribute__((always_inline)) float fx_tanh(float x)
 {
     if (x >= 1.5f) return 1.0f;
     if (x <= -1.5f) return -1.0f;
     return x * (1.0f - (4.0f / 27.0f) * x * x);
 }
 
-static inline float fx_rand01(uint32_t *s)
+static inline __attribute__((always_inline)) float fx_rand01(uint32_t *s)
 {
     uint32_t x = *s * 1664525u + 1013904223u;
     *s = x;
     return (float)(x >> 8) * (1.0f / 16777216.0f);
 }
 
-static inline float dly_read_i16(const int16_t *buf, float idx)
+static inline __attribute__((always_inline)) float dly_read_i16(const int16_t *buf, float idx)
 {
     while (idx < 0.0f) idx += (float)FXA_DLY_LEN;
     while (idx >= (float)FXA_DLY_LEN) idx -= (float)FXA_DLY_LEN;
@@ -79,7 +80,7 @@ static inline float dly_read_i16(const int16_t *buf, float idx)
     return a + (b - a) * f;
 }
 
-static inline int16_t f_to_i16(float x)
+static inline __attribute__((always_inline)) int16_t f_to_i16(float x)
 {
     float s = fx_clamp(x, -1.0f, 1.0f) * 32767.0f;
     return (int16_t)s;
@@ -90,7 +91,7 @@ static float fx_wa_l[256], fx_wa_r[256];
 static float fx_wb_l[256], fx_wb_r[256];
 static float fx_in_m[256];
 
-static inline float fx_finite(float x)
+static inline __attribute__((always_inline)) float fx_finite(float x)
 {
     if (!(x == x) || x > 8.0f || x < -8.0f) return 0.0f;
     return x;
@@ -171,7 +172,7 @@ static void fxa_switch_algo(uint8_t algo, uint8_t sub)
     }
 }
 
-static inline float master_drive_sample(float x, uint8_t curve, float drv01, float gain, float inv_comp)
+static inline __attribute__((always_inline)) float master_drive_sample(float x, uint8_t curve, float drv01, float gain, float inv_comp)
 {
     float s = x * gain;
     if (curve == MDRV_TUBE) {
@@ -189,6 +190,186 @@ static inline float master_drive_sample(float x, uint8_t curve, float drv01, flo
         s = fx_tanh(s * 0.78f) * 1.18f;
     }
     return s * inv_comp;
+}
+
+static PLAT_RAM_CODE __attribute__((noinline)) void fx_tape_dly_ram(
+    const float *__restrict send_a_l, const float *__restrict send_a_r,
+    float *__restrict wa_l, float *__restrict wa_r, uint32_t n,
+    float target_samp, float fb, float tone_c, float sat, float inv_sat,
+    float w_r_mul, float wow, int freeze)
+{
+    uint32_t i, wr = fxa_wr;
+    float sm_t = fxa_sm_time, wph = fxa_wow_ph, lpl = fxa_lp_l, lpr = fxa_lp_r;
+    int16_t *__restrict dl_buf = fxa_mem.dly.l;
+    int16_t *__restrict dr_buf = fxa_mem.dly.r;
+    for (i = 0; i < n; i++) {
+        sm_t += 0.002f * (target_samp - sm_t);
+        wph += 1.8f * (1.0f / 44100.0f);
+        if (wph >= 1.0f) wph -= 1.0f;
+        float w_tri = 1.0f - 4.0f * fm_fabsf(wph - 0.5f);
+        float mod = w_tri * wow * 28.0f;
+        float rd_l = (float)wr - sm_t + mod;
+        float rd_r = (float)wr - sm_t * w_r_mul - mod;
+        float dl = dly_read_i16(dl_buf, rd_l);
+        float dr = dly_read_i16(dr_buf, rd_r);
+        lpl += tone_c * (dl - lpl);
+        lpr += tone_c * (dr - lpr);
+        wa_l[i] = lpl;
+        wa_r[i] = lpr;
+        if (!freeze) {
+            float wl = fx_tanh((send_a_l[i] + lpl * fb) * sat) * inv_sat;
+            float wr_s = fx_tanh((send_a_r[i] + lpr * fb) * sat) * inv_sat;
+            dl_buf[wr] = f_to_i16(wl);
+            dr_buf[wr] = f_to_i16(wr_s);
+        }
+        if (++wr >= FXA_DLY_LEN) wr = 0u;
+    }
+    fxa_wr = wr;
+    fxa_sm_time = sm_t;
+    fxa_wow_ph = wph;
+    fxa_lp_l = lpl;
+    fxa_lp_r = lpr;
+}
+
+static PLAT_RAM_CODE __attribute__((noinline)) void fx_ping_pong_ram(
+    const float *__restrict send_a_l, const float *__restrict send_a_r,
+    float *__restrict wa_l, float *__restrict wa_r, uint32_t n,
+    float target, float fb, float lp_c, float sp_r)
+{
+    uint32_t i, wr = fxa_wr;
+    float sm_t = fxa_sm_time, lpl = fxa_lp_l, lpr = fxa_lp_r;
+    int16_t *__restrict dl_buf = fxa_mem.dly.l;
+    int16_t *__restrict dr_buf = fxa_mem.dly.r;
+    for (i = 0; i < n; i++) {
+        sm_t += 0.004f * (target - sm_t);
+        float dl = dly_read_i16(dl_buf, (float)wr - sm_t);
+        float dr = dly_read_i16(dr_buf, (float)wr - sm_t * sp_r);
+        lpl += lp_c * (dl - lpl);
+        lpr += lp_c * (dr - lpr);
+        wa_l[i] = lpl;
+        wa_r[i] = lpr;
+        float in_m = 0.5f * (send_a_l[i] + send_a_r[i]);
+        dl_buf[wr] = f_to_i16(fx_tanh(in_m + lpr * fb));
+        dr_buf[wr] = f_to_i16(fx_tanh(lpl * fb));
+        if (++wr >= FXA_DLY_LEN) wr = 0u;
+    }
+    fxa_wr = wr;
+    fxa_sm_time = sm_t;
+    fxa_lp_l = lpl;
+    fxa_lp_r = lpr;
+}
+
+static PLAT_RAM_CODE __attribute__((noinline)) void fx_beady_ram(
+    const float *__restrict send_a_l, const float *__restrict send_a_r,
+    float *__restrict wa_l, float *__restrict wa_r, uint32_t n,
+    float time_samp, float gr_len, float gr_inv_len, float fb, float pitch_inc, float spawn_inc)
+{
+    uint32_t i, wr = fxa_wr;
+    int16_t *__restrict d_buf = fxa_mem.dly.l;
+    for (i = 0; i < n; i++) {
+        bd_spawn_acc += spawn_inc;
+        if (bd_spawn_acc >= 1.0f) {
+            bd_spawn_acc -= 1.0f;
+            int g;
+            for (g = 0; g < FXA_GR_MAX; g++) {
+                if (bd_gr[g].len <= 1.0f || bd_gr[g].age >= bd_gr[g].len) {
+                    float jit = (fx_rand01(&bd_rng) - 0.5f) * 1400.0f;
+                    bd_gr[g].pos = (float)wr - time_samp + jit;
+                    bd_gr[g].inc = pitch_inc;
+                    bd_gr[g].age = 0.0f;
+                    bd_gr[g].len = gr_len;
+                    bd_gr[g].inv_len = gr_inv_len;
+                    bd_gr[g].pan = fx_rand01(&bd_rng);
+                    bd_last_grain = g;
+                    break;
+                }
+            }
+        }
+        float al = 0.0f, ar = 0.0f;
+        int g;
+        for (g = 0; g < FXA_GR_MAX; g++) {
+            if (bd_gr[g].len > 1.0f && bd_gr[g].age < bd_gr[g].len) {
+                float u = bd_gr[g].age * bd_gr[g].inv_len;
+                float w = 4.0f * u * (1.0f - u);
+                float s = dly_read_i16(d_buf, bd_gr[g].pos) * w;
+                al += s * (1.0f - bd_gr[g].pan);
+                ar += s * bd_gr[g].pan;
+                bd_gr[g].pos += bd_gr[g].inc;
+                bd_gr[g].age += 1.0f;
+            }
+        }
+        wa_l[i] = fx_tanh(al * 0.75f);
+        wa_r[i] = fx_tanh(ar * 0.75f);
+        float in_m = 0.5f * (send_a_l[i] + send_a_r[i]) + 0.5f * (wa_l[i] + wa_r[i]) * fb;
+        d_buf[wr] = f_to_i16(fx_tanh(in_m));
+        if (++wr >= FXA_DLY_LEN) wr = 0u;
+    }
+    fxa_wr = wr;
+}
+
+static PLAT_RAM_CODE __attribute__((noinline)) void fx_master_ram(
+    const float *__restrict dry_l, const float *__restrict dry_r,
+    const float *__restrict wa_l, const float *__restrict wa_r,
+    const float *__restrict wb_l, const float *__restrict wb_r,
+    const float *__restrict sc_mono,
+    float *__restrict out_l, float *__restrict out_r, uint32_t n,
+    float ret_a, float ret_b, int do_drv, uint8_t dcurve,
+    float mst_drv, float drv_gain, float drv_inv_comp,
+    int do_comp, uint8_t sc_src, float atk_coef, float rel_coef,
+    float sc_thr_lin, float inv_sc_thr, float exp_p, float comp_mix, float makeup,
+    float *out_in_pk, float *out_min_gr)
+{
+    uint32_t i;
+    float in_pk = 0.0f, min_gr = 1.0f, cur_gr = 1.0f;
+    float env = mst_env, hp_x = mst_sc_hp_x, hp_y = mst_sc_hp_y;
+    for (i = 0; i < n; i++) {
+        float ml = fx_finite(dry_l[i]) + wa_l[i] * ret_a + wb_l[i] * ret_b;
+        float mr = fx_finite(dry_r[i]) + wa_r[i] * ret_a + wb_r[i] * ret_b;
+
+        if (do_drv) {
+            ml = master_drive_sample(ml, dcurve, mst_drv, drv_gain, drv_inv_comp);
+            mr = master_drive_sample(mr, dcurve, mst_drv, drv_gain, drv_inv_comp);
+        }
+        float pk = fm_fabsf(ml) > fm_fabsf(mr) ? fm_fabsf(ml) : fm_fabsf(mr);
+        if (pk > in_pk) in_pk = pk;
+
+        if (do_comp) {
+            float sc_in;
+            if (sc_src == SC_HPF) {
+                float m = 0.5f * (ml + mr);
+                float hp = 0.96f * (hp_y + m - hp_x);
+                hp_x = m; hp_y = hp;
+                sc_in = fm_fabsf(hp);
+            } else {
+                sc_in = fm_fabsf(fx_finite(sc_mono[i])) * 1.35f;
+            }
+            if (sc_in > env)
+                env = sc_in + atk_coef * (env - sc_in);
+            else
+                env = sc_in + rel_coef * (env - sc_in);
+
+            if ((i & 7u) == 0u) {
+                float gr = 1.0f;
+                if (env > sc_thr_lin && env > 1e-5f) {
+                    float over = env * inv_sc_thr;
+                    gr = fm_exp2f(fm_log2f(over) * exp_p);
+                }
+                cur_gr = fx_clamp(gr, 0.0625f, 1.0f);
+                if (cur_gr < min_gr) min_gr = cur_gr;
+            }
+            float g_eff = (1.0f - comp_mix) + comp_mix * (cur_gr * makeup);
+            ml *= g_eff;
+            mr *= g_eff;
+        }
+
+        out_l[i] = fx_tanh(fx_finite(ml));
+        out_r[i] = fx_tanh(fx_finite(mr));
+    }
+    mst_env = fx_finite(env);
+    mst_sc_hp_x = fx_finite(hp_x);
+    mst_sc_hp_y = fx_finite(hp_y);
+    *out_in_pk = in_pk;
+    *out_min_gr = min_gr;
 }
 
 void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
@@ -229,7 +410,7 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
         memset(wa_l, 0, n * sizeof(float));
         memset(wa_r, 0, n * sizeof(float));
     } else if (cfg->fx1_algo == FXA_TAPE_DLY) {
-        /* Stereo Tape Delay with Page 2 Varispeed SPEED, WIDTH, FREEZE, WOW */
+        /* Stereo Tape Delay with Page 2 Varispeed SPEED, WIDTH, FREEZE, WOW (runs in SRAM!) */
         float bpm_s = 60.0f / (float)tempo_bpm;
         float speed = 0.25f + ((float)cfg->fx1_p2[0] * 0.01f) * 1.75f;
         if (cfg->fx1_p2[0] >= 46u && cfg->fx1_p2[0] <= 54u) speed = 1.0f;
@@ -242,29 +423,7 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
         float sat = 1.0f + k3 * 2.5f;
         float inv_sat = 1.0f / (0.6f + 0.4f * sat);
         float w_r_mul = 1.0f - width * 0.08f;
-
-        for (i = 0; i < n; i++) {
-            fxa_sm_time += 0.002f * (target_samp - fxa_sm_time);
-            fxa_wow_ph += 1.8f * (1.0f / 44100.0f);
-            if (fxa_wow_ph >= 1.0f) fxa_wow_ph -= 1.0f;
-            float w_tri = 1.0f - 4.0f * fm_fabsf(fxa_wow_ph - 0.5f);
-            float mod = w_tri * wow * 28.0f;
-            float rd_l = (float)fxa_wr - fxa_sm_time + mod;
-            float rd_r = (float)fxa_wr - fxa_sm_time * w_r_mul - mod;
-            float dl = dly_read_i16(fxa_mem.dly.l, rd_l);
-            float dr = dly_read_i16(fxa_mem.dly.r, rd_r);
-            fxa_lp_l += tone_c * (dl - fxa_lp_l);
-            fxa_lp_r += tone_c * (dr - fxa_lp_r);
-            wa_l[i] = fxa_lp_l;
-            wa_r[i] = fxa_lp_r;
-            if (!freeze) {
-                float wl = fx_tanh((send_a_l[i] + fxa_lp_l * fb) * sat) * inv_sat;
-                float wr = fx_tanh((send_a_r[i] + fxa_lp_r * fb) * sat) * inv_sat;
-                fxa_mem.dly.l[fxa_wr] = f_to_i16(wl);
-                fxa_mem.dly.r[fxa_wr] = f_to_i16(wr);
-            }
-            if (++fxa_wr >= FXA_DLY_LEN) fxa_wr = 0u;
-        }
+        PLAT_FAR(fx_tape_dly_ram)(send_a_l, send_a_r, wa_l, wa_r, n, target_samp, fb, tone_c, sat, inv_sat, w_r_mul, wow, freeze);
     } else if (cfg->fx1_algo == FXA_PING_PONG) {
         static const float pp_divs[6] = { 0.125f, 0.25f, 0.375f, 0.5f, 0.75f, 1.0f };
         int di = (int)(k0 * 5.99f);
@@ -274,21 +433,9 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
         float lp_c = 0.10f + k2 * 0.80f;
         float spread = 0.5f + k3 * 0.5f;
         float sp_r = 0.5f + 0.5f * spread;
-        for (i = 0; i < n; i++) {
-            fxa_sm_time += 0.004f * (target - fxa_sm_time);
-            float dl = dly_read_i16(fxa_mem.dly.l, (float)fxa_wr - fxa_sm_time);
-            float dr = dly_read_i16(fxa_mem.dly.r, (float)fxa_wr - fxa_sm_time * sp_r);
-            fxa_lp_l += lp_c * (dl - fxa_lp_l);
-            fxa_lp_r += lp_c * (dr - fxa_lp_r);
-            wa_l[i] = fxa_lp_l;
-            wa_r[i] = fxa_lp_r;
-            float in_m = 0.5f * (send_a_l[i] + send_a_r[i]);
-            fxa_mem.dly.l[fxa_wr] = f_to_i16(fx_tanh(in_m + fxa_lp_r * fb));
-            fxa_mem.dly.r[fxa_wr] = f_to_i16(fx_tanh(fxa_lp_l * fb));
-            if (++fxa_wr >= FXA_DLY_LEN) fxa_wr = 0u;
-        }
+        PLAT_FAR(fx_ping_pong_ram)(send_a_l, send_a_r, wa_l, wa_r, n, target, fb, lp_c, sp_r);
     } else if (cfg->fx1_algo == FXA_BEADY) {
-        /* Granular Beads Send Bus (parabolic Hann window using precomputed inv_len, zero fdiv.s!) */
+        /* Granular Beads Send Bus (runs in SRAM, precomputed inv_len, zero fdiv.s!) */
         float time_samp = 400.0f + k0 * (float)(FXA_DLY_LEN - 1024u);
         float gr_len = 900.0f + k1 * 6800.0f;
         float gr_inv_len = 1.0f / gr_len;
@@ -296,45 +443,7 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
         float fb = k3 * 0.78f;
         float pitch_inc = (cfg->fx1_sub == 1u) ? 2.0f : ((cfg->fx1_sub == 2u) ? 0.5f : 1.0f);
         float spawn_inc = dens_hz * (1.0f / 44100.0f);
-
-        for (i = 0; i < n; i++) {
-            bd_spawn_acc += spawn_inc;
-            if (bd_spawn_acc >= 1.0f) {
-                bd_spawn_acc -= 1.0f;
-                int g;
-                for (g = 0; g < FXA_GR_MAX; g++) {
-                    if (bd_gr[g].len <= 1.0f || bd_gr[g].age >= bd_gr[g].len) {
-                        float jit = (fx_rand01(&bd_rng) - 0.5f) * 1400.0f;
-                        bd_gr[g].pos = (float)fxa_wr - time_samp + jit;
-                        bd_gr[g].inc = pitch_inc;
-                        bd_gr[g].age = 0.0f;
-                        bd_gr[g].len = gr_len;
-                        bd_gr[g].inv_len = gr_inv_len;
-                        bd_gr[g].pan = fx_rand01(&bd_rng);
-                        bd_last_grain = g;
-                        break;
-                    }
-                }
-            }
-            float al = 0.0f, ar = 0.0f;
-            int g;
-            for (g = 0; g < FXA_GR_MAX; g++) {
-                if (bd_gr[g].len > 1.0f && bd_gr[g].age < bd_gr[g].len) {
-                    float u = bd_gr[g].age * bd_gr[g].inv_len;
-                    float w = 4.0f * u * (1.0f - u);
-                    float s = dly_read_i16(fxa_mem.dly.l, bd_gr[g].pos) * w;
-                    al += s * (1.0f - bd_gr[g].pan);
-                    ar += s * bd_gr[g].pan;
-                    bd_gr[g].pos += bd_gr[g].inc;
-                    bd_gr[g].age += 1.0f;
-                }
-            }
-            wa_l[i] = fx_tanh(al * 0.75f);
-            wa_r[i] = fx_tanh(ar * 0.75f);
-            float in_m = 0.5f * (send_a_l[i] + send_a_r[i]) + 0.5f * (wa_l[i] + wa_r[i]) * fb;
-            fxa_mem.dly.l[fxa_wr] = f_to_i16(fx_tanh(in_m));
-            if (++fxa_wr >= FXA_DLY_LEN) fxa_wr = 0u;
-        }
+        PLAT_FAR(fx_beady_ram)(send_a_l, send_a_r, wa_l, wa_r, n, time_samp, gr_len, gr_inv_len, fb, pitch_inc, spawn_inc);
     } else if (cfg->fx1_algo == FXA_CLOUDY) {
         for (i = 0; i < n; i++) fx_in_m[i] = 0.5f * (send_a_l[i] + send_a_r[i]);
         cloudy_params_t cp;
@@ -396,7 +505,7 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
     float env_b = 0.0f;
     if (env_b_in >= 1e-5f || g_fviz.fx2_env >= 1e-4f) {
         clouds_reverb_set(&fxb_rev, 1.0f, rev_time, rev_diff, rev_lp, 0.70f);
-        clouds_reverb_process_block(&fxb_rev, wb_l, wb_r, n);
+        PLAT_FAR(clouds_reverb_process_block)(&fxb_rev, wb_l, wb_r, n);
         for (i = 0; i < n; i++) {
             wb_l[i] = fx_finite(wb_l[i]);
             wb_r[i] = fx_finite(wb_r[i]);
@@ -410,7 +519,7 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
     g_fviz.fx2_env = env_b > g_fviz.fx2_env ? env_b : g_fviz.fx2_env * 0.90f;
     g_fviz.fx2_env_in = env_b_in > g_fviz.fx2_env_in ? env_b_in : g_fviz.fx2_env_in * 0.88f;
 
-    /* ---------------- 3. Master Bus: Analog Drive + Sidechain Comp ---------------- */
+    /* ---------------- 3. Master Bus: Analog Drive + Sidechain Comp (runs in SRAM!) ---------------- */
     float mst_drv = cfg->mst_bypass ? 0.0f : (float)cfg->mst_drive * 0.01f;
     float drv_gain = 1.0f + mst_drv * mst_drv * 5.5f;
     float drv_inv_comp = 1.0f / (1.0f + mst_drv * 0.52f);
@@ -426,63 +535,16 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
     float makeup = 1.0f + ((float)cfg->mst_thresh * 0.01f) * 0.55f * comp_mix;
     float in_pk = 0.0f;
     float min_gr = 1.0f;
-    float cur_gr = 1.0f;
     int do_drv = (mst_drv > 0.01f);
     int do_comp = (comp_mix > 0.005f);
-    uint8_t dcurve = cfg->mst_drv_type;
 
-    for (i = 0; i < n; i++) {
-        float ml = fx_finite(dry_l[i]) + wa_l[i] * ret_a + wb_l[i] * ret_b;
-        float mr = fx_finite(dry_r[i]) + wa_r[i] * ret_a + wb_r[i] * ret_b;
-
-        /* Clean 1x C1 cubic analog drive (halves Master Bus CPU while preserving warmth!) */
-        if (do_drv) {
-            ml = master_drive_sample(ml, dcurve, mst_drv, drv_gain, drv_inv_comp);
-            mr = master_drive_sample(mr, dcurve, mst_drv, drv_gain, drv_inv_comp);
-        }
-        float pk = fm_fabsf(ml) > fm_fabsf(mr) ? fm_fabsf(ml) : fm_fabsf(mr);
-        if (pk > in_pk) in_pk = pk;
-
-        /* Sidechain Master Compressor (gain-reduction curve updated every 8 samples = 0.18 ms!) */
-        if (do_comp) {
-            float sc_in;
-            if (cfg->mst_sc_src == SC_HPF) {
-                float m = 0.5f * (ml + mr);
-                float hp = 0.96f * (mst_sc_hp_y + m - mst_sc_hp_x);
-                mst_sc_hp_x = m; mst_sc_hp_y = hp;
-                sc_in = fm_fabsf(hp);
-            } else {
-                sc_in = fm_fabsf(fx_finite(sc_mono[i])) * 1.35f;
-            }
-            if (sc_in > mst_env)
-                mst_env = sc_in + atk_coef * (mst_env - sc_in);
-            else
-                mst_env = sc_in + rel_coef * (mst_env - sc_in);
-
-            if ((i & 7u) == 0u) {
-                float gr = 1.0f;
-                if (mst_env > sc_thr_lin && mst_env > 1e-5f) {
-                    float over = mst_env * inv_sc_thr;
-                    gr = fm_exp2f(fm_log2f(over) * exp_p);
-                }
-                cur_gr = fx_clamp(gr, 0.0625f, 1.0f);
-                if (cur_gr < min_gr) min_gr = cur_gr;
-            }
-            float g_eff = (1.0f - comp_mix) + comp_mix * (cur_gr * makeup);
-            ml *= g_eff;
-            mr *= g_eff;
-        }
-
-        /* Final gentle safety ceiling */
-        out_l[i] = fx_tanh(fx_finite(ml));
-        out_r[i] = fx_tanh(fx_finite(mr));
-    }
+    PLAT_FAR(fx_master_ram)(dry_l, dry_r, wa_l, wa_r, wb_l, wb_r, sc_mono, out_l, out_r, n,
+                            ret_a, ret_b, do_drv, cfg->mst_drv_type, mst_drv, drv_gain, drv_inv_comp,
+                            do_comp, cfg->mst_sc_src, atk_coef, rel_coef, sc_thr_lin, inv_sc_thr,
+                            exp_p, comp_mix, makeup, &in_pk, &min_gr);
 
     mst_prev_l = out_l[n - 1u];
     mst_prev_r = out_r[n - 1u];
-    mst_env = fx_finite(mst_env);
-    mst_sc_hp_x = fx_finite(mst_sc_hp_x);
-    mst_sc_hp_y = fx_finite(mst_sc_hp_y);
     mst_gr_smooth = min_gr < mst_gr_smooth ? min_gr : (mst_gr_smooth + 0.15f * (1.0f - mst_gr_smooth));
     g_fviz.mst_in_peak = in_pk > g_fviz.mst_in_peak ? in_pk : g_fviz.mst_in_peak * 0.88f;
     g_fviz.gr_db = (mst_gr_smooth < 0.999f) ? (6.0206f * fm_log2f(fx_clamp(mst_gr_smooth, 0.0625f, 1.0f))) : 0.0f;

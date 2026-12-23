@@ -147,6 +147,7 @@ static int pat_unpack_from_buf(const uint8_t *src, uint32_t len, pattern_t *p)
             memcpy(&p->locks[i], src + off, sizeof(plock_t));
             off += (uint32_t)sizeof(plock_t);
         }
+        plock_rebuild_index(p);
     }
     return 0;
 }

@@ -52,6 +52,9 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
                        float *send_b_l, float *send_b_r,
                        float *sc_mono, uint32_t n);
 
+/* Copies per-track telemetry from 32-byte-aligned trk_rt[] into g_vviz on Core 1 AFTER Core 2 completes (zero false sharing). */
+void voice_publish_viz(void);
+
 /* Convenience single-core render of all 8 tracks. */
 void voice_render_block(const pattern_t *pat, uint16_t tempo_bpm, int sel_trk,
                         float *dry_l, float *dry_r,

@@ -111,9 +111,10 @@ static const float NLEN_STEPS[N_NLEN] = {
 enum { EMODE_AD = 0, EMODE_AHD, EMODE_GATE, N_EMODE };
 static const char *const EMODE_NAMES[N_EMODE] = { "AD", "AHD", "GATE" };
 
-/* Per-track filter types (alphabetical) */
-enum { FLT_BP = 0, FLT_DJ, FLT_HP, FLT_LP12, FLT_LP24, N_FLT };
-static const char *const FLT_NAMES[N_FLT] = { "BP", "DJ", "HP", "LP12", "LP24" };
+/* Per-track filter types (alphabetical, exact Crescent lib/filter_multi.h 6 modes!) */
+enum { FLT_BP12 = 0, FLT_COMB, FLT_HP12, FLT_LP12, FLT_LP24, FLT_NOTCH, N_FLT };
+static const char *const FLT_NAMES[N_FLT] = { "BP 12", "COMB", "HP 12", "LP 12", "LP 24", "NOTCH" };
+static inline int flt_is_bipolar_reso(uint8_t ft) { return ft == FLT_COMB || ft == FLT_NOTCH; }
 
 /* Per-track Insert FX (Crescent BARK: 7 distortion/shaper modes + BYPASS, alphabetical) */
 enum {

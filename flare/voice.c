@@ -13,6 +13,7 @@
 #define OSC_DRYAD_IMPL
 #include "osc_dryad.h"
 #include "osc_tryad.h"
+#include "filter_multi.h"
 
 sample_bank_t g_sbank;
 voice_viz_t   g_vviz;
@@ -20,6 +21,8 @@ voice_viz_t   g_vviz;
 /* Shared 72 KB 16-byte-aligned engine arena across all 8 tracks */
 #define TRACK_ARENA_BYTES (72u * 1024u)
 static uint8_t track_arena[TRACK_ARENA_BYTES] __attribute__((aligned(16)));
+/* Per-track 512-sample COMB delay lines for Crescent filter_multi_t (8 KiB total) */
+static int16_t comb_mem[N_TRACKS][FILTER_COMB_LEN] __attribute__((aligned(32)));
 
 typedef struct {
     uint32_t mask;       /* bit (1u << PL_*) set ONLY when that param is actually P-locked! */
@@ -62,9 +65,8 @@ typedef struct {
     float    env_flt;
     float    env_flt_mul;
     float    choke_gain;
-    /* Per-track ZDF SVF (2 cascaded stages for LP24) */
-    float    s1_ic1, s1_ic2;
-    float    s2_ic1, s2_ic2;
+    /* Per-track Crescent 6-mode self-oscillating filter (lib/filter_multi.h) */
+    filter_multi_t flt;
     /* Per-track Crescent BARK state (28 bytes/track!) */
     float    bark_hp1, bark_hp2, bark_lp;
     float    crush_hold, crush_cnt;
@@ -219,6 +221,7 @@ void voice_init(void)
         trk_rt[t].cur_mch = 255u;
         trk_rt[t].rng = 0x12345678u + (uint32_t)t * 2654435761u;
         trk_rt[t].choke_gain = 1.0f;
+        filter_multi_init(&trk_rt[t].flt, comb_mem[t]);
     }
 }
 
@@ -469,8 +472,7 @@ void voice_panic(void)
         trk_rt[t].env_hold_left = 0u;
         trk_rt[t].gate_samples_left = 0u;
         trk_rt[t].use_note_len = 0u;
-        trk_rt[t].s1_ic1 = trk_rt[t].s1_ic2 = 0.0f;
-        trk_rt[t].s2_ic1 = trk_rt[t].s2_ic2 = 0.0f;
+        filter_multi_reset(&trk_rt[t].flt);
         trk_rt[t].bark_hp1 = trk_rt[t].bark_hp2 = trk_rt[t].bark_lp = 0.0f;
         trk_rt[t].bark_sag = 0.0f;
         trk_rt[t].viz_peak = 0.0f;
@@ -814,54 +816,19 @@ int voice_poll_rains_events(int trk, uint32_t *cursor, voice_rains_ev_t *out, in
     return got;
 }
 
-static PLAT_RAM_CODE __attribute__((noinline)) void flt_svf_ram(
-    trk_rt_t *__restrict r, float *__restrict buf, uint32_t n,
-    uint8_t ft, float c_eff, float fg, float fq_g, float finv1, float f14_g, float finv2)
+static uint8_t flt_type_to_multi(uint8_t ft)
 {
-    uint32_t i;
-    float ic1 = r->s1_ic1, ic2 = r->s1_ic2;
-    float ic3 = r->s2_ic1, ic4 = r->s2_ic2;
-    if (ft == FLT_LP24) {
-        for (i = 0; i < n; i++) {
-            float hp = (buf[i] - fq_g * ic1 - ic2) * finv1;
-            float bp = fg * hp + ic1; ic1 = fg * hp + bp;
-            float lp = fg * bp + ic2; ic2 = fg * bp + lp;
-            float hp2 = (lp - f14_g * ic3 - ic4) * finv2;
-            float bp2 = fg * hp2 + ic3; ic3 = fg * hp2 + bp2;
-            float lp2 = fg * bp2 + ic4; ic4 = fg * bp2 + lp2;
-            buf[i] = lp2;
-        }
-    } else if (ft == FLT_LP12) {
-        for (i = 0; i < n; i++) {
-            float hp = (buf[i] - fq_g * ic1 - ic2) * finv1;
-            float bp = fg * hp + ic1; ic1 = fg * hp + bp;
-            float lp = fg * bp + ic2; ic2 = fg * bp + lp;
-            buf[i] = lp;
-        }
-    } else if (ft == FLT_HP || (ft == FLT_DJ && c_eff >= 0.5f)) {
-        for (i = 0; i < n; i++) {
-            float hp = (buf[i] - fq_g * ic1 - ic2) * finv1;
-            float bp = fg * hp + ic1; ic1 = fg * hp + bp;
-            float lp = fg * bp + ic2; ic2 = fg * bp + lp;
-            buf[i] = hp;
-        }
-    } else if (ft == FLT_BP) {
-        for (i = 0; i < n; i++) {
-            float hp = (buf[i] - fq_g * ic1 - ic2) * finv1;
-            float bp = fg * hp + ic1; ic1 = fg * hp + bp;
-            float lp = fg * bp + ic2; ic2 = fg * bp + lp;
-            buf[i] = bp;
-        }
-    } else {
-        for (i = 0; i < n; i++) {
-            float hp = (buf[i] - fq_g * ic1 - ic2) * finv1;
-            float bp = fg * hp + ic1; ic1 = fg * hp + bp;
-            float lp = fg * bp + ic2; ic2 = fg * bp + lp;
-            buf[i] = lp;
-        }
-    }
-    r->s1_ic1 = fl_finite(ic1); r->s1_ic2 = fl_finite(ic2);
-    r->s2_ic1 = fl_finite(ic3); r->s2_ic2 = fl_finite(ic4);
+    static const uint8_t MAP[N_FLT] = {
+        FILTER_BP12, FILTER_COMB, FILTER_HP12, FILTER_LP12, FILTER_LP24, FILTER_NOTCH
+    };
+    return ft < N_FLT ? MAP[ft] : FILTER_LP24;
+}
+
+/* Verbatim Crescent lib/filter_multi.h inner loop in zero-wait-state SRAM (.app_ram) */
+static PLAT_RAM_CODE __attribute__((noinline, flatten)) void flt_multi_ram(
+    filter_multi_t *__restrict f, float *__restrict buf, uint32_t n)
+{
+    filter_multi_process_block(f, buf, n);
 }
 
 static uint32_t fx_algo_floor_pct(uint8_t fx1_algo)
@@ -1090,7 +1057,56 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             memset(v_tmp, 0, n * sizeof(float));
         }
 
-        /* 2. Per-track AMP Envelope (AD / AHD / GATE + tempo-synced Note Length countdown) */
+        /* Resolve BARK parameters (pre/post filter routing support) */
+        uint8_t bmode = c->bark_mode;
+        float b_lvl  = (float)LK_U8(lk, PL_BARK_LVL, bark_level) * 0.01f;
+        float b_bias = (float)LK_U8(lk, PL_BARK_BIAS, bark_bias) * 0.01f;
+        float b_tone = (float)LK_U8(lk, PL_BARK_TONE, bark_tone) * 0.01f;
+        float b_rm   = (float)((lk->mask & (1u << PL_BARK_RM)) ? lk->bark_rm : c->bark_rm_mix) * 0.01f;
+        int bark_on  = (bmode != BARK_BYPASS) || (b_rm > 0.005f);
+        int bark_pre = (c->bark_flags & 1u) != 0u;
+
+        if (bark_on && bark_pre) {
+            PLAT_FAR(bark_process_track)(r, bmode, drv01, b_lvl, b_bias, b_tone, b_rm,
+                                         (float)c->bark_rm_freq * 0.01f, (float)c->bark_rm_wave * 0.01f,
+                                         (c->bark_flags & 2u) != 0u, v_tmp, n);
+        }
+
+        /* 2. Per-track Crescent 6-mode Self-Oscillating Filter (lib/filter_multi.h, runs BEFORE VCA like Crescent!) */
+        {
+            uint8_t c_ftype = flt_type_to_multi(c->flt_type);
+            float f_reso = flt_is_bipolar_reso(c->flt_type) ? ((res01 - 0.5f) * 2.0f) : res01;
+            float flt_env_amt = ((float)LK_U8(lk, PL_FLT_ENV, flt_env) - 50.0f) * 0.016f;
+            float keytrk_off  = ((float)c->flt_keytrk * 0.01f) * ((r->note_f - 60.0f) * (1.0f / 48.0f));
+            int has_fenv = (flt_env_amt > 0.01f || flt_env_amt < -0.01f);
+            int flt_bypass = (c->flt_type == FLT_LP24 || c->flt_type == FLT_LP12) &&
+                             cut01 > 0.96f && res01 < 0.05f && !has_fenv && c->flt_keytrk == 0u;
+            float ef = r->env_flt;
+            if (!flt_bypass) {
+                uint32_t step_n = (has_fenv && ef > 0.0005f) ? 64u : n;
+                uint32_t off = 0u;
+                while (off < n) {
+                    uint32_t ch = n - off;
+                    uint32_t j;
+                    if (ch > step_n) ch = step_n;
+                    float c_eff = fl_clamp(cut01 + flt_env_amt * ef + keytrk_off, 0.0f, 1.0f);
+                    float hz = 20.0f * fm_exp2f(c_eff * 9.81378f); /* 20 Hz .. 18 kHz exact Crescent range */
+                    filter_multi_set(&r->flt, c_ftype, hz, f_reso, 44100.0f);
+                    PLAT_FAR(flt_multi_ram)(&r->flt, v_tmp + off, ch);
+                    for (j = 0u; j < ch; j += 8u) ef *= r->env_flt_mul;
+                    if (ef < 0.0005f) ef = 0.0f;
+                    off += ch;
+                }
+            } else {
+                uint32_t j;
+                for (j = 0u; j < n; j += 8u) ef *= r->env_flt_mul;
+                if (ef < 0.0005f) ef = 0.0f;
+            }
+            r->env_flt = ef;
+            r->viz_env_flt = ef;
+        }
+
+        /* 3. Per-track AMP Envelope / VCA (AD / AHD / GATE + tempo-synced Note Length; cleanly shapes self-oscillation!) */
         int self_enveloped = mch_is_lxr(r->cur_mch) || (r->cur_mch == MCH_SAMPLE) ||
                              r->cur_mch == MCH_PL_BD || r->cur_mch == MCH_PL_SD ||
                              r->cur_mch == MCH_PL_HH;
@@ -1155,52 +1171,6 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             r->env_hold_left = hleft;
             r->gate_samples_left = gleft;
             r->viz_env_amp = ea;
-        }
-
-        /* Advance dedicated Filter Envelope (block-rate + live telemetry) */
-        {
-            float ef = r->env_flt;
-            uint32_t j;
-            for (j = 0u; j < n; j += 8u) ef *= r->env_flt_mul;
-            if (ef < 0.0005f) ef = 0.0f;
-            r->env_flt = ef;
-            r->viz_env_flt = ef;
-        }
-
-        /* Resolve BARK parameters (pre/post filter routing support) */
-        uint8_t bmode = c->bark_mode;
-        float b_lvl  = (float)LK_U8(lk, PL_BARK_LVL, bark_level) * 0.01f;
-        float b_bias = (float)LK_U8(lk, PL_BARK_BIAS, bark_bias) * 0.01f;
-        float b_tone = (float)LK_U8(lk, PL_BARK_TONE, bark_tone) * 0.01f;
-        float b_rm   = (float)((lk->mask & (1u << PL_BARK_RM)) ? lk->bark_rm : c->bark_rm_mix) * 0.01f;
-        int bark_on  = (bmode != BARK_BYPASS) || (b_rm > 0.005f);
-        int bark_pre = (c->bark_flags & 1u) != 0u;
-
-        if (bark_on && bark_pre) {
-            PLAT_FAR(bark_process_track)(r, bmode, drv01, b_lvl, b_bias, b_tone, b_rm,
-                                         (float)c->bark_rm_freq * 0.01f, (float)c->bark_rm_wave * 0.01f,
-                                         (c->bark_flags & 2u) != 0u, v_tmp, n);
-        }
-
-        /* 3. Per-track Filter (ZERO-COST BYPASS when wide open; inner loop in zero-wait-state SRAM!) */
-        float flt_env_amt = ((float)LK_U8(lk, PL_FLT_ENV, flt_env) - 50.0f) * 0.016f;
-        float keytrk_off  = ((float)c->flt_keytrk * 0.01f) * ((r->note_f - 60.0f) * (1.0f / 48.0f));
-        int has_fenv = (flt_env_amt > 0.01f || flt_env_amt < -0.01f);
-        int flt_bypass = (c->flt_type == FLT_LP24 || c->flt_type == FLT_LP12) &&
-                         cut01 > 0.96f && res01 < 0.05f && !has_fenv && c->flt_keytrk == 0u;
-        if (!flt_bypass) {
-            float q_damp = 1.95f - res01 * 1.75f;
-            if (q_damp < 0.16f) q_damp = 0.16f;
-            float c_eff = fl_clamp(cut01 + flt_env_amt * r->env_flt + keytrk_off, 0.02f, 0.99f);
-            float hz = 32.0f * fm_exp2f(c_eff * 9.0f);
-            if (hz > 17500.0f) hz = 17500.0f;
-            float fg = hz * (FM_PI / 44100.0f);
-            if (fg > 0.92f) fg = 0.92f;
-            float fq_g = q_damp + fg;
-            float finv1 = 1.0f / (1.0f + fg * fq_g);
-            float f14_g = 1.414f + fg;
-            float finv2 = 1.0f / (1.0f + fg * f14_g);
-            PLAT_FAR(flt_svf_ram)(r, v_tmp, n, c->flt_type, c_eff, fg, fq_g, finv1, f14_g, finv2);
         }
 
         /* 4. Per-track Insert FX: Crescent BARK (Post-Filter default, runs in SRAM!) */

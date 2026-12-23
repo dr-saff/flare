@@ -2835,18 +2835,31 @@ static void draw_screen_tfx(void)
     if (!tfx_page) {
         const char *l0 = (bm == BARK_CRUSH) ? "RATE" : "DRIVE";
         const char *l2 = (bm == BARK_CRUSH) ? "BITS" : ((bm == BARK_DRYAD) ? "FOLD" : "BIAS");
+        int byp = (bm == BARK_BYPASS);
+        uint16_t c0 = knob_col_for(last_trk, PL_DRIVE);
+        uint16_t c1 = knob_col_for(last_trk, PL_BARK_LVL);
+        uint16_t c2 = knob_col_for(last_trk, PL_BARK_BIAS);
+        uint16_t c3 = knob_col_for(last_trk, PL_BARK_TONE);
+        if (byp) {
+            if (c0 == FL_ORANGE) c0 = C_DIM;
+            if (c1 == FL_ORANGE) c1 = C_DIM;
+            if (c2 == FL_ORANGE) c2 = C_DIM;
+            if (c3 == FL_ORANGE) c3 = C_DIM;
+        }
         fmt_u_suf(drv, "%", v0);
         fmt_u_suf(lvl, "%", v1);
         fmt_u_suf(bias, "%", v2);
         if (tone < 45) { str_set(v3, "LP "); fmt_u_suf(tone, "", v3 + 3); }
         else if (tone > 55) { str_set(v3, "HP "); fmt_u_suf(tone, "", v3 + 3); }
         else str_set(v3, "FLAT");
-        draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)drv  * 0.01f, 0, l0,      v0, knob_col_for(last_trk, PL_DRIVE), LD_BARK);
-        draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)lvl  * 0.01f, 0, "LEVEL", v1, knob_col_for(last_trk, PL_BARK_LVL), LD_NONE);
-        draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)bias * 0.01f, 0, l2,      v2, knob_col_for(last_trk, PL_BARK_BIAS), LD_NONE);
-        draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)tone * 0.01f, 1, "TONE",  v3, knob_col_for(last_trk, PL_BARK_TONE), LD_NONE);
+        draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)drv  * 0.01f, 0, l0,      v0, c0, LD_BARK);
+        draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)lvl  * 0.01f, 0, "LEVEL", v1, c1, LD_NONE);
+        draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)bias * 0.01f, 0, l2,      v2, c2, LD_NONE);
+        draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)tone * 0.01f, 1, "TONE",  v3, c3, LD_NONE);
     } else {
         float r_hz = 20.0f * fm_exp2f(((float)c->bark_rm_freq * 0.01f) * 7.6438f);
+        uint16_t c3 = knob_col_for(last_trk, PL_DRIVE);
+        if (bm == BARK_BYPASS && c3 == FL_ORANGE) c3 = C_DIM;
         fmt_u_suf((int32_t)(r_hz + 0.5f), "Hz", v0);
         if (c->bark_rm_wave < 25u) str_set(v1, "SIN");
         else if (c->bark_rm_wave < 75u) str_set(v1, "TRI");
@@ -2856,7 +2869,7 @@ static void draw_screen_tfx(void)
         draw_dial_lfo(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)c->bark_rm_freq * 0.01f, 0, "RM FRQ", v0, FL_ORANGE, LD_NONE);
         draw_dial_lfo(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)c->bark_rm_wave * 0.01f, 0, "RM WAV", v1, FL_ORANGE, LD_NONE);
         draw_dial_lfo(KNOB_COL(2), KNOB_Y, KNOB_RAD, (c->bark_flags & 2u) ? 1.0f : 0.0f, 0, "RM ORD", v2, FL_ORANGE, LD_NONE);
-        draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)drv * 0.01f, 0, "DRIVE", v3, knob_col_for(last_trk, PL_DRIVE), LD_BARK);
+        draw_dial_lfo(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)drv * 0.01f, 0, "DRIVE", v3, c3, LD_BARK);
     }
 }
 
@@ -3199,26 +3212,36 @@ static void draw_screen_fx(void)
 
         /* Compact right viewport (x=66..234): Drive curve (left) + Sidechain comp + GR meter (right) */
         int32_t bcx = 104, bcy = 98;
+        int byp = pat.fx.mst_bypass != 0u;
         cv_line(68, bcy, 140, bcy, C_LINE);
         cv_line(bcx, 60, bcx, 136, C_LINE);
-        float drv01 = (float)dv * 0.01f;
+        float drv01 = byp ? 0.0f : (float)dv * 0.01f;
         float gain = 1.0f + drv01 * drv01 * 4.5f;
         {
             int32_t px = 68, py = 132;
+            uint16_t c_drv = byp ? C_DIM : FL_ORANGE;
             for (i = 0; i <= 24; i++) {
                 float x = -1.0f + 2.0f * (float)i / 24.0f;
-                float s = x * gain;
-                float y = (s > 3.0f ? 1.0f : (s < -3.0f ? -1.0f : s * (27.0f + s * s) / (27.0f + 9.0f * s * s)));
+                float y;
+                if (byp) {
+                    y = x;
+                } else {
+                    float s = x * gain;
+                    y = (s > 3.0f ? 1.0f : (s < -3.0f ? -1.0f : s * (27.0f + s * s) / (27.0f + 9.0f * s * s)));
+                }
                 int32_t sx = bcx + (int32_t)(x * 34.0f);
                 int32_t sy = bcy - (int32_t)(y * 34.0f);
-                if (i > 0) cv_line(px, py, sx, sy, FL_ORANGE);
+                if (i > 0) cv_line(px, py, sx, sy, c_drv);
                 px = sx; py = sy;
             }
             float op = g_fviz.mst_in_peak > 0.05f ? g_fviz.mst_in_peak : 0.45f;
             if (op > 1.0f) op = 1.0f;
-            float s = op * gain;
-            float oy = s * (27.0f + s * s) / (27.0f + 9.0f * s * s);
-            cv_rect(bcx + (int32_t)(op * 34.0f) - 2, bcy - (int32_t)(oy * 34.0f) - 2, 5, 5, FL_YELLOW);
+            float oy = op;
+            if (!byp) {
+                float s = op * gain;
+                oy = s * (27.0f + s * s) / (27.0f + 9.0f * s * s);
+            }
+            cv_rect(bcx + (int32_t)(op * 34.0f) - 2, bcy - (int32_t)(oy * 34.0f) - 2, 5, 5, byp ? C_DIM : FL_YELLOW);
         }
         int32_t rx0 = 150, ry0 = 60, rs = 68;
         cv_line(rx0, ry0 + rs, rx0 + rs, ry0, C_DIM);
@@ -3226,24 +3249,36 @@ static void draw_screen_fx(void)
         int32_t kx = rx0 + (int32_t)(kpos * (float)rs);
         int32_t ky = ry0 + rs - (int32_t)(kpos * (float)rs);
         int32_t ey = ky - (int32_t)((1.0f - kpos) * (float)rs * 0.22f);
-        cv_line(rx0, ry0 + rs, kx, ky, FL_ORANGE);
-        cv_line(kx, ky, rx0 + rs, ey, FL_YELLOW);
-        cv_rect(kx - 2, ky - 2, 5, 5, FL_WHITE);
+        if (!byp) {
+            cv_line(rx0, ry0 + rs, kx, ky, FL_ORANGE);
+            cv_line(kx, ky, rx0 + rs, ey, FL_YELLOW);
+            cv_rect(kx - 2, ky - 2, 5, 5, FL_WHITE);
+        }
         outline(224, 60, 8, 68, C_DIM);
-        {
+        if (!byp) {
             int32_t grh = (int32_t)(g_fviz.gr_norm * 64.0f);
             if (grh > 64) grh = 64;
             if (grh > 0) cv_rect(226, 62, 4, grh, FL_YELLOW);
         }
 
+        uint16_t c0 = knob_col_for(BUS_MASTER, PL_MST_DRIVE);
+        uint16_t c1 = knob_col_for(BUS_MASTER, PL_MST_THRESH);
+        uint16_t c2 = knob_col_for(BUS_MASTER, PL_MST_REL);
+        uint16_t c3 = knob_col_for(BUS_MASTER, PL_MST_MIX);
+        if (byp) {
+            if (c0 == FL_ORANGE) c0 = C_DIM;
+            if (c1 == FL_ORANGE) c1 = C_DIM;
+            if (c2 == FL_ORANGE) c2 = C_DIM;
+            if (c3 == FL_ORANGE) c3 = C_DIM;
+        }
         fmt_u_suf(dv, "%", v[0]);
         fmt_signed(-(thr * 36 / 100), "dB", v[1]);
         fmt_u_suf(25 + rl * 4, "ms", v[2]);
         fmt_u_suf(mx, "%", v[3]);
-        draw_dial(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)dv  * 0.01f, 0, "DRIVE",  v[0], knob_col_for(BUS_MASTER, PL_MST_DRIVE));
-        draw_dial(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)thr * 0.01f, 0, "THRESH", v[1], knob_col_for(BUS_MASTER, PL_MST_THRESH));
-        draw_dial(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)rl  * 0.01f, 0, "REL",    v[2], knob_col_for(BUS_MASTER, PL_MST_REL));
-        draw_dial(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)mx  * 0.01f, 0, "MIX",    v[3], knob_col_for(BUS_MASTER, PL_MST_MIX));
+        draw_dial(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)dv  * 0.01f, 0, "DRIVE",  v[0], c0);
+        draw_dial(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)thr * 0.01f, 0, "THRESH", v[1], c1);
+        draw_dial(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)rl  * 0.01f, 0, "REL",    v[2], c2);
+        draw_dial(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)mx  * 0.01f, 0, "MIX",    v[3], c3);
         return;
     }
 
@@ -4015,6 +4050,13 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "nlen0"))       { *got = (int)pat.trk[0].note_len; return 1; }
     if (fl_str_eq(what, "swarmz_mod"))  { *got = (int)pat.trk[7].sub; return 1; }
     if (fl_str_eq(what, "bark_mode0"))  { *got = (int)pat.trk[0].bark_mode; return 1; }
+    if (fl_str_eq(what, "bark_byp_unity")) {
+        float y0 = fl_bark_shape(BARK_BYPASS, 0.42f, 1.0f, 1.0f);
+        float y1 = fl_bark_shape(N_BARK, 0.42f, 1.0f, 1.0f);
+        int od = fl_bark_overdriven(BARK_BYPASS, 0.9f, 1.0f, 1.0f) || fl_bark_overdriven(N_BARK, 0.9f, 1.0f, 1.0f);
+        *got = (fm_fabsf(y0 - 0.42f) < 1e-5f && fm_fabsf(y1 - 0.42f) < 1e-5f && !od) ? 1 : 0;
+        return 1;
+    }
     if (fl_str_eq(what, "glide6"))      { *got = (int)pat.trk[6].glide; return 1; }
     if (fl_str_eq(what, "legato6"))     { *got = (g_vviz.legato_cnt[6] > 0u) ? 1 : 0; return 1; }
     if (fl_str_eq(what, "keytrk6"))     { *got = (int)pat.trk[6].flt_keytrk; return 1; }

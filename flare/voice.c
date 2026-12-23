@@ -728,7 +728,7 @@ static inline __attribute__((always_inline)) float bark_fdrv_apply(float x, cons
 
 float fl_bark_shape(uint8_t mode, float x, float k0, float k2)
 {
-    if (mode == BARK_BYPASS) return fl_clamp(x, -1.0f, 1.0f);
+    if (mode == BARK_BYPASS || mode >= N_BARK) return fl_clamp(x, -1.0f, 1.0f);
     if (mode == BARK_TUBE || mode == BARK_FUZZ) {
         bark_fdrv_t c;
         bark_fdrv_setup(mode, k0, k2, &c);
@@ -765,7 +765,7 @@ float fl_bark_shape(uint8_t mode, float x, float k0, float k2)
 int fl_bark_overdriven(uint8_t mode, float x, float k0, float k2)
 {
     float ax = fm_fabsf(x);
-    if (mode == BARK_BYPASS) return 0;
+    if (mode == BARK_BYPASS || mode >= N_BARK) return 0;
     if (mode == BARK_CRUSH) return k0 >= 0.02f || k2 >= 0.02f;
     {
         float d = bark_drive_gain(mode, k0);
@@ -811,7 +811,7 @@ static PLAT_RAM_CODE __attribute__((noinline)) void bark_process_track(trk_rt_t 
         r->rm_ph = ph;
     }
 
-    if (mode != BARK_BYPASS) {
+    if (mode != BARK_BYPASS && mode < N_BARK) {
         int do_hp = (tone > 0.55f);
         int do_lp = (tone < 0.45f);
         float tone_a = 0.0f;
@@ -1277,7 +1277,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         }
 
         /* Resolve BARK parameters (pre/post filter routing support) */
-        uint8_t bmode = c->bark_mode;
+        uint8_t bmode = c->bark_mode < N_BARK ? c->bark_mode : BARK_BYPASS;
         float b_lvl  = (float)LK_U8(lk, PL_BARK_LVL, bark_level) * 0.01f;
         float b_bias = (float)LK_U8(lk, PL_BARK_BIAS, bark_bias) * 0.01f;
         float b_tone = (float)LK_U8(lk, PL_BARK_TONE, bark_tone) * 0.01f;

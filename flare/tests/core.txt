@@ -174,6 +174,7 @@ shot flare_bark_tube.png
 turn PRESET -6
 wait 40
 expect bark_mode0 3
+expect bark_byp_unity 1
 wait 1050
 expect hot_list 0
 shot flare_bark.png

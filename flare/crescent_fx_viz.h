@@ -986,7 +986,7 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_bark_fl(uint8_t dt, fl
     const int32_t bx0 = FX_VIZ_X0, by0 = cy - bh / 2;
     const int32_t bcx = bx0 + bw / 2, bcy = cy, bhalf = bw / 2 - 4;
     const int32_t wx0 = bx0 + bw + 10, wx1 = FX_VIZ_X1, ww = wx1 - wx0, wh = bh / 2 - 2;
-    float mix = (dt == BARK_BYPASS) ? 0.0f : 1.0f;
+    float mix = (dt == BARK_BYPASS || dt >= N_BARK) ? 0.0f : 1.0f;
     float phase, amp;
     int32_t i, px = 0, py = 0, rail;
 
@@ -1021,10 +1021,10 @@ static APP_MINSIZE __attribute__((noinline)) void draw_fx_bark_fl(uint8_t dt, fl
         if (live_in > 0.015f) fx_pset(sx, sy, CR_WHITE);
     }
 
-    /* Right: zero line + dashed LEVEL ceiling rails */
+    /* Right: zero line + dashed LEVEL ceiling rails (only when BARK distortion is active) */
     fxv_line(wx0, cy, wx1, cy, C_LINE);
     rail = pv_irnd(level * (float)wh);
-    if (rail > 1) {
+    if (mix > 0.05f && rail > 1) {
         for (i = wx0; i <= wx1; i += 6) {
             int32_t j;
             for (j = 0; j < 3 && i + j <= wx1; j++) {

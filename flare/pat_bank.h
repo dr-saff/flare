@@ -127,6 +127,27 @@ static int pat_unpack_from_buf(const uint8_t *src, uint32_t len, pattern_t *p)
         memcpy(p->trk, b->trk, sizeof(p->trk));
         p->fx = b->fx;
         memcpy(p->bus_len, b->bus_len, sizeof(p->bus_len));
+        for (l = 0; l < N_TRACKS; l++) {
+            track_cfg_t *t = &p->trk[l];
+            if (t->machine >= N_MCH)       t->machine   = MCH_SAMPLE;
+            if (t->env_mode >= N_EMODE)    t->env_mode  = EMODE_AD;
+            if (t->flt_type >= N_FLT)      t->flt_type  = FLT_LP24;
+            if (t->bark_mode >= N_BARK)    t->bark_mode = BARK_BYPASS;
+            if (t->lfo_wave >= N_LW)       t->lfo_wave  = LW_TRI;
+            if (t->lfo_dest >= N_LDEST)    t->lfo_dest  = LD_NONE;
+            if (t->lfo_mode >= N_LMODE)    t->lfo_mode  = LMODE_FREE;
+            if (t->seq_mode >= N_SEQM)     t->seq_mode  = SEQM_STEP;
+            if (t->clk_div >= N_DIV)       t->clk_div   = DIV_1_1;
+            if (t->note_len >= N_NLEN)     t->note_len  = 0u;
+            if (t->seq_len < 1u || t->seq_len > MAX_STEPS) t->seq_len = 16u;
+        }
+        if (p->fx.fx1_algo >= N_FXA)       p->fx.fx1_algo     = FXA_TAPE_DLY;
+        if (p->fx.fx2_algo >= N_FXB)       p->fx.fx2_algo     = FXB_HALL;
+        if (p->fx.mst_drv_type >= N_MDRV)  p->fx.mst_drv_type = MDRV_WARM;
+        if (p->fx.mst_sc_src >= N_SC)      p->fx.mst_sc_src   = SC_OFF;
+        for (l = 0; l < 3; l++) {
+            if (p->bus_len[l] < 1u || p->bus_len[l] > MAX_STEPS) p->bus_len[l] = 16u;
+        }
         for (l = 0; l < N_BUS; l++) {
             for (s = 0; s < (int)MAX_STEPS; s++) {
                 p->steps[l][s].flags = 0;

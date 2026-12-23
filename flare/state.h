@@ -702,6 +702,10 @@ static inline void flare_load_init(pattern_t *p)
     int i, s;
     flare_load_factory(p, 0);
     memcpy(p->name, "INIT PATCH", 11);
+    for (i = 0; i < N_TRACKS; i++) {
+        p->trk[i].send_a = 0;
+        p->trk[i].send_b = 0;
+    }
     memset(p->steps, 0, sizeof(p->steps));
     plock_clear_all(p);
     for (i = 0; i < N_BUS; i++) {

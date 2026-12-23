@@ -20,6 +20,57 @@
 /* Shared store / backup scratch buffer (app.h APP_STORE_BUF / APP_BACKUP_BUF) */
 uint8_t flare_store_buf[4096];
 
+/* Smooth anti-pop fade-out / mute hold / fade-in around NOR 4 KiB sector erases & flash saves (exact Crescent).
+ * app_render() ramps down over ~5.8 ms and waits 24 ms (4 blocks with audio_ahead) before flash stalls XIP,
+ * then ramps smoothly back up over ~11.6 ms afterward. Refcounted so compound saves dip once cleanly. */
+static volatile uint8_t  flash_mute_req;
+static volatile uint8_t  flash_audio_live;
+static volatile uint32_t audio_block_seq;
+static uint8_t           flash_mute_depth;
+static float             flash_mute_gain = 1.0f;
+
+static void flash_mute_begin(void)
+{
+    if (flash_mute_depth++ == 0u) {
+        flash_mute_req = 1u;
+#if !defined(PLAT_HOST) && !defined(PLAT_WEB)
+        if (flash_audio_live) {
+            uint32_t t0 = plat_ms();
+            while (plat_ms() - t0 < 24u) { }
+        }
+#endif
+    }
+}
+
+static void flash_mute_end(void)
+{
+    if (flash_mute_depth > 0u && --flash_mute_depth == 0u) {
+        flash_mute_req = 0u;
+    }
+}
+
+/* Pace 256-byte NOR page programs onto the post-render idle window of each 5.8 ms audio block
+ * when audio is unmuted, so empty-slot saves complete with zero dropout or glitch. */
+static int flash_write_paced(uint32_t off, const void *src, uint32_t n)
+{
+    const uint8_t *p = (const uint8_t *)src;
+    while (n) {
+        uint32_t chunk = 256u - (off & 0xFFu);
+        if (chunk > n) chunk = n;
+#if !defined(PLAT_HOST) && !defined(PLAT_WEB)
+        if (flash_audio_live && !flash_mute_req) {
+            uint32_t s = audio_block_seq, t0 = plat_ms();
+            while (audio_block_seq == s && (plat_ms() - t0) < 12u) { }
+        }
+#endif
+        if (plat_data_write(off, p, chunk) != 0) return -1;
+        off += chunk;
+        p += chunk;
+        n -= chunk;
+    }
+    return 0;
+}
+
 #include "pat_bank.h"
 
 /* Physical FM-1 key maps: 16 white keys (steps 1..16) and 11 black keys (T1..T8, FX1, FX2, MASTER) */
@@ -289,7 +340,9 @@ static void save_glo_to_flash(void)
     glo_save_t gs;
     gs.magic = GLO_MAGIC;
     gs.glo = glo;
+    flash_mute_begin();
     (void)plat_store_save(OBJ_GLO, &gs, (uint32_t)sizeof(gs));
+    flash_mute_end();
 }
 
 static int save_working_to_flash(int silent)
@@ -297,7 +350,7 @@ static int save_working_to_flash(int silent)
     state_hdr_t *h = (state_hdr_t *)(void *)flare_store_buf;
     uint32_t off = (uint32_t)sizeof(state_hdr_t);
     uint16_t ns = 0u, nl = 0u;
-    int l, s;
+    int l, s, rc;
     uint32_t i;
     h->magic = STATE_MAGIC;
     h->pat_slot = active_pat_slot;
@@ -331,8 +384,11 @@ static int save_working_to_flash(int silent)
     if (backup_hold) return -1;
     h->n_steps_packed = ns;
     h->n_locks_packed = nl;
+    flash_mute_begin();
     save_glo_to_flash();
-    if (plat_store_save(OBJ_STATE, flare_store_buf, off) == 0) {
+    rc = plat_store_save(OBJ_STATE, flare_store_buf, off);
+    flash_mute_end();
+    if (rc == 0) {
         dirty = 0u;
         if (!silent) show_toast("SAVED");
         return 0;
@@ -763,20 +819,32 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     fx_bpm_snap[fx_cur] = glo.tempo_bpm;
     fx_n_snap[fx_cur]   = n;
 
-    /* 6. Commit previous block's completed FX + Master output to I2S/USB DMA */
+    /* 6. Commit previous block's completed FX + Master output to I2S/USB DMA (with smooth anti-pop flash ramp) */
+    flash_audio_live = 1u;
     if (prev_valid) {
+        float mg = flash_mute_gain;
+        float mstep = flash_mute_req ? -(1.0f / 256.0f) : (mg < 1.0f ? (1.0f / 512.0f) : 0.0f);
         for (i = 0; i < n; i++) {
-            float l = buf_out_l[prev][i] * gain;
-            float r = buf_out_r[prev][i] * gain;
+            float g = gain;
+            if (mstep != 0.0f) {
+                mg = fm_clampf(mg + mstep, 0.0f, 1.0f);
+                g *= mg;
+            } else if (mg < 1.0f) {
+                g *= mg;
+            }
+            float l = buf_out_l[prev][i] * g;
+            float r = buf_out_r[prev][i] * g;
             if (!(l == l)) { l = 0.0f; dbg_nan_cnt++; } else if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
             if (!(r == r)) { r = 0.0f; dbg_nan_cnt++; } else if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
             lr[2 * i]     = (int32_t)(l * 8000000.0f);
             lr[2 * i + 1] = (int32_t)(r * 8000000.0f);
         }
+        flash_mute_gain = mg;
     } else {
         for (i = 0; i < n; i++) { lr[2 * i] = 0; lr[2 * i + 1] = 0; }
     }
     fx_cur ^= 1u;
+    audio_block_seq++;
 
     /* Per-core Performance telemetry for GLO PERF strip (fast-attack FX load for instant Core 2 balancing!) */
     {
@@ -1054,7 +1122,9 @@ static void preset_screen_save_btn(uint32_t now)
     if (preset_renaming) {
         if (preset_cursor >= 1u && preset_cursor <= PAT_BANK_COUNT) {
             uint8_t idx0 = (uint8_t)(preset_cursor - 1u);
-            if (pat_bank_rename(idx0, preset_ren_buf) == 0) {
+            flash_mute_begin();
+            int rc = pat_bank_rename(idx0, preset_ren_buf);
+            if (rc == 0) {
                 pat_slot_hdr_t h;
                 if (pat_bank_read_hdr(idx0, &h)) {
                     if (active_pat_slot == preset_cursor) {
@@ -1068,6 +1138,7 @@ static void preset_screen_save_btn(uint32_t now)
             } else {
                 show_toast("RENAME ERR");
             }
+            flash_mute_end();
         }
         preset_renaming = 0u;
         return;
@@ -1084,19 +1155,24 @@ static void preset_screen_save_btn(uint32_t now)
         preset_fmt_num(nbuf, preset_cursor);
         if (preset_confirm == 2u) {
             preset_confirm = 0u;
-            if (pat_bank_clear(idx0) == 0) {
+            flash_mute_begin();
+            int rc = pat_bank_clear(idx0);
+            if (rc == 0) {
                 if (glo.def_slot == preset_cursor) { glo.def_slot = 0u; save_glo_to_flash(); }
                 if (active_pat_slot == preset_cursor) active_pat_slot = 0u;
                 str_set(msg, "CLEARED "); str_append(msg, nbuf); show_toast(msg);
             } else {
                 show_toast("CLEAR ERR");
             }
+            flash_mute_end();
             return;
         }
         if (preset_confirm == 1u || !occ) {
             const char *keep_name = (occ && h.name[0]) ? h.name : pat.name;
             preset_confirm = 0u;
-            if (pat_bank_store(idx0, &pat, keep_name) == 0) {
+            flash_mute_begin();
+            int rc = pat_bank_store(idx0, &pat, keep_name);
+            if (rc == 0) {
                 active_pat_slot = preset_cursor;
                 if (pat_bank_read_hdr(idx0, &h)) memcpy(pat.name, h.name, sizeof(pat.name));
                 (void)save_working_to_flash(1);
@@ -1104,6 +1180,7 @@ static void preset_screen_save_btn(uint32_t now)
             } else {
                 show_toast("STORE ERR");
             }
+            flash_mute_end();
             return;
         }
         /* Occupied slot: require confirmation press (exact Crescent!) */

@@ -189,14 +189,29 @@ static int pat_bank_read_hdr(uint8_t idx0, pat_slot_hdr_t *out)
     return 1;
 }
 
+static int pat_slot_is_erased(uint32_t addr, uint32_t len)
+{
+    const uint8_t *p = plat_data(addr);
+    uint32_t i;
+    if (!p) return 0;
+    for (i = 0; i < len; i++) if (p[i] != 0xFFu) return 0;
+    return 1;
+}
+
 static int pat_bank_store(uint8_t idx0, const pattern_t *p, const char *name_override)
 {
     if (idx0 >= PAT_BANK_COUNT) return -1;
     uint32_t len = pat_pack_to_buf(flare_store_buf, PAT_SLOT_MAX, p, name_override);
     if (len == 0u || len > PAT_SLOT_MAX) return -1;
     uint32_t addr = pat_slot_addr(idx0);
-    if (plat_data_erase(addr) != 0) return -1;
-    if (plat_data_write(addr, flare_store_buf, len) != 0) return -1;
+    int need_erase = !pat_slot_is_erased(addr, len);
+    if (need_erase) {
+        flash_mute_begin();
+        if (plat_data_erase(addr) != 0) { flash_mute_end(); return -1; }
+    }
+    int rc = flash_write_paced(addr, flare_store_buf, len);
+    if (need_erase) flash_mute_end();
+    if (rc != 0) return -1;
     memcpy(&pat_hdr_cache[idx0], flare_store_buf, sizeof(pat_slot_hdr_t));
     pat_hdr_cache[idx0].name[PAT_NAME_MAX] = 0;
     pat_hdr_occ[idx0] = 1u;
@@ -215,7 +230,10 @@ static int pat_bank_load(uint8_t idx0, pattern_t *p)
 static int pat_bank_clear(uint8_t idx0)
 {
     if (idx0 >= PAT_BANK_COUNT) return -1;
-    if (plat_data_erase(pat_slot_addr(idx0)) != 0) return -1;
+    flash_mute_begin();
+    int rc = plat_data_erase(pat_slot_addr(idx0));
+    flash_mute_end();
+    if (rc != 0) return -1;
     memset(&pat_hdr_cache[idx0], 0, sizeof(pat_hdr_cache[idx0]));
     pat_hdr_occ[idx0] = 0u;
     return 0;
@@ -237,8 +255,11 @@ static int pat_bank_rename(uint8_t idx0, const char *new_name)
     }
     b->hdr.crc32 = pat_crc32(flare_store_buf + 8u, (uint32_t)b->hdr.total_len - 8u);
     uint32_t addr = pat_slot_addr(idx0);
-    if (plat_data_erase(addr) != 0) return -1;
-    if (plat_data_write(addr, flare_store_buf, b->hdr.total_len) != 0) return -1;
+    flash_mute_begin();
+    if (plat_data_erase(addr) != 0) { flash_mute_end(); return -1; }
+    int rc = flash_write_paced(addr, flare_store_buf, b->hdr.total_len);
+    flash_mute_end();
+    if (rc != 0) return -1;
     pat_hdr_cache[idx0] = b->hdr;
     pat_hdr_cache[idx0].name[PAT_NAME_MAX] = 0;
     pat_hdr_occ[idx0] = 1u;

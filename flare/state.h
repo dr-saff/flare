@@ -2,6 +2,7 @@
  * Copyright (C) 2026 the Flare project */
 #pragma once
 #include <stdint.h>
+#include "fastmath.h"
 #ifdef PLAT_HOST
 #include <string.h>
 #else
@@ -187,36 +188,145 @@ static const char *const BARK_NAMES[N_BARK] = {
     "BYPASS", "CRUSH", "DRYAD", "FOLD", "FUZZ", "HARD", "S-CURVE", "SHRED", "TRI", "TUBE"
 };
 
-/* LFO waves & modes */
-enum { LW_EXP = 0, LW_RAMP, LW_SH, LW_SAW, LW_SIN, LW_SQR, LW_TRI, N_LW };
-static const char *const LW_NAMES[N_LW] = { "EXP", "RAMP", "S&H", "SAW", "SIN", "SQR", "TRI" };
+/* LFO shapes (exact Crescent 5-shape alphabetical menu: ASR, SQUARE, STEPS, TRIANGLE, WARBLY) */
+enum { LW_ASR = 0, LW_SQR, LW_STEPS, LW_TRI, LW_WARBLY, N_LW };
+static const char *const LW_NAMES[N_LW] = { "ASR", "SQUARE", "STEPS", "TRIANGLE", "WARBLY" };
 
-enum { LMODE_FREE = 0, LMODE_HOLD, LMODE_ONE, LMODE_TRIG, N_LMODE };
-static const char *const LMODE_NAMES[N_LMODE] = { "FREE", "HOLD", "ONE", "TRIG" };
+/* LFO trigger / reset modes (exact Crescent 5 modes, alphabetical & grouped FREE* -> NOTE*) */
+enum { LMODE_FREE = 0, LMODE_FREE_LEG, LMODE_FREE_RST, LMODE_NOTE, LMODE_NOTE_LEG, N_LMODE };
+static const char *const LMODE_NAMES[N_LMODE] = { "FREE", "FREE LEG", "FREE RST", "NOTE", "NOTE LEG" };
 
-/* LFO destinations (alphabetical after NONE, Crescent-style GROUP: PARAM labels) */
+static inline int lfo_is_oneshot(uint8_t m) { return m == LMODE_NOTE || m == LMODE_NOTE_LEG; }
+static inline int lfo_is_legato_mode(uint8_t m) { return m == LMODE_NOTE_LEG || m == LMODE_FREE_LEG; }
+
+/* Exact Crescent TRIANGLE / SQUARE 16 tempo-synced divisions (slow -> fast) */
+#define N_LFOSYNC 16
+static const char *const LFO_SYNC_NAMES[N_LFOSYNC] = {
+    "8 BAR", "4 BAR", "2 BAR", "1 BAR", "1/2D", "1/2", "1/4D", "1/4",
+    "1/8D", "1/4T", "1/8", "1/16D", "1/8T", "1/16", "1/16T", "1/32"
+};
+static const float LFO_SYNC_QN[N_LFOSYNC] = {
+    32.0f, 16.0f, 8.0f, 4.0f, 3.0f, 2.0f, 1.5f, 1.0f,
+    0.75f, 2.0f / 3.0f, 0.5f, 0.375f, 1.0f / 3.0f, 0.25f, 1.0f / 6.0f, 0.125f
+};
+
+/* Exact Crescent STEPS 7 tempo-synced divisions */
+#define N_LFODIV 7
+static const char *const LFODIV_NAMES[N_LFODIV] = { "1/16", "1/8", "1/4", "1/2", "1 BAR", "2 BAR", "4 BAR" };
+static const float LFODIV_QN[N_LFODIV] = { 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f, 16.0f };
+
+/* Exact Crescent WARBLY hybrid K1 RATE knob (<0.495 synced 4 BAR..1/64, >=0.495 free 15ms..8.0s) */
+#define MOD_SYNC_N 14
+static const char *const MOD_SYNC_NAMES[MOD_SYNC_N] = {
+    "1/64", "1/32", "1/16T", "1/16", "1/8T", "1/16D", "1/8",
+    "1/4T", "1/8D", "1/4", "1/2", "1 BAR", "2 BAR", "4 BAR"
+};
+static const float MOD_SYNC_QN[MOD_SYNC_N] = {
+    0.0625f, 0.125f, 1.0f / 6.0f, 0.25f, 1.0f / 3.0f, 0.375f, 0.5f,
+    2.0f / 3.0f, 0.75f, 1.0f, 2.0f, 4.0f, 8.0f, 16.0f
+};
+static inline int fl_mod_hybrid_sync_idx(float k01)
+{
+    float u = k01 * (1.0f / 0.49f);
+    if (u < 0.0f) u = 0.0f; else if (u > 1.0f) u = 1.0f;
+    int i = (int)((1.0f - u) * (float)(MOD_SYNC_N - 1) + 0.5f);
+    return i < 0 ? 0 : (i >= MOD_SYNC_N ? MOD_SYNC_N - 1 : i);
+}
+static inline float fl_mod_hybrid_period_s(float k01, float bpm)
+{
+    if (bpm < 20.0f) bpm = 120.0f;
+    if (k01 < 0.495f) return MOD_SYNC_QN[fl_mod_hybrid_sync_idx(k01)] * (60.0f / bpm);
+    float u = (k01 - 0.50f) * 2.0f;
+    if (u < 0.0f) u = 0.0f; else if (u > 1.0f) u = 1.0f;
+    return 0.015f * fm_exp2f(u * 9.058894f);
+}
+static inline float fl_lfo_asr_time_s(uint8_t v, int allow_zero)
+{
+    if (allow_zero && v == 0u) return 0.0f;
+    float u = (float)v * 0.01f;
+    if (u < 0.0f) u = 0.0f; else if (u > 1.0f) u = 1.0f;
+    return 0.010f * fm_exp2f(u * 8.643856f); /* 10 ms .. 4.00 s */
+}
+static inline float fl_lfo_fade_time_s(float f_bipolar)
+{
+    float a = f_bipolar < 0.0f ? -f_bipolar : f_bipolar;
+    return 0.010f * fm_exp2f(a * 8.643856f); /* 10 ms .. 4.00 s */
+}
+static inline float fl_lfo_pitch_depth_st(float d01)
+{
+    /* Exact Crescent fine cents around 0 (5c, 12c, 25c, 50c, 1st .. 12st .. 24st) */
+    static const float K[6] = { 0.0f, 0.05f, 0.12f, 0.25f, 0.50f, 1.00f };
+    float d = d01 < 0.0f ? 0.0f : (d01 > 1.0f ? 1.0f : d01);
+    if (d <= 0.05f) {
+        float u = d * 100.0f; /* 1% clicks 0..5 -> 0..1.00 st */
+        int idx = (int)u;
+        if (idx >= 5) return 1.0f;
+        return K[idx] + (K[idx + 1] - K[idx]) * (u - (float)idx);
+    }
+    if (d <= 0.50f) return 1.0f + (d - 0.05f) * (11.0f / 0.45f);
+    return 12.0f + (d - 0.50f) * 24.0f;
+}
+
+/* LFO destinations (strictly alphabetical after NONE, mirroring Crescent's full GROUP PARAM matrix) */
 enum {
     LD_NONE = 0,
-    LD_BARK,
-    LD_K1,
-    LD_K2,
-    LD_K3,
-    LD_K4,
-    LD_DECAY,
-    LD_CUTOFF,
-    LD_RESO,
-    LD_LEVEL,
-    LD_PAN,
-    LD_SEND_A,
-    LD_SEND_B,
-    LD_PITCH,
+    LD_BARK_BIAS,
+    LD_BARK_DRV,
+    LD_BARK_LVL,
+    LD_BARK_RM,
+    LD_BARK_TONE,
+    LD_ENV_ATK,
+    LD_ENV_CRV,
+    LD_ENV_DEC,
+    LD_ENV_HOLD,
+    LD_FLT_CUT,
+    LD_FLT_DEC,
+    LD_FLT_ENV,
+    LD_FLT_GLD,
+    LD_FLT_KEY,
+    LD_FLT_RES,
+    LD_FX1_K1,
+    LD_FX1_K2,
+    LD_FX1_K3,
+    LD_FX1_K4,
+    LD_FX1_KA,
+    LD_FX1_RET,
+    LD_FX2_DEC,
+    LD_FX2_DIF,
+    LD_FX2_HI,
+    LD_FX2_LO,
+    LD_FX2_RET,
+    LD_FX2_WID,
+    LD_MIX_LVL,
+    LD_MIX_PAN,
+    LD_MIX_SA,
+    LD_MIX_SB,
+    LD_MST_DRV,
+    LD_MST_MIX,
+    LD_MST_THR,
+    LD_OSC_K1,
+    LD_OSC_K2,
+    LD_OSC_K3,
+    LD_OSC_K4,
+    LD_OSC_KA,
+    LD_OSC_PITCH,
     N_LDEST
 };
 static const char *const LDEST_NAMES[N_LDEST] = {
-    "NONE", "BARK", "EDIT K1", "EDIT K2", "EDIT K3", "EDIT K4",
-    "ENV DEC", "FLT CUT", "FLT RES", "MIX LVL", "MIX PAN",
-    "MIX SA", "MIX SB", "PITCH"
+    "NONE",
+    "BARK BIAS", "BARK DRV", "BARK LVL", "BARK RM", "BARK TONE",
+    "ENV ATK", "ENV CRV", "ENV DEC", "ENV HOLD",
+    "FLT CUT", "FLT DEC", "FLT ENV", "FLT GLD", "FLT KEY", "FLT RES",
+    "FX1 K1", "FX1 K2", "FX1 K3", "FX1 K4", "FX1 KA", "FX1 RET",
+    "FX2 DEC", "FX2 DIF", "FX2 HI", "FX2 LO", "FX2 RET", "FX2 WID",
+    "MIX LVL", "MIX PAN", "MIX SA", "MIX SB",
+    "MST DRV", "MST MIX", "MST THR",
+    "OSC K1", "OSC K2", "OSC K3", "OSC K4", "OSC KA", "OSC PITCH"
 };
+static inline int ldest_is_bus(uint8_t d)
+{
+    return (d >= LD_FX1_K1 && d <= LD_FX2_WID) || (d >= LD_MST_DRV && d <= LD_MST_THR);
+}
 
 /* Sequencer modes (strictly alphabetical; foundation for EUCLID / STEP / TURING) */
 enum { SEQM_EUCLID = 0, SEQM_STEP, N_SEQM };
@@ -380,14 +490,22 @@ typedef struct {
     uint8_t bark_rm_freq;/* 0..100 (Bark P2 RM frequency) */
     uint8_t bark_rm_wave;/* 0..100 (Bark P2 RM wave) */
     uint8_t bark_flags;  /* bit0: Pre-Filter, bit1: RM Post-Dist */
-    /* Per-track LFO */
-    uint8_t lfo_wave;    /* LW_* */
-    uint8_t lfo_dest;    /* LD_* */
-    uint8_t lfo_rate;    /* 0..100 (or sync div when lfo_sync=1) */
-    int8_t  lfo_depth;   /* -100..+100 */
-    uint8_t lfo_mode;    /* LMODE_* */
-    uint8_t lfo_sync;    /* 0=FREE Hz, 1=TEMPO SYNC */
-    uint8_t lfo_phase;   /* 0..100 start phase */
+    /* Per-track Crescent LFO (ASR, SQUARE, STEPS, TRIANGLE, WARBLY) */
+    uint8_t lfo_wave;       /* LW_* */
+    uint8_t lfo_dest;       /* LD_* */
+    uint8_t lfo_rate;       /* 0..100 (TRI/SQR Hz or sync div, WARBLY hybrid, STEPS div) */
+    int8_t  lfo_depth;      /* -100..+100 (WARBLY: 0..100 SPREAD) */
+    uint8_t lfo_mode;       /* LMODE_* (5 Crescent modes) */
+    uint8_t lfo_sync;       /* 0=HZ, 1=SYNC (TRI/SQR) */
+    int8_t  lfo_fade;       /* -100..+100 (0=OFF, +=FADE IN, -=FADE OUT) */
+    uint8_t lfo_asr_a;      /* 0..100 -> 10ms..4.0s */
+    uint8_t lfo_asr_s;      /* 0..100 -> 0ms..4.0s */
+    uint8_t lfo_asr_r;      /* 0..100 -> 10ms..4.0s */
+    uint8_t lfo_mb_len;     /* WARBLY length 1..64 */
+    uint8_t lfo_mb_dv;      /* WARBLY Deja Vu 0..100 (46..54 = LOCK) */
+    uint8_t lfo_mb_bias;    /* WARBLY bias 0..100 (50 = center) */
+    uint8_t lfo_st_len;     /* STEPS length 1..16 */
+    int8_t  lfo_st_val[16]; /* STEPS per-step value -100..+100 */
     /* Mixer & Sequencer */
     uint8_t level;       /* 0..100 */
     int8_t  pan;         /* -50..+50 */
@@ -594,7 +712,20 @@ static inline void track_set_default(track_cfg_t *t, uint8_t mch, uint8_t sub, u
     t->lfo_depth = 50;
     t->lfo_mode = LMODE_FREE;
     t->lfo_sync = 0;
-    t->lfo_phase = 0;
+    t->lfo_fade = 0;
+    t->lfo_asr_a = 30;
+    t->lfo_asr_s = 25;
+    t->lfo_asr_r = 45;
+    t->lfo_mb_len = 8;
+    t->lfo_mb_dv = 50;
+    t->lfo_mb_bias = 50;
+    t->lfo_st_len = 8;
+    {
+        static const int8_t DEF_ST[16] = {
+            0, 40, 80, 40, 0, -40, -80, -40, 20, 60, 100, 60, 20, -20, -60, -20
+        };
+        memcpy(t->lfo_st_val, DEF_ST, 16);
+    }
     t->level = 82;
     t->pan = 0;
     t->seq_mode = SEQM_STEP;

@@ -140,11 +140,14 @@ Every track has its own dedicated Crescent **`BARK`** 2-page distortion & ring-m
 ### LFO — Per-Track Modulator
 ![Flare LFO screen](img/lfo.png)
 
-Each track has an independent LFO with live waveform & moving phase indicator (plus live yellow modulation dots on the modulated target dial):
-- **`PRESET`:** Picks shape alphabetically: **`EXP`**, **`RAMP`**, **`S&H`**, **`SAW`**, **`SIN`**, **`SQR`**, or **`TRI`**.
-- **`SELECT` (`DEST`):** Opens the alphabetical destination picker (`NONE`, `BARK`, `EDIT K1`–`K4`, `ENV DEC`, `FLT CUT`, `FLT RES`, `MIX LVL`, `MIX PAN`, `MIX SA`, `MIX SB`, `PITCH`).
-- **`ALGORITHM` (`SYNC`):** Switches between **`FREE`** rate and tempo-locked **`SYNC`** divisions (`4B`, `2B`, `1B`, `1/2`, `1/4`, `1/8`, `1/16`, `1/32`).
-- **`K1`–`K4`:** `RATE` (P-lockable), `MODE` (`FREE`, `HOLD`, `ONE`, `TRIG`), `PHASE` (`0–100%`), and bipolar `DEPTH` (`-100%..+100%`, P-lockable).
+Each track has an independent Crescent-mirror LFO with live anti-aliased waveform / step / Marbles display and live yellow modulation dots on any modulated dial (including global FX1, FX2, and Master bus targets):
+- **`PRESET`:** Picks shape alphabetically: **`ASR`**, **`SQUARE`**, **`STEPS`**, **`TRIANGLE`**, or **`WARBLY`**.
+- **`SELECT` (`DEST`):** Opens the alphabetical **41-destination** live picker covering `BARK` (`BIAS`, `DRV`, `LVL`, `RM`, `TONE`), `ENV` (`ATK`, `CRV`, `DEC`, `HOLD`), `FLT` (`CUT`, `DEC`, `ENV`, `GLD`, `KEY`, `RES`), `FX1` (`K1`–`K4`, `KA`, `RET`), `FX2` (`DEC`, `DIF`, `HI`, `LO`, `RET`, `WID`), `MIX` (`LVL`, `PAN`, `SA`, `SB`), `MST` (`DRV`, `MIX`, `THR`), and `OSC` (`K1`–`K4`, `KA`, `PITCH` with fine ±5c..±24st stepping). Each row shows the live parameter name for the active machine/effect and dims inactive targets.
+- **`ALGORITHM` + `K1`–`K4` (per shape):**
+  - **`TRIANGLE` / `SQUARE`:** `ALGORITHM` switches **`CLOCK`** (`HZ` free vs `SYNC` `8 BAR..1/32`); `K1` `RATE`, `K2` `MODE` (`FREE`, `FREE LEG`, `FREE RST`, `NOTE`, `NOTE LEG`), `K3` bipolar `FADE` (`IN` / `OFF` / `OUT`), `K4` bipolar `DEPTH`.
+  - **`ASR`:** `ALGORITHM` picks **`TRIG`** mode (`FREE`, `FREE LEG`, `FREE RST`, `NOTE`, `NOTE LEG`); `K1` `ATTACK`, `K2` `SUSTAIN`, `K3` `RELEASE`, `K4` bipolar `DEPTH`.
+  - **`STEPS`:** `ALGORITHM` sets **`LEN`** (`1–16` steps); `K1` `RATE` (`1/16..4 BAR`), `K2` `VALUE` (`-100%..+100%` for selected step), `K3` `STEP` cursor, `K4` bipolar `DEPTH`.
+  - **`WARBLY` (Marbles Turing-loop modulator):** `ALGORITHM` sets loop **`LEN`** (`1–64`); `K1` hybrid `RATE` (synced `4 BAR..1/64` left half, free `15ms..8.0s` right half), `K2` `DEJA VU` (`FRESH` → `LOCK` → `SHUFFLE`), `K3` bipolar `BIAS`, `K4` `SPREAD` (depth / range).
 
 ---
 

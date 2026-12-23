@@ -8,7 +8,7 @@
 #define PAT_BANK_COUNT   16u
 #define PAT_BANK_BASE    0xE5000u  /* PLAT_XDATA1_LO */
 #define PAT_SLOT_MAX     3840u     /* 0x000..0xEFF (< 0xF00 XDATA1 guard!) */
-#define PAT_SLOT_MAGIC   0x36504C46u /* "FLP6" */
+#define PAT_SLOT_MAGIC   0x37504C46u /* "FLP7" */
 #define PAT_NAME_MAX     11u       /* 11 chars + NUL (matches pattern_t.name[12]) */
 
 typedef struct {
@@ -136,6 +136,8 @@ static int pat_unpack_from_buf(const uint8_t *src, uint32_t len, pattern_t *p)
             if (t->lfo_wave >= N_LW)       t->lfo_wave  = LW_TRI;
             if (t->lfo_dest >= N_LDEST)    t->lfo_dest  = LD_NONE;
             if (t->lfo_mode >= N_LMODE)    t->lfo_mode  = LMODE_FREE;
+            if (t->lfo_mb_len < 1u || t->lfo_mb_len > 64u) t->lfo_mb_len = 8u;
+            if (t->lfo_st_len < 1u || t->lfo_st_len > 16u) t->lfo_st_len = 8u;
             if (t->seq_mode >= N_SEQM)     t->seq_mode  = SEQM_STEP;
             if (t->clk_div >= N_DIV)       t->clk_div   = DIV_1_1;
             if (t->note_len >= N_NLEN)     t->note_len  = 0u;

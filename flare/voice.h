@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "state.h"
 #include "sample_bank.h"
+#include "marbles_seq.h"
 
 typedef struct {
     float u;
@@ -40,6 +41,9 @@ void voice_midi_note_on(int trk, const pattern_t *pat, uint8_t midi_note, float 
 void voice_midi_note_off(int trk, uint8_t midi_note);
 void voice_note_off(int trk);
 void voice_panic(void);
+void voice_lfo_reset(int trk);
+const marbles_rseq_t *voice_lfo_viz_info(int trk, uint8_t *out_st_pos, float *out_step_ph,
+                                         float *out_fade_env, uint8_t *out_oneshot_done);
 int  voice_poll_rains_events(int trk, uint32_t *cursor, voice_rains_ev_t *out, int max_n);
 
 /* Crescent BARK transfer curve helpers (1:1 shared by DSP & verbatim Crescent BARK visual) */

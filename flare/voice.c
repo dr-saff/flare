@@ -78,11 +78,19 @@ typedef struct {
     float    bark_hp1, bark_hp2, bark_lp;
     float    crush_hold, crush_cnt;
     float    bark_sag, rm_ph;
-    /* Per-track LFO */
+    /* Per-track Crescent LFO (ASR, SQUARE, STEPS, TRIANGLE, WARBLY) */
+    marbles_rseq_t lfo_mb_seq;
     float    lfo_ph;
     float    lfo_val;
-    float    lfo_sh;
+    float    lfo_step_phase;
+    float    lfo_step_target;
+    float    lfo_step_out;
+    float    lfo_asr_t;
+    float    lfo_fade_env;
     uint32_t rng;
+    uint8_t  lfo_st_pos;
+    uint8_t  lfo_oneshot_done;
+    uint8_t  lfo_mb_inited;
     /* Active step P-Lock snapshot */
     trk_lock_state_t lk;
     /* Private per-track telemetry (written only by the core owning this track -> zero false sharing!) */
@@ -232,6 +240,9 @@ void voice_init(void)
         trk_rt[t].cur_mch = 255u;
         trk_rt[t].rng = 0x12345678u + (uint32_t)t * 2654435761u;
         trk_rt[t].choke_gain = 1.0f;
+        trk_rt[t].lfo_fade_env = 1.0f;
+        marbles_rseq_init(&trk_rt[t].lfo_mb_seq, 8u, &trk_rt[t].rng);
+        trk_rt[t].lfo_mb_inited = 1u;
         filter_multi_init(&trk_rt[t].flt, comb_mem[t]);
     }
 }
@@ -421,7 +432,14 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     float sub01 = fl_clamp((float)eff_sub * 0.01f, 0.0f, 1.0f);
 
     if (legato_glide) {
-        /* True legato glide: keep AMP/FLT envelopes, LFO, blk24 ring, and oscillator phase running without re-attack! */
+        /* True legato glide: keep AMP/FLT envelopes, blk24 ring, and oscillator phase running without re-attack! */
+        /* Non-legato LFO modes (NOTE, FREE RST) still reset; legato LFO modes (NOTE LEG, FREE LEG) hold smoothly. */
+        if (c->lfo_mode == LMODE_NOTE || c->lfo_mode == LMODE_FREE_RST) {
+            r->lfo_ph = 0.0f;
+            r->lfo_asr_t = 0.0f;
+            r->lfo_oneshot_done = 0u;
+            r->lfo_fade_env = (c->lfo_fade > 0) ? 0.0f : 1.0f;
+        }
         g_vviz.legato_cnt[trk]++;
         if (r->env_stage == 3u && (r->use_note_len || r->env_hold_left > 0u || c->env_mode == EMODE_GATE)) {
             r->env_stage = 2u;
@@ -474,11 +492,17 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
         r->env_flt_mul = 1.0f - (1.0f / tau8);
     }
 
-    if (c->lfo_mode == LMODE_TRIG || c->lfo_mode == LMODE_ONE) {
-        r->lfo_ph = (float)c->lfo_phase * 0.01f;
-        if (r->lfo_ph >= 1.0f) r->lfo_ph -= 1.0f;
-    } else if (c->lfo_mode == LMODE_HOLD) {
-        r->lfo_sh = r->lfo_val;
+    /* Exact Crescent LFO note-on trigger/reset (FREE never resets; NOTE/NOTE LEG/FREE RST/FREE LEG reset) */
+    if (c->lfo_mode != LMODE_FREE) {
+        int leg_hold = lfo_is_legato_mode(c->lfo_mode) && was_overlap;
+        if (!leg_hold) {
+            r->lfo_ph = 0.0f;
+            r->lfo_asr_t = 0.0f;
+            r->lfo_oneshot_done = 0u;
+            r->lfo_fade_env = (c->lfo_fade > 0) ? 0.0f : 1.0f;
+        }
+    } else if (c->lfo_fade != 0) {
+        r->lfo_fade_env = (c->lfo_fade > 0) ? 0.0f : 1.0f;
     }
 
     if (mch_is_lxr(r->cur_mch)) {
@@ -569,55 +593,170 @@ void voice_panic(void)
     g_vviz.active_mask = 0u;
 }
 
-/* Tempo-synced LFO cycles per beat (4B, 2B, 1B, 1/2, 1/4, 1/8, 1/16, 1/32) */
-static const float LFO_SYNC_CYC_PER_BEAT[8] = {
-    0.0625f, 0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f
-};
+void voice_lfo_reset(int trk)
+{
+    if (trk < 0 || trk >= N_TRACKS) return;
+    trk_rt_t *r = &trk_rt[trk];
+    r->lfo_ph = 0.0f;
+    r->lfo_asr_t = 0.0f;
+    r->lfo_oneshot_done = 0u;
+    r->lfo_fade_env = 1.0f;
+}
+
+const marbles_rseq_t *voice_lfo_viz_info(int trk, uint8_t *out_st_pos, float *out_step_ph,
+                                         float *out_fade_env, uint8_t *out_oneshot_done)
+{
+    if (trk < 0 || trk >= N_TRACKS) trk = 0;
+    const trk_rt_t *r = &trk_rt[trk];
+    if (out_st_pos) *out_st_pos = r->lfo_st_pos;
+    if (out_step_ph) *out_step_ph = r->lfo_step_phase;
+    if (out_fade_env) *out_fade_env = r->lfo_fade_env;
+    if (out_oneshot_done) *out_oneshot_done = r->lfo_oneshot_done;
+    return &r->lfo_mb_seq;
+}
+
+static inline float fl_lfo_asr_at(float t, float a, float s, float rel)
+{
+    if (t < a) return a > 1e-5f ? (t / a) : 1.0f;
+    t -= a;
+    if (t < s) return 1.0f;
+    t -= s;
+    if (t < rel) return rel > 1e-5f ? (1.0f - t / rel) : 0.0f;
+    return 0.0f;
+}
 
 static float lfo_step_block(trk_rt_t *r, const track_cfg_t *c, uint16_t tempo_bpm, uint32_t n)
 {
     uint8_t rate_u = (r->lk.mask & (1u << PL_LFO_RATE)) ? r->lk.lfo_rate : c->lfo_rate;
+    int8_t  dep_i  = (r->lk.mask & (1u << PL_LFO_DEPTH)) ? r->lk.lfo_depth : c->lfo_depth;
+    float depth = (float)dep_i * 0.01f;
+    float bpm = (tempo_bpm >= 40u && tempo_bpm <= 240u) ? (float)tempo_bpm : 120.0f;
+    float dt_s = (float)n * (1.0f / 44100.0f);
+    uint8_t sh = c->lfo_wave < N_LW ? c->lfo_wave : LW_TRI;
+    int oneshot = lfo_is_oneshot(c->lfo_mode);
+    float out = 0.0f;
+
+    if (sh == LW_ASR) {
+        float a = fl_lfo_asr_time_s(c->lfo_asr_a, 0);
+        float s = fl_lfo_asr_time_s(c->lfo_asr_s, 1);
+        float rel = fl_lfo_asr_time_s(c->lfo_asr_r, 0);
+        float per = a + s + rel;
+        if (per < 0.010f) per = 0.010f;
+        if (oneshot) {
+            if (r->lfo_oneshot_done) {
+                out = 0.0f;
+                r->viz_lfo_ph = 1.0f;
+            } else {
+                float v = fl_lfo_asr_at(r->lfo_asr_t, a, s, rel);
+                r->lfo_asr_t += dt_s;
+                if (r->lfo_asr_t >= per) { r->lfo_asr_t = per; r->lfo_oneshot_done = 1u; }
+                out = v * depth; /* unipolar one-shot: rests cleanly at 0 between triggers */
+                r->viz_lfo_ph = fl_clamp(r->lfo_asr_t / per, 0.0f, 1.0f);
+            }
+        } else {
+            r->lfo_asr_t += dt_s;
+            if (r->lfo_asr_t >= per) r->lfo_asr_t -= per;
+            if (r->lfo_asr_t >= per || r->lfo_asr_t < 0.0f) r->lfo_asr_t = 0.0f;
+            float v = fl_lfo_asr_at(r->lfo_asr_t, a, s, rel);
+            out = (v * 2.0f - 1.0f) * depth;
+            r->viz_lfo_ph = fl_clamp(r->lfo_asr_t / per, 0.0f, 1.0f);
+        }
+        r->lfo_val = out;
+        r->viz_lfo_val = out;
+        return out;
+    }
+
+    if (sh == LW_WARBLY || sh == LW_STEPS) {
+        float per_s;
+        if (sh == LW_WARBLY) {
+            per_s = fl_mod_hybrid_period_s((float)rate_u * 0.01f, bpm);
+        } else {
+            int di = ((int)rate_u * (N_LFODIV - 1) + 50) / 100;
+            if (di < 0) di = 0; else if (di >= N_LFODIV) di = N_LFODIV - 1;
+            per_s = LFODIV_QN[di] * (60.0f / bpm);
+        }
+        if (per_s < 0.012f) per_s = 0.012f;
+        r->lfo_step_phase += dt_s / per_s;
+        if (r->lfo_step_phase >= 1.0f) {
+            r->lfo_step_phase -= fm_floorf(r->lfo_step_phase);
+            if (sh == LW_STEPS) {
+                uint8_t L = (c->lfo_st_len >= 1u && c->lfo_st_len <= 16u) ? c->lfo_st_len : 8u;
+                r->lfo_st_pos = (uint8_t)((r->lfo_st_pos + 1u) % L);
+                r->lfo_step_target = (float)c->lfo_st_val[r->lfo_st_pos] * 0.01f;
+            } else {
+                uint8_t L = (c->lfo_mb_len >= 1u && c->lfo_mb_len <= MARBLES_MAX_LEN) ? c->lfo_mb_len : 8u;
+                if (!r->lfo_mb_inited) {
+                    marbles_rseq_init(&r->lfo_mb_seq, L, &r->rng);
+                    r->lfo_mb_inited = 1u;
+                }
+                marbles_rseq_set_length(&r->lfo_mb_seq, L);
+                float dv = (float)c->lfo_mb_dv * 0.01f;
+                float bias = (float)c->lfo_mb_bias * 0.01f;
+                float spread = fm_fabsf(depth);
+                float u = marbles_rseq_next(&r->lfo_mb_seq, dv, &r->rng);
+                float shaped = marbles_shape(u, spread, bias) * 2.0f - 1.0f;
+                r->lfo_step_target = (depth < 0.0f) ? -shaped : shaped;
+            }
+        }
+        /* Smooth ~3 ms anti-click step slew (scaled to block size n) */
+        float alpha = fl_clamp(dt_s * (1.0f / 0.003f), 0.05f, 0.85f);
+        r->lfo_step_out += (r->lfo_step_target - r->lfo_step_out) * alpha;
+        /* WARBLY: SPREAD IS the depth (0% holds still), exact Crescent/Marbles behavior */
+        out = r->lfo_step_out * (sh == LW_WARBLY ? 1.0f : depth);
+        r->lfo_val = out;
+        r->viz_lfo_ph = r->lfo_step_phase;
+        r->viz_lfo_val = out;
+        return out;
+    }
+
+    /* TRIANGLE / SQUARE: exact Crescent rate (HZ 0.02..20 Hz or 16-div SYNC) + 5 modes + bipolar FADE */
     float hz;
     if (c->lfo_sync) {
-        int di = ((int)rate_u * 7 + 50) / 100;
-        if (di < 0) di = 0; else if (di > 7) di = 7;
-        float bpm = (tempo_bpm >= 40u && tempo_bpm <= 240u) ? (float)tempo_bpm : 120.0f;
-        hz = (bpm * (1.0f / 60.0f)) * LFO_SYNC_CYC_PER_BEAT[di];
+        int sd = ((int)rate_u * (N_LFOSYNC - 1) + 50) / 100;
+        if (sd < 0) sd = 0; else if (sd >= N_LFOSYNC) sd = N_LFOSYNC - 1;
+        hz = (bpm * (1.0f / 60.0f)) / LFO_SYNC_QN[sd];
     } else {
         float rate01 = (float)rate_u * 0.01f;
-        hz = 0.08f * fm_exp2f(rate01 * 8.0f); /* 0.08 Hz .. 20.5 Hz */
+        hz = 0.02f * fm_exp2f(rate01 * 9.965784f); /* 0.02 Hz .. 20.0 Hz exact Crescent range */
     }
-    r->lfo_ph += hz * ((float)n / 44100.0f);
-    if (r->lfo_ph >= 1.0f) {
-        if (c->lfo_mode == LMODE_ONE) {
-            r->lfo_ph = 1.0f;
-        } else {
-            r->lfo_ph -= fm_floorf(r->lfo_ph);
-            uint32_t x = r->rng * 1664525u + 1013904223u;
-            r->rng = x;
-            r->lfo_sh = (float)((int32_t)x >> 8) * (1.0f / 8388608.0f);
-        }
-    }
-    float p = r->lfo_ph;
-    if (c->lfo_mode == LMODE_FREE && c->lfo_phase > 0u) {
-        p += (float)c->lfo_phase * 0.01f;
-        if (p >= 1.0f) p -= 1.0f;
-    }
+
     float v = 0.0f;
-    switch (c->lfo_wave) {
-    case LW_SIN:  v = fm_sinf(p * FM_TWO_PI); break;
-    case LW_TRI:  v = 1.0f - 4.0f * fm_fabsf(p - 0.5f); break;
-    case LW_SAW:  v = 1.0f - 2.0f * p; break;
-    case LW_RAMP: v = 2.0f * p - 1.0f; break;
-    case LW_SQR:  v = p < 0.5f ? 1.0f : -1.0f; break;
-    case LW_EXP:  v = (1.0f - p) * (1.0f - p) * 2.0f - 1.0f; break;
-    default:      v = r->lfo_sh; break;
+    if (oneshot) {
+        if (r->lfo_oneshot_done) {
+            v = 0.0f;
+        } else {
+            float p = r->lfo_ph;
+            v = (sh == LW_SQR)
+                ? (p < 0.5f ? 1.0f : -1.0f)
+                : (p < 0.25f ? (4.0f * p)
+                   : (p < 0.75f ? (2.0f - 4.0f * p) : (4.0f * p - 4.0f)));
+            r->lfo_ph += hz * dt_s;
+            if (r->lfo_ph >= 1.0f) { r->lfo_ph = 1.0f; r->lfo_oneshot_done = 1u; }
+        }
+    } else {
+        r->lfo_ph += hz * dt_s;
+        if (r->lfo_ph >= 1.0f) r->lfo_ph -= fm_floorf(r->lfo_ph);
+        float p = r->lfo_ph;
+        v = (sh == LW_SQR) ? (p < 0.5f ? 1.0f : -1.0f) : (4.0f * fm_fabsf(p - 0.5f) - 1.0f);
     }
-    r->lfo_val = v;
-    if (c->lfo_mode == LMODE_HOLD) v = r->lfo_sh;
-    int8_t d_i = (r->lk.mask & (1u << PL_LFO_DEPTH)) ? r->lk.lfo_depth : c->lfo_depth;
-    float out = v * ((float)d_i * 0.01f);
-    r->viz_lfo_ph  = p;
+
+    if (c->lfo_fade != 0) {
+        float f01 = (float)c->lfo_fade * 0.01f;
+        float f_dt = dt_s / fl_lfo_fade_time_s(f01);
+        if (f01 > 0.0f) {
+            r->lfo_fade_env += f_dt;
+            if (r->lfo_fade_env > 1.0f) r->lfo_fade_env = 1.0f;
+        } else {
+            r->lfo_fade_env -= f_dt;
+            if (r->lfo_fade_env < 0.0f) r->lfo_fade_env = 0.0f;
+        }
+    } else {
+        r->lfo_fade_env = 1.0f;
+    }
+
+    out = v * depth * r->lfo_fade_env;
+    r->lfo_val = out;
+    r->viz_lfo_ph = r->lfo_ph;
     r->viz_lfo_val = out;
     return out;
 }
@@ -1080,41 +1219,83 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
 
         /* Resolve effective parameters (live track cfg overridden ONLY by active step P-locks + LFO!) */
         const trk_lock_state_t *lk = &r->lk;
-        float k0    = (float)LK_U8(lk, PL_K1, k[0]) * 0.01f;
-        float k1    = (float)LK_U8(lk, PL_K2, k[1]) * 0.01f;
-        float k2    = (float)LK_U8(lk, PL_K3, k[2]) * 0.01f;
-        float k3    = (float)LK_U8(lk, PL_K4, k[3]) * 0.01f;
-        float cut01 = (float)LK_U8(lk, PL_CUTOFF, cutoff) * 0.01f;
-        float res01 = (float)LK_U8(lk, PL_RESO, reso) * 0.01f;
-        float dec01 = (float)LK_U8(lk, PL_DECAY, decay) * 0.01f;
-        float drv01 = (float)LK_U8(lk, PL_DRIVE, drive) * 0.01f;
-        float lvl01 = (float)LK_U8(lk, PL_LEVEL, level) * 0.01f;
-        float pan   = (float)LK_S8(lk, PL_PAN, pan) * 0.02f; /* -1..+1 */
-        float sa01  = (float)LK_U8(lk, PL_SEND_A, send_a) * 0.01f;
-        float sb01  = (float)LK_U8(lk, PL_SEND_B, send_b) * 0.01f;
-        uint8_t sub = LK_U8(lk, PL_SUB, sub);
+        float k0      = (float)LK_U8(lk, PL_K1, k[0]) * 0.01f;
+        float k1      = (float)LK_U8(lk, PL_K2, k[1]) * 0.01f;
+        float k2      = (float)LK_U8(lk, PL_K3, k[2]) * 0.01f;
+        float k3      = (float)LK_U8(lk, PL_K4, k[3]) * 0.01f;
+        float sub01   = fl_clamp((float)LK_U8(lk, PL_SUB, sub) * 0.01f, 0.0f, 1.0f);
+        float cut01   = (float)LK_U8(lk, PL_CUTOFF, cutoff) * 0.01f;
+        float res01   = (float)LK_U8(lk, PL_RESO, reso) * 0.01f;
+        float fenv01  = (float)LK_U8(lk, PL_FLT_ENV, flt_env) * 0.01f;
+        float fdec01  = (float)LK_U8(lk, PL_FLT_DEC, flt_dec) * 0.01f;
+        float keyt01  = (float)c->flt_keytrk * 0.01f;
+        float gld01   = (float)LK_U8(lk, PL_GLIDE, glide) * 0.01f;
+        float atk01   = (float)LK_U8(lk, PL_ATK, atk) * 0.01f;
+        float dec01   = (float)LK_U8(lk, PL_DECAY, decay) * 0.01f;
+        float curve01 = (float)c->env_curve * 0.01f;
+        float drv01   = (float)LK_U8(lk, PL_DRIVE, drive) * 0.01f;
+        float b_lvl   = (float)LK_U8(lk, PL_BARK_LVL, bark_level) * 0.01f;
+        float b_bias  = (float)LK_U8(lk, PL_BARK_BIAS, bark_bias) * 0.01f;
+        float b_tone  = (float)LK_U8(lk, PL_BARK_TONE, bark_tone) * 0.01f;
+        float b_rm    = (float)((lk->mask & (1u << PL_BARK_RM)) ? lk->bark_rm : c->bark_rm_mix) * 0.01f;
+        float lvl01   = (float)LK_U8(lk, PL_LEVEL, level) * 0.01f;
+        float pan     = (float)LK_S8(lk, PL_PAN, pan) * 0.02f; /* -1..+1 */
+        float sa01    = (float)LK_U8(lk, PL_SEND_A, send_a) * 0.01f;
+        float sb01    = (float)LK_U8(lk, PL_SEND_B, send_b) * 0.01f;
         float tune_mod = 0.0f;
 
         if (c->lfo_dest != LD_NONE) {
             switch (c->lfo_dest) {
-            case LD_BARK:   drv01 = fl_clamp(drv01 + lfo * 0.5f, 0.0f, 1.0f); break;
-            case LD_K1:     k0    = fl_clamp(k0 + lfo * 0.5f, 0.0f, 1.0f); break;
-            case LD_K2:     k1    = fl_clamp(k1 + lfo * 0.5f, 0.0f, 1.0f); break;
-            case LD_K3:     k2    = fl_clamp(k2 + lfo * 0.5f, 0.0f, 1.0f); break;
-            case LD_K4:     k3    = fl_clamp(k3 + lfo * 0.5f, 0.0f, 1.0f); break;
-            case LD_DECAY:  dec01 = fl_clamp(dec01 + lfo * 0.5f, 0.0f, 1.0f); break;
-            case LD_CUTOFF: cut01 = fl_clamp(cut01 + lfo * 0.5f, 0.0f, 1.0f); break;
-            case LD_RESO:   res01 = fl_clamp(res01 + lfo * 0.5f, 0.0f, 1.0f); break;
-            case LD_LEVEL:  lvl01 = fl_clamp(lvl01 + lfo * 0.5f, 0.0f, 1.0f); break;
-            case LD_PAN:    pan   = fl_clamp(pan + lfo, -1.0f, 1.0f); break;
-            case LD_SEND_A: sa01  = fl_clamp(sa01 + lfo * 0.5f, 0.0f, 1.0f); break;
-            case LD_SEND_B: sb01  = fl_clamp(sb01 + lfo * 0.5f, 0.0f, 1.0f); break;
-            case LD_PITCH:  tune_mod = lfo * 12.0f; break;
+            case LD_BARK_BIAS: b_bias  = fl_clamp(b_bias  + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_BARK_DRV:  drv01   = fl_clamp(drv01   + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_BARK_LVL:  b_lvl   = fl_clamp(b_lvl   + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_BARK_RM:   b_rm    = fl_clamp(b_rm    + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_BARK_TONE: b_tone  = fl_clamp(b_tone  + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_ENV_ATK:   atk01   = fl_clamp(atk01   + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_ENV_CRV:   curve01 = fl_clamp(curve01 + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_ENV_DEC:   dec01   = fl_clamp(dec01   + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_ENV_HOLD: {
+                if (r->env_stage == 2u && !r->use_note_len && c->env_mode == EMODE_AHD && lfo < -0.25f) {
+                    uint32_t dec_h = (uint32_t)((-lfo) * (float)n * 2.0f);
+                    r->env_hold_left = (r->env_hold_left > dec_h) ? (r->env_hold_left - dec_h) : 0u;
+                }
+                break;
+            }
+            case LD_FLT_CUT:   cut01   = fl_clamp(cut01   + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_FLT_DEC:   fdec01  = fl_clamp(fdec01  + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_FLT_ENV:   fenv01  = fl_clamp(fenv01  + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_FLT_GLD:   gld01   = fl_clamp(gld01   + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_FLT_KEY:   keyt01  = fl_clamp(keyt01  + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_FLT_RES:   res01   = fl_clamp(res01   + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_MIX_LVL:   lvl01   = fl_clamp(lvl01   + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_MIX_PAN:   pan     = fl_clamp(pan     + lfo,       -1.0f, 1.0f); break;
+            case LD_MIX_SA:    sa01    = fl_clamp(sa01    + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_MIX_SB:    sb01    = fl_clamp(sb01    + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_OSC_K1:    k0      = fl_clamp(k0      + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_OSC_K2:    k1      = fl_clamp(k1      + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_OSC_K3:    k2      = fl_clamp(k2      + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_OSC_K4:    k3      = fl_clamp(k3      + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_OSC_KA:    sub01   = fl_clamp(sub01   + lfo * 0.5f, 0.0f, 1.0f); break;
+            case LD_OSC_PITCH: {
+                float sgn = lfo >= 0.0f ? 1.0f : -1.0f;
+                tune_mod = sgn * fl_lfo_pitch_depth_st(fm_fabsf(lfo));
+                break;
+            }
             default: break;
             }
         }
-        /* Keep live AMP decay responsive to both live DECAY knob turns & LFO->DECAY */
+        /* Keep live AMP/FLT envelopes responsive to live knob turns & LFO modulation */
         r->env_amp_mul = env_decay_mul_from_u8(dec01);
+        if (c->lfo_dest == LD_ENV_ATK && r->env_stage == 1u) {
+            float atk_s = 0.002f + atk01 * atk01 * 1.40f;
+            r->env_atk_rate = 1.0f / (atk_s * 44100.0f);
+        }
+        if (c->lfo_dest == LD_FLT_DEC) {
+            float fd_s = 0.015f + fdec01 * fdec01 * 2.00f;
+            float tau8 = (fd_s * (1.0f / 4.0f)) * (44100.0f / 8.0f);
+            if (tau8 < 2.0f) tau8 = 2.0f;
+            r->env_flt_mul = 1.0f - (1.0f / tau8);
+        }
 
         /* Crescent exponential portamento (5ms..1.50s, tau = t * 0.35), stepped at 24/32-sample resolution */
         int gliding = 0;
@@ -1122,7 +1303,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         if (r->has_pitch) {
             float diff = r->pitch_target - r->pitch_cur;
             if (fm_fabsf(diff) > 0.005f) {
-                float t_s = fl_glide_time_s(LK_U8(lk, PL_GLIDE, glide));
+                float t_s = fl_glide_time_s((uint8_t)(gld01 * 100.0f + 0.5f));
                 if (t_s <= 0.0005f) {
                     r->pitch_cur = r->pitch_target;
                 } else {
@@ -1184,7 +1365,6 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
                    mch_is_plaits(r->cur_mch)) {
             /* Exact 24-sample block ring buffer (matches Crescent's voice_osc_fill_sub):
              * eliminates 172 Hz (256 % 24 = 16) remainder block-size modulation & glides smoothly every 0.54 ms! */
-            float sub01 = fl_clamp((float)sub * 0.01f, 0.0f, 1.0f);
             if (r->cur_mch == MCH_RIFTIA) {
                 osc_riftia_set_params((osc_riftia_t *)r->eng, k0, k1, k2, k3, 0.0f, sub01);
                 if (pitch_live) osc_riftia_set_note((osc_riftia_t *)r->eng, eff_note);
@@ -1238,7 +1418,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             r->blk24_pos = pos;
         } else if (r->cur_mch == MCH_DRYAD) {
             dryad_t *dr = (dryad_t *)r->eng;
-            dryad_set_params(dr, k0, k1, k2, k3, 0.25f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
+            dryad_set_params(dr, k0, k1, k2, k3, 0.25f, sub01);
             if (gliding) {
                 uint32_t off = 0u;
                 while (off < n) {
@@ -1256,7 +1436,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             }
         } else if (r->cur_mch == MCH_TRYAD) {
             tryad_t *tr = (tryad_t *)r->eng;
-            tryad_set_params(tr, k0, k1, k2, k3, 0.25f, fl_clamp((float)sub * 0.01f, 0.0f, 1.0f));
+            tryad_set_params(tr, k0, k1, k2, k3, 0.25f, sub01);
             if (gliding) {
                 uint32_t off = 0u;
                 while (off < n) {
@@ -1278,10 +1458,6 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
 
         /* Resolve BARK parameters (pre/post filter routing support) */
         uint8_t bmode = c->bark_mode < N_BARK ? c->bark_mode : BARK_BYPASS;
-        float b_lvl  = (float)LK_U8(lk, PL_BARK_LVL, bark_level) * 0.01f;
-        float b_bias = (float)LK_U8(lk, PL_BARK_BIAS, bark_bias) * 0.01f;
-        float b_tone = (float)LK_U8(lk, PL_BARK_TONE, bark_tone) * 0.01f;
-        float b_rm   = (float)((lk->mask & (1u << PL_BARK_RM)) ? lk->bark_rm : c->bark_rm_mix) * 0.01f;
         int bark_on  = (bmode != BARK_BYPASS) || (b_rm > 0.005f);
         int bark_pre = (c->bark_flags & 1u) != 0u;
 
@@ -1295,11 +1471,11 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         {
             uint8_t c_ftype = flt_type_to_multi(c->flt_type);
             float f_reso = flt_is_bipolar_reso(c->flt_type) ? ((res01 - 0.5f) * 2.0f) : res01;
-            float flt_env_amt = ((float)LK_U8(lk, PL_FLT_ENV, flt_env) - 50.0f) * 0.016f;
-            float keytrk_off  = ((float)c->flt_keytrk * 0.01f) * ((r->note_f - 60.0f) * (1.0f / 48.0f));
+            float flt_env_amt = (fenv01 - 0.5f) * 1.6f;
+            float keytrk_off  = keyt01 * ((r->note_f - 60.0f) * (1.0f / 48.0f));
             int has_fenv = (flt_env_amt > 0.01f || flt_env_amt < -0.01f);
             int flt_bypass = (c->flt_type == FLT_LP24 || c->flt_type == FLT_LP12) &&
-                             cut01 > 0.96f && res01 < 0.05f && !has_fenv && c->flt_keytrk == 0u;
+                             cut01 > 0.96f && res01 < 0.05f && !has_fenv && keyt01 < 0.005f;
             float ef = r->env_flt;
             if (!flt_bypass) {
                 uint32_t step_n = (has_fenv && ef > 0.0005f) ? 64u : n;
@@ -1331,7 +1507,6 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
                              r->cur_mch == MCH_PL_HH;
         uint8_t emode = c->env_mode;
         uint8_t use_nl = r->use_note_len;
-        float curve01 = (float)c->env_curve * 0.01f;
         int shape_amp = (!self_enveloped) || use_nl || (r->env_stage == 1u) || (emode == EMODE_GATE) ||
                         (dec01 < 0.96f) || (c->hold > 0u);
         {

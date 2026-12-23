@@ -179,13 +179,14 @@ wait 1050
 expect hot_list 0
 shot flare_bark.png
 
-# LFO: SELECT opens Crescent-style DESTINATION list and modulates live immediately!
+# LFO: Crescent 5-shape menu (ASR, SQUARE, STEPS, TRIANGLE, WARBLY) + 41-dest live picker!
 tap LFO
 wait 40
 expect screen 5
-turn SELECT 7
+expect lfo_wave0 3
+turn SELECT 10
 wait 40
-expect lfo_dest0 7
+expect lfo_dest0 10
 expect hot_list 11
 shot flare_lfo_dest.png
 wait 1050
@@ -193,6 +194,37 @@ expect hot_list 0
 wait 120
 expect lfo_active0 1
 shot flare_lfo.png
+# Switch shape to WARBLY (index 4), verify live modulation & capture screenshot
+turn PRESET 1
+wait 40
+expect lfo_wave0 4
+expect hot_list 10
+wait 1050
+expect hot_list 0
+wait 160
+expect nan_cnt 0
+shot flare_lfo_warbly.png
+# Switch to STEPS (index 2), verify step edit & capture screenshot
+turn PRESET -2
+wait 40
+expect lfo_wave0 2
+wait 1050
+expect hot_list 0
+wait 120
+expect nan_cnt 0
+shot flare_lfo_steps.png
+# Switch to ASR (index 0), verify clean render, then back to TRIANGLE (3)
+turn PRESET -2
+wait 40
+expect lfo_wave0 0
+wait 1050
+expect hot_list 0
+wait 120
+expect nan_cnt 0
+turn PRESET 3
+wait 1050
+expect lfo_wave0 3
+expect hot_list 0
 
 # ARP button -> TRIG screen (4x4 grid, OCT+/OCT- paging, KS=NOTE, KA=N.LEN)
 tap ARP

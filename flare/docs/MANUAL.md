@@ -11,16 +11,18 @@
 | Control | Role |
 | --- | --- |
 | **Screen buttons** (`HOME`, `EDIT`, `ENV`, `SEL`, `FX`, `LFO`, `ARP`, `SEQ`, `GLO`) | Switch screens (the active screen's button stays lit bright): `HOME` = 8-track Mixer, `EDIT` = Track Machine, `ENV` = Amp Envelope & Choke, `SEL` = Filter & Glide, `FX` = Per-track Insert `BARK` (Page 1 ↔ Page 2), `LFO` = Per-track LFO, `ARP` = `TRIG` Step & P-Lock Editor, `SEQ` = Polyrhythmic Sequencer Overview, `GLO` = Global Settings & Performance Monitor |
-| **16 White Keys** | **Elektron 16-step sequencer** for the active track or bus (`T1`–`T8`, `FX1`, `FX2`, `MST`): tap to toggle a trig on/off; **hold any white step key and turn any knob** to Parameter-Lock that parameter on that step; hold a white step key and tap **`HOME`** to clear all P-locks on that step |
-| **11 Black Keys** | **8 free monophonic voice tracks (`T1`–`T8`) + 3 busses (`FX1`, `FX2`, `MST`)**: black keys `1–8` select (and audition/mute) tracks `T1`–`T8`; black keys `9–11` open **Send Bus A (`FX1`)**, **Send Bus B (`FX2` Reverb)**, and the **Master Bus (`MST`)**; tapping black key `9` (`FX1`) a second time while on `FX1` toggles **Page 1 ↔ Page 2** on `BEADY`, `CLOUDY`, `TAPE DLY`, and `TRYAD` |
-| **`HOME`** (second tap while on `HOME`) | Cycles Analog Rytm black-key modes: **`PLAY`** (select + audition track), **`SEL`** (select track silently without triggering), and **`MUTE`** (toggle track/bus mutes — black key LEDs show unmuted channels and `HOME` blinks) |
+| **11 Black Keys** | **Always select tracks/busses silently without triggering audio** (unless in Chromatic Keyboard mode): `F#3..A#4` select tracks `T1`–`T8`; `C#5` opens **Send Bus A (`FX1`)** (second tap toggles Page 1 ↔ Page 2 on `BEADY`, `CLOUDY`, `TAPE DLY`, `TRYAD`), `D#5` opens **Send Bus B (`FX2` Reverb)**, and `F#5` opens **Master (`MST`)** |
+| **16 White Keys (`REC` OFF)** | **Track Play / Mute surface** aligned directly below each black key (`F3=T1, G3=T2, A3=T3, C4=T4, D4=T5, F4=T6, G4=T7, A4=T8`, plus `C5=FX1, D5=FX2` in Mute mode). **Highest `F` (`F5`)** toggles white keys between **Play (`F5` LED ON)** and **Mute (`F5` LED OFF)** from any screen without leaving your current screen |
+| **16 White Keys (`REC` ON)** | **Elektron 16-step sequencer** for the active track or bus (`T1`–`T8`, `FX1`, `FX2`, `MST`): tap to toggle a trig on/off; **hold any white step key and turn any knob** to Parameter-Lock that parameter on that step; hold a white step key and tap **`HOME`** to clear all P-locks on that step |
+| **`REC`** | Short tap toggles **Step Sequencer (`STEP REC`)** on the 16 white keys without changing screens (`REC` LED solid ON); hold `≥ 350 ms` acts as **`FILL`** for `FILL`/`!FILL` trig conditions |
+| **`PLAY` + `REC`** | Toggles **Live Record (`LIVE REC`)** (`REC` LED blinks): tapping white track keys (or chromatic keys in `KB` mode) records hits directly into the running sequence |
+| **`ARP` + `REC`** | Toggles **Chromatic Keyboard mode (`KB MODE`)** from any screen (`OCT-` & `OCT+` LEDs lit): all 27 keys play the selected track chromatically (`OCT-`/`OCT+` shift octave) |
 | **`PRESET`** | Picks the active screen's primary machine, filter type, Bark mode, LFO shape, FX algorithm, or pattern slot from a full-height alphabetical list (inert on `HOME` — pattern loading/switching happens only on `SAVE`) |
 | **`SELECT` (top-left dial)** | Always-visible top-left dial directly above `ALGORITHM`: `HOME` Swing, `EDIT` Pitch (`-24..+24 st`), `ENV` Curve, `SEL` Key Tracking, `FX` Ring Mod Mix, `LFO` Destination list, `ARP`/`TRIG` Note (track or held step), `SEQ` Length, `FX1`/`FX2` Return level, `MST` Sidechain Source, `SAVE` Default Template |
 | **`ALGORITHM` (mid-left dial)** | Always-visible middle-left dial directly above `K1`: `HOME` Tempo, `EDIT` Sample / Ringy Model / Body / Morph / Mod / Twist / Decay, `ENV` Choke Group, `SEL` Glide (Portamento), `FX` Pre/Post Filter Route, `LFO` Free/Sync, `ARP`/`TRIG` Note Length, `SEQ` Clock Divider, `FX1` Sub-mode / Quality / Morph / Tone, `FX2` Stereo Width, `MST` Bus On/Bypass, `SAVE` Bank Jump |
-| **`K1`–`K4`** | Main performance knobs for the current screen (always P-lockable while holding any white step key) |
-| **`OCT-` / `OCT+`** | Step between pattern pages **`1/8..8/8`** (up to **128 steps** per lane; pressing `OCT+` past the current lane length automatically extends that lane in 16-step increments) |
+| **`K1`–`K4`** | Main performance knobs for the current screen (always P-lockable while holding any white step key in `STEP REC`) |
+| **`OCT-` / `OCT+`** | Step between pattern pages **`1/8..8/8`** (up to **128 steps** per lane; pressing `OCT+` past the current lane length automatically extends that lane in 16-step increments), or shift keyboard octave in `KB` mode |
 | **`PLAY`** | Starts / stops the pattern transport |
-| **`REC`** | Toggles **Live Record** — while `PLAY` and `REC` are active in `PLAY` mode, tapping black keys `1–8` records trigs directly into the running sequence |
 | **`SAVE`** (short tap) | Opens the **`PATTERNS`** browser (`00 INIT PATCH` + 16 OTA-safe flash pattern slots); while on `PATTERNS`, stores / confirms / commits rename |
 | **`SAVE`** (hold `≥ 450 ms`) | Glitch-free **Quick-Save** of the current Working Pattern to flash |
 | **`HOME` + `SAVE`** | **Quick-Restore** from the last saved working pattern without losing your current screen |
@@ -29,17 +31,22 @@
 
 ## The 27-Key Elektron Workflow
 
-Flare repurposes the FM-1's 27-key keyboard into a tactile hardware groovebox surface:
+Flare repurposes the FM-1's 27-key keyboard into a tactile Elektron groovebox surface that never forces you to leave your current editing screen:
 
-- **11 Black Keys = 8 Voice Tracks + 3 Busses:**
-  - Keys `1–8` select **Tracks `T1`–`T8`**. Every track is completely free — you can load any of Flare's 18 drum, sample, or synth machines on any track.
-  - Key `9` opens **`FX1` (Send Bus A)**, Key `10` opens **`FX2` (Send Bus B — Reverb)**, and Key `11` opens **`MST` (Master Drive & Sidechain Compressor)**.
-  - Tap **`HOME`** while already on `HOME` to cycle between **`PLAY`** (select + trigger), **`SEL`** (select silently), and **`MUTE`** (instant live performance mutes for all 8 tracks, FX1, FX2, and Master Bypass).
-- **16 White Keys = 128-Step Parameter-Lock Sequencer:**
-  - Each of the 11 lanes (`T1`–`T8`, `FX1`, `FX2`, `MST`) has its own independent sequence length (`1–128` steps), paged in groups of 16 via **`OCT-` / `OCT+`**.
+- **11 Black Keys = Always Silent Track & Bus Select:**
+  - `F#3`, `G#3`, `A#3`, `C#4`, `D#4`, `F#4`, `G#4`, `A#4` silently select **Tracks `T1`–`T8`** without triggering sound. Every track is completely free — load any of Flare's 18 drum, sample, or synth machines on any track.
+  - `C#5` opens **`FX1` (Send Bus A)**, `D#5` opens **`FX2` (Send Bus B — Reverb)**, and `F#5` opens **`MST` (Master Drive & Sidechain Compressor)**.
+- **White Keys (`REC` OFF) = Aligned Track Play & Instant Mute:**
+  - The white key directly below/left of each track's black key acts as its drum pad: **`F3`=T1, `G3`=T2, `A3`=T3, `C4`=T4, `D4`=T5, `F4`=T6, `G4`=T7, `A4`=T8** (plus `C5`=FX1 and `D5`=FX2 in Mute mode).
+  - Tap the **highest `F` (`F5`)** to toggle between **PLAY (`F5` LED ON)** — auditioning or finger-drumming tracks live without losing your selected track — and **MUTE (`F5` LED OFF)** — instant performance mutes (lit white keys = active, unlit = muted) from any screen.
+- **White Keys (`REC` ON) = 128-Step Parameter-Lock Sequencer:**
+  - Tap **`REC`** from any screen to toggle the 16 white keys into the **16-step sequencer** (`REC` LED solid ON). Each of the 11 lanes (`T1`–`T8`, `FX1`, `FX2`, `MST`) has its own independent length (`1–128` steps), paged via **`OCT-` / `OCT+`**.
   - **Tap** a white key to toggle a step on or off (step LEDs mirror active trigs and invert as the playhead passes).
-  - **Hold any white key + turn any knob** on any screen (`EDIT`, `ENV`, `SEL`, `FX`, `LFO`, `ARP`, `HOME`, `FX1`, `FX2`, `MST`) to create an instant **Parameter Lock** (the locked dial lights **Solar Yellow** while the step is held; locked steps show a black center square on `TRIG`). Up to **1024 sparse P-locks** can be active across a pattern, including P-locks on the `FX1`, `FX2`, and `MST` bus lanes.
+  - **Hold any white key + turn any knob** on any screen (`EDIT`, `ENV`, `SEL`, `FX`, `LFO`, `ARP`, `HOME`, `FX1`, `FX2`, `MST`) to create an instant **Parameter Lock** (the locked dial lights **Solar Yellow** while the step is held; locked steps show a black center square on `TRIG`).
   - **Hold a white key + tap `HOME`** to clear all P-locks on that step cleanly (`LOCK CLR`).
+- **Live Record (`PLAY` + `REC`) & Chromatic Keyboard (`ARP` + `REC`):**
+  - Press **`PLAY` + `REC`** to toggle real-time **Live Record** (`REC` LED blinks).
+  - Press **`ARP` + `REC`** from any screen to toggle **Chromatic Keyboard mode (`KB MODE`)**, turning all 27 keys into a melodic keyboard for the active track (`OCT-`/`OCT+` shift octave, works with legato glide and `LIVE REC`).
 
 ---
 
@@ -48,11 +55,10 @@ Flare repurposes the FM-1's 27-key keyboard into a tactile hardware groovebox su
 ### HOME — 8-Track Mixer & Performance Modes
 ![Flare Home mixer screen](img/home.png)
 
-Shows live peak and level bars for all 8 tracks (`T1`–`T8`) with 2-letter machine tags, active pattern badge (`P01..P16` or `P00` for `INIT PATCH`), and current black-key mode (`PLAY`, `SEL`, or `MUTE`).
+Shows live peak and level bars for all 8 tracks (`T1`–`T8`) with 2-letter machine tags, active pattern badge (`P01..P16` or `P00` for `INIT PATCH`), and current keyboard mode (`PLAY`, `MUTE`, `STEP`, `LIVE`, or `KB`).
 - **`SELECT` (`SWING`):** Global swing (`50%–75%`).
 - **`ALGORITHM` (`TEMPO`):** Global tempo (`40–240 BPM`).
 - **`K1`–`K4` (for selected track, all P-lockable):** `LEVEL` (`0–100%`), `PAN` (`-50..C..+50`), `SEND A` (`0–100%` into `FX1`), `SEND B` (`0–100%` into `FX2` Reverb).
-- Tap **`HOME`** again while on `HOME` to cycle black-key modes **`PLAY` → `SEL` → `MUTE`**.
 
 ---
 

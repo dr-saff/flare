@@ -97,6 +97,8 @@ static fx_bd_grain_t bd_gr_viz[FX_N_GRAINS];
 static int      bd_last_grain;
 static volatile uint32_t fxa_note_seed_seq;
 static volatile float    fxa_track_note = 60.0f;
+static uint32_t fxa_awake_samples; /* keeps FX1 delay/granular lines running while audio is in-flight */
+static uint32_t fxb_awake_samples; /* keeps FX2 reverb tank running after short percussive transients */
 
 /* Master Bus state (analog drive circuits + sidechain compressor) */
 static float mst_prev_l, mst_prev_r;
@@ -313,6 +315,8 @@ void fx_reset(void)
     g_fviz.fx1_env_in = 0.0f;
     g_fviz.fx2_env = 0.0f;
     g_fviz.fx2_env_in = 0.0f;
+    fxa_awake_samples = 0u;
+    fxb_awake_samples = 0u;
     g_fviz.mst_in_peak = 0.0f;
     g_fviz.gr_db = 0.0f;
     g_fviz.gr_norm = 0.0f;
@@ -827,6 +831,7 @@ static void fxa_switch_algo(uint8_t algo, uint8_t sub, float k0, uint16_t tempo_
 {
     fxa_last_algo = algo;
     fxa_last_sub = sub;
+    fxa_awake_samples = 0u;
     fxa_grain_write = 0u;
     fxa_pp_write = 0u;
     fxa_pp_lp[0] = fxa_pp_lp[1] = 0.0f;
@@ -1247,7 +1252,24 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
     int fx1_frozen = (cfg->fx1_algo == FXA_TAPE_DLY && cfg->fx1_p2[2] >= 50u)
                   || (cfg->fx1_algo == FXA_BEADY    && cfg->fx1_p2[3] >= 50u)
                   || (cfg->fx1_algo == FXA_CLOUDY   && cfg->fx1_p2[3] >= 50u);
-    int fxa_idle = (env_a_in < 1e-5f && g_fviz.fx1_env < 1e-4f && !fx1_frozen &&
+    uint32_t fxa_hold_samps = FX_GRAIN_BUF_LEN + 8192u;
+    if (cfg->fx1_algo == FXA_TAPE_DLY) {
+        /* Account for slowed tape speed on Page 2 (down to 0.25x = 4x longer transit time) */
+        if (cfg->fx1_p2[0] < 48u) {
+            float spd = fm_exp2f(((float)cfg->fx1_p2[0] - 50.0f) * 0.48f * (1.0f / 12.0f));
+            if (spd < 0.25f) spd = 0.25f;
+            fxa_hold_samps = (uint32_t)((float)FX_GRAIN_BUF_LEN / spd) + 8192u;
+        }
+    } else if (cfg->fx1_algo == FXA_PING_PONG) {
+        fxa_hold_samps = FX_PP_LEN * 2u + 8192u;
+    } else if (cfg->fx1_algo == FXA_BEADY) {
+        uint8_t qual = cfg->fx1_sub % N_BEADY_QUAL;
+        fxa_hold_samps = (uint32_t)(fx_beads_max_s(qual) * 44100.0f) + 16384u;
+    }
+    if (env_a_in >= 1e-6f || fx1_frozen) {
+        fxa_awake_samples = fxa_hold_samps;
+    }
+    int fxa_idle = (fxa_awake_samples == 0u && g_fviz.fx1_env < 1e-4f && !fx1_frozen &&
                     (cfg->fx1_algo == FXA_TAPE_DLY || cfg->fx1_algo == FXA_PING_PONG || cfg->fx1_algo == FXA_BEADY));
 
     if (fxa_idle) {
@@ -1374,6 +1396,13 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
             if (a > env_a) env_a = a;
         }
     }
+    if (env_a >= 1e-5f || env_a_in >= 1e-6f || fx1_frozen) {
+        fxa_awake_samples = fxa_hold_samps;
+    } else if (fxa_awake_samples > n) {
+        fxa_awake_samples -= n;
+    } else {
+        fxa_awake_samples = 0u;
+    }
     g_fviz.fx1_env = env_a > g_fviz.fx1_env ? env_a : g_fviz.fx1_env * 0.90f;
     g_fviz.fx1_env_in = env_a_in > g_fviz.fx1_env_in ? env_a_in : g_fviz.fx1_env_in * 0.88f;
     g_fviz.fx1_phase += (float)n * (1.0f / 44100.0f);
@@ -1406,8 +1435,9 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
         float bin = fm_fabsf(wb_l[i]) + fm_fabsf(wb_r[i]);
         if (bin > env_b_in) env_b_in = bin;
     }
+    if (env_b_in >= 1e-6f) fxb_awake_samples = 66150u; /* ~1.5 s minimum tank hold for short transients */
     float env_b = 0.0f;
-    if (env_b_in >= 1e-5f || g_fviz.fx2_env >= 1e-4f) {
+    if (fxb_awake_samples > 0u || g_fviz.fx2_env >= 1e-4f) {
         clouds_reverb_set(&fxb_rev, 1.0f, rev_time, rev_diff, rev_lp, 0.55f);
         PLAT_FAR(clouds_reverb_process_block)(&fxb_rev, wb_l, wb_r, n);
         float lc0 = fxb_lc[0], lc1 = fxb_lc[1];
@@ -1428,6 +1458,13 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
     } else {
         memset(wb_l, 0, n * sizeof(float));
         memset(wb_r, 0, n * sizeof(float));
+    }
+    if (env_b >= 1e-5f || env_b_in >= 1e-6f) {
+        fxb_awake_samples = 66150u;
+    } else if (fxb_awake_samples > n) {
+        fxb_awake_samples -= n;
+    } else {
+        fxb_awake_samples = 0u;
     }
     g_fviz.fx2_env = env_b > g_fviz.fx2_env ? env_b : g_fviz.fx2_env * 0.90f;
     g_fviz.fx2_env_in = env_b_in > g_fviz.fx2_env_in ? env_b_in : g_fviz.fx2_env_in * 0.88f;

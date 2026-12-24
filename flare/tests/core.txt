@@ -8,11 +8,13 @@ wait 100
 shot flare_boot.png
 wait 1600
 
-# Verify sample bank, alphabetical menus, and initial state
+# Verify sample bank, alphabetical menus, and initial state (REC OFF, PLAY mode, KB OFF)
 expect samples 12
 expect menus_alpha 1
 expect screen 0
-expect kmode 0
+expect step_rec 0
+expect white_mute 0
+expect kb_mode 0
 expect playing 0
 expect sc_src 2
 expect active_slot 1
@@ -22,21 +24,25 @@ turn PRESET 1
 wait 40
 expect active_slot 1
 
-# Trigger RAINS (b5) and SWARMZ (b7) on EDIT and verify clean audio + zero NaNs
+# Select RAINS silently with black key b5, trigger with aligned white key w7 (F4); same for SWARMZ (b7 + w9 A4)
 tap EDIT
 wait 40
 peakreset
 tapkey b5
-wait 220
+wait 40
 expect track 5
+tapkey w7
+wait 220
 expect peak_db_min -35
 expect nan_cnt 0
 shot flare_rains.png
 
 peakreset
 tapkey b7
-wait 220
+wait 40
 expect track 7
+tapkey w9
+wait 220
 expect peak_db_min -35
 expect nan_cnt 0
 shot flare_swarmz.png
@@ -53,22 +59,71 @@ expect nan_cnt 0
 expect max_steps_blk 1
 shot flare_home.png
 
-# Cycle black-key modes via HOME tap while on HOME: PLAY(0) -> SEL(1) -> MUTE(2) -> PLAY(0)
-tap HOME
+# Highest F (w14 = F5) toggles white keys between PLAY (0) and MUTE (1) without leaving screen!
+tapkey w14
 wait 40
-expect kmode 1
-tap HOME
-wait 40
-expect kmode 2
-tapkey b0
+expect screen 0
+expect white_mute 1
+tapkey w0
 wait 40
 expect muted0 1
-tapkey b0
+tapkey w0
 wait 40
 expect muted0 0
-tap HOME
+tapkey w11
 wait 40
-expect kmode 0
+expect fx1_muted 1
+tapkey w11
+wait 40
+expect fx1_muted 0
+tapkey w14
+wait 40
+expect white_mute 0
+
+# ARP + REC toggles Chromatic Keyboard mode (KB MODE) from any screen; OCT+/OCT- shifts kb_oct
+press ARP
+wait 20
+press REC
+wait 20
+release REC
+release ARP
+wait 40
+expect screen 0
+expect kb_mode 1
+tap OCT+
+wait 30
+expect kb_oct 1
+tap OCT-
+wait 30
+expect kb_oct 0
+tapkey w4
+wait 40
+press ARP
+wait 20
+press REC
+wait 20
+release REC
+release ARP
+wait 40
+expect kb_mode 0
+
+# Hold REC + tap PLAY toggles LIVE REC without stopping transport!
+press REC
+wait 20
+tap PLAY
+wait 20
+release REC
+wait 40
+expect playing 1
+expect live_rec 1
+press REC
+wait 20
+tap PLAY
+wait 20
+release REC
+wait 40
+expect playing 1
+expect live_rec 0
 
 # EDIT screen: PRESET picks grouped family (9 families), ALGORITHM picks LXR/PLAITY/SAMPLE/RINGY variant, SELECT sets pitch
 tap EDIT
@@ -249,7 +304,11 @@ wait 40
 expect note0 36
 expect nlen0 0
 
-# Verify positive/negative MICRO timing (+28% late on step 0, -28% early on step 4) + RETRIG (2x)
+# Verify REC toggles Step Sequencer on white keys (never leaves screen) + positive/negative MICRO & RETRIG!
+tap REC
+wait 40
+expect step_rec 1
+expect screen 8
 key w0 down
 wait 20
 turn K2 4
@@ -325,7 +384,7 @@ turn PRESET 1
 wait 1100
 expect seq_mode 1
 
-# Elektron P-Lock: hold white key w0 on EDIT and turn K1
+# Elektron P-Lock: hold white key w0 on EDIT and turn K1 (while step_rec is ON!)
 tap EDIT
 wait 40
 key w0 down
@@ -363,6 +422,9 @@ expect step0_sa_plock 0
 expect step0_plock 0
 tapkey w0
 wait 30
+tap REC
+wait 40
+expect step_rec 0
 tapkey b8
 wait 40
 expect track 8
@@ -420,6 +482,12 @@ shot flare_master.png
 tap PLAY
 wait 60
 expect playing 0
+# Single short snare hit (T2 = white key w1 G3) into an idle Tape Delay must NEVER freeze before the first echo (~363 ms) arrives!
+wait 1800
+tapkey w1
+wait 420
+expect fx1_echo_hot 1
+expect nan_cnt 0
 tap SAVE
 wait 60
 expect screen 9

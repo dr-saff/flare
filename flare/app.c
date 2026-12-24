@@ -74,9 +74,15 @@ static int flash_write_paced(uint32_t off, const void *src, uint32_t n)
 
 #include "pat_bank.h"
 
-/* Physical FM-1 key maps: 16 white keys (steps 1..16) and 11 black keys (T1..T8, FX1, FX2, MASTER) */
-static const uint8_t WHITE_KEYS[16] = PLAT_WHITE_KEYS;
-static const uint8_t BLACK_KEYS[11] = PLAT_BLACK_KEYS;
+/* Physical FM-1 key maps (0=F3 .. 26=G5):
+ *   11 black keys = silent track/bus select (T1..T8, FX1, FX2, MST)
+ *   16 white keys = 16 steps when REC is ON; when REC is OFF, aligned white keys below/left of
+ *                   each black key (T1..T8 = F3,G3,A3,C4,D4,F4,G4,A4; FX1/FX2 = C5,D5) play or mute,
+ *                   and highest F (F5 = key 24) toggles PLAY (LED ON) <-> MUTE (LED OFF). */
+static const uint8_t WHITE_KEYS[16]       = PLAT_WHITE_KEYS;
+static const uint8_t BLACK_KEYS[11]       = PLAT_BLACK_KEYS;
+static const uint8_t TRACK_WHITE_KEYS[10] = { 0, 2, 4, 7, 9, 12, 14, 16, 19, 21 };
+#define MUTE_TOGGLE_KEY 24u /* highest F (F5, W14): LED ON = white keys PLAY, LED OFF = white keys MUTE */
 
 /* Active state */
 static pattern_t pat;
@@ -111,7 +117,10 @@ static uint8_t  screen       = SCR_HOME;
 static uint8_t  home_prev_screen = SCR_HOME;
 static uint8_t  sel_bus      = 0u;        /* 0..7 = T1..T8, 8 = FX1, 9 = FX2, 10 = MASTER */
 static uint8_t  last_trk     = 0u;        /* 0..7 last voice track */
-static uint8_t  kmode        = KMODE_PLAY;/* PLAY / SEL / MUTE (cycled by tapping HOME on HOME) */
+static uint8_t  step_rec     = 0u;        /* 1 = Elektron Grid Step Sequencer on 16 white keys (REC tap) */
+static uint8_t  white_mute   = 0u;        /* 0 = white keys PLAY (F5 LED ON), 1 = white keys MUTE (F5 LED OFF) */
+static uint8_t  kb_mode      = 0u;        /* 1 = 27-key chromatic keyboard mode (ARP + REC chord) */
+static int8_t   kb_oct       = 0;         /* -2..+3 octave shift in kb_mode */
 static uint8_t  step_page    = 0u;        /* 0..7 (pages 1..8 -> up to 128 steps) */
 static uint8_t  tfx_page     = 0u;        /* 0 = BARK main, 1 = BARK Page 2 Ring Mod */
 static uint8_t  fx1_page     = 0u;        /* 0 = Main FX1, 1 = Tape Delay Page 2 (Speed/Width/Freeze/Wow) */
@@ -120,6 +129,7 @@ static uint8_t  glo_sel      = 0u;        /* GLO menu row */
 /* Crescent-exact SAVE (PATTERNS) screen state */
 #define SAVE_HOLD_MS      450u
 #define SAVE_CONFIRM_MS   3000u
+#define REC_FILL_HOLD_MS  350u
 static uint8_t  preset_cursor   = 1u;     /* 0 = 00 INIT PATCH, 1..16 = user slots 0..15 */
 static uint8_t  preset_confirm  = 0u;     /* 0 = none, 1 = overwrite armed, 2 = clear armed */
 static uint32_t preset_confirm_at = 0u;
@@ -133,6 +143,9 @@ static uint8_t  pat_revert_slot = 0u;
 static int8_t   held_step    = -1;        /* 0..127 white key currently held for Elektron P-Lock */
 static uint8_t  held_step_plocked = 0u;   /* 1 if a knob was turned while holding white key */
 static uint8_t  live_rec     = 0u;
+static uint32_t rec_hold_t0  = 0u;
+static uint8_t  rec_combo    = 0u;
+static uint8_t  arp_combo    = 0u;
 static uint8_t  dirty        = 0u;
 static uint32_t save_hold_t0 = 0u;
 static uint8_t  save_long_fired = 0u;
@@ -1141,6 +1154,13 @@ static int find_black_idx(uint32_t k)
     return -1;
 }
 
+static int find_track_white_idx(uint32_t k)
+{
+    int i;
+    for (i = 0; i < 10; i++) if (TRACK_WHITE_KEYS[i] == k) return i;
+    return -1;
+}
+
 static uint8_t active_lane_len(uint8_t lane)
 {
     if (lane < N_TRACKS) return pat.trk[lane].seq_len;
@@ -2019,8 +2039,7 @@ static void handle_inputs(void)
     if (b_rise || k_rise) dismiss_hot_list();
     if (preset_confirm != 0u && (now - preset_confirm_at) >= SAVE_CONFIRM_MS) preset_confirm = 0u;
 
-    /* B_HOME: Go to HOME mixer; tap HOME again while on HOME to cycle PLAY -> SEL -> MUTE;
-     * when holding a step key, tap HOME to clear all P-locks & step overrides on that step! */
+    /* B_HOME: Go to HOME mixer; when holding a step key in STEP REC, clear all P-locks & step overrides! */
     if (b_rise & (1u << B_HOME)) {
         if (held_step >= 0) {
             uint8_t lane = active_step_lane();
@@ -2033,9 +2052,7 @@ static void handle_inputs(void)
             held_step_plocked = 1u;
             dirty = 1u;
             show_toast("LOCK CLR");
-        } else if (screen == SCR_HOME) {
-            kmode = (uint8_t)((kmode + 1u) % N_KMODE);
-        } else {
+        } else if (screen != SCR_HOME) {
             home_prev_screen = screen;
             enter_track_screen(SCR_HOME);
         }
@@ -2045,7 +2062,6 @@ static void handle_inputs(void)
     if (b_rise & (1u << B_SEL))  enter_track_screen(SCR_FLT);
     if (b_rise & (1u << B_LFO))  enter_track_screen(SCR_LFO);
     if (b_rise & (1u << B_SEQ))  { screen = SCR_SEQ;  preset_renaming = 0u; preset_confirm = 0u; }
-    if (b_rise & (1u << B_ARP))  { screen = SCR_TRIG; preset_renaming = 0u; preset_confirm = 0u; }
     if (b_rise & (1u << B_GLO))  { screen = SCR_GLO;  preset_renaming = 0u; preset_confirm = 0u; }
     /* B_FX: Per-Track Insert FX (Crescent BARK); second tap toggles BARK P1 <-> P2 (Ring Mod) */
     if (b_rise & (1u << B_FX))   {
@@ -2053,19 +2069,93 @@ static void handle_inputs(void)
         else { enter_track_screen(SCR_TFX); tfx_page = 0u; }
     }
 
-    /* B_PLAY: Transport Start / Stop */
+    /* B_ARP + B_REC chord -> toggle Chromatic Keyboard mode from ANY screen;
+     * B_ARP alone (on release) -> open TRIG screen (NOTE/N.LEN/PROB/MICRO/RETRIG/VEL) */
+    if (b_rise & (1u << B_ARP)) {
+        if (btns & (1u << B_REC)) {
+            arp_combo = 1u;
+            rec_combo = 1u;
+            kb_mode ^= 1u;
+            if (kb_mode) { step_rec = 0u; held_step = -1; held_step_plocked = 0u; }
+            show_toast(kb_mode ? "KB MODE" : "TRACK MODE");
+        } else {
+            arp_combo = 0u;
+        }
+    }
+    if (b_fall & (1u << B_ARP)) {
+        if (!arp_combo) {
+            screen = SCR_TRIG;
+            preset_renaming = 0u;
+            preset_confirm = 0u;
+        }
+        arp_combo = 0u;
+    }
+
+    /* B_PLAY + B_REC -> Live Record (Elektron style);
+     * B_PLAY alone   -> Instant Transport Start / Stop */
     if (b_rise & (1u << B_PLAY)) {
-        if (seq_running) {
+        if (btns & (1u << B_REC)) {
+            rec_combo = 1u;
+            live_rec ^= 1u;
+            if (live_rec) {
+                step_rec = 0u;
+                white_mute = 0u;
+                held_step = -1;
+                held_step_plocked = 0u;
+                if (!seq_running) ui_ev_push(UIEV_PLAY_START, 0u, 0, 0u);
+            }
+            show_toast(live_rec ? "LIVE REC" : "LIVE OFF");
+        } else if (seq_running) {
             seq_running = 0u;
             seq_fire_now = 0u;
+            live_rec = 0u;
             ui_ev_push(UIEV_PLAY_STOP, 0u, 0, 0u);
         } else {
             ui_ev_push(UIEV_PLAY_START, 0u, 0, 0u);
         }
     }
 
-    /* B_REC: Toggle Live Record */
-    if (b_rise & (1u << B_REC)) live_rec ^= 1u;
+    /* B_REC gestures:
+     *   Short tap REC (<350 ms) : Toggle Elektron Step Sequencer on white keys (never changes screen!)
+     *   ARP + REC (either order): Toggle Chromatic Keyboard mode (KB MODE)
+     *   PLAY + REC (either order): Toggle Live Record (LIVE REC)
+     *   Hold REC (>=350 ms)     : FILL trig condition while held (releases without toggling step_rec) */
+    if (b_rise & (1u << B_REC)) {
+        if (btns & (1u << B_ARP)) {
+            arp_combo = 1u;
+            rec_combo = 1u;
+            kb_mode ^= 1u;
+            if (kb_mode) { step_rec = 0u; held_step = -1; held_step_plocked = 0u; }
+            show_toast(kb_mode ? "KB MODE" : "TRACK MODE");
+        } else if (btns & (1u << B_PLAY)) {
+            rec_combo = 1u;
+            live_rec ^= 1u;
+            if (live_rec) {
+                step_rec = 0u;
+                white_mute = 0u;
+                held_step = -1;
+                held_step_plocked = 0u;
+            }
+            show_toast(live_rec ? "LIVE REC" : "LIVE OFF");
+        } else {
+            rec_hold_t0 = now;
+            rec_combo = 0u;
+        }
+    }
+    if (b_fall & (1u << B_REC)) {
+        if (!rec_combo && (now - rec_hold_t0) < REC_FILL_HOLD_MS) {
+            step_rec ^= 1u;
+            if (step_rec) {
+                live_rec = 0u;
+                kb_mode = 0u;
+            } else {
+                held_step = -1;
+                held_step_plocked = 0u;
+            }
+            show_toast(step_rec ? "STEP REC" : (white_mute ? "TRACK MUTE" : "TRACK PLAY"));
+        }
+        rec_combo = 0u;
+    }
 
     /* Exact Crescent SAVE gestures:
      *   HOME + SAVE      : Quick-Restore from flash working state
@@ -2102,110 +2192,154 @@ static void handle_inputs(void)
         }
     }
 
-    /* OCT- / OCT+: page 1..8 (up to 128 steps) */
+    /* OCT- / OCT+: shift keyboard octave in KB mode, or step page 1..8 (up to 128 steps) */
     if (b_rise & (1u << B_OCTDN)) {
-        if (step_page > 0u) step_page--;
+        if (kb_mode) {
+            if (kb_oct > -2) kb_oct--;
+        } else {
+            if (step_page > 0u) step_page--;
+        }
     }
     if (b_rise & (1u << B_OCTUP)) {
-        uint8_t lane = active_step_lane();
-        uint8_t len = active_lane_len(lane);
-        if (step_page < 7u) {
-            step_page++;
-            uint8_t need = (uint8_t)((step_page + 1u) * 16u);
-            if (len < need) {
-                if (lane < N_TRACKS) pat.trk[lane].seq_len = need;
-                else pat.bus_len[lane - BUS_FX1] = need;
-                dirty = 1u;
+        if (kb_mode) {
+            if (kb_oct < 3) kb_oct++;
+        } else {
+            uint8_t lane = active_step_lane();
+            uint8_t len = active_lane_len(lane);
+            if (step_page < 7u) {
+                step_page++;
+                uint8_t need = (uint8_t)((step_page + 1u) * 16u);
+                if (len < need) {
+                    if (lane < N_TRACKS) pat.trk[lane].seq_len = need;
+                    else pat.bus_len[lane - BUS_FX1] = need;
+                    dirty = 1u;
+                }
             }
         }
     }
 
-    /* 27-Key Handling: 11 Black keys = 8 Tracks + FX1 + FX2 + MASTER; 16 White keys = 16 steps */
+    /* 27-Key Handling:
+     *   1. KB MODE (ARP+REC): all 27 keys play last_trk chromatically (supports LIVE REC + legato)
+     *   2. NORMAL / STEP REC:
+     *      - Black keys (B0..B10): ALWAYS select T1..T8 / FX1 / FX2 / MST silently (never plays!)
+     *      - White keys when REC ON  (step_rec=1): 16-step Elektron sequencer + hold-key P-locks
+     *      - White keys when REC OFF (step_rec=0): aligned keys T1..T8 (F3,G3,A3,C4,D4,F4,G4,A4)
+     *        play tracks (F5 LED ON) or mute T1..T8/FX1/FX2 (F5 LED OFF); F5 (key 24) toggles! */
     for (k = 0; k < NKEYS; k++) {
         if (k_rise & (1u << k)) {
-            int bi = find_black_idx(k);
-            if (bi >= 0) {
-                if (kmode == KMODE_MUTE) {
-                    if (bi < N_TRACKS) pat.trk[bi].muted ^= 1u;
-                    else if (bi == BUS_FX1) pat.fx.fx1_muted ^= 1u;
-                    else if (bi == BUS_FX2) pat.fx.fx2_muted ^= 1u;
-                    else pat.fx.mst_bypass ^= 1u;
-                } else {
-                    int same_bus = (sel_bus == (uint8_t)bi);
-                    sel_bus = (uint8_t)bi;
-                    if (bi < N_TRACKS) {
-                        last_trk = (uint8_t)bi;
-                        if (screen == SCR_FX) screen = SCR_EDIT;
-                        if (kmode == KMODE_PLAY) {
-                            ui_ev_push(UIEV_TRIG, (uint8_t)bi, (int8_t)pat.trk[bi].base_note, 117u);
-                            if (live_rec && seq_running) {
-                                uint8_t s = trk_step[bi] > 0u ? (uint8_t)(trk_step[bi] - 1u) : 0u;
-                                step_put(&pat, (uint8_t)bi, s, 112, 0);
-                                dirty = 1u;
-                            }
-                        }
-                    } else {
-                        int has_p2 = (pat.fx.fx1_algo == FXA_TAPE_DLY || pat.fx.fx1_algo == FXA_BEADY ||
-                                      pat.fx.fx1_algo == FXA_CLOUDY || pat.fx.fx1_algo == FXA_TRYAD);
-                        if (screen == SCR_FX && same_bus && bi == BUS_FX1 && has_p2) {
-                            fx1_page ^= 1u;
-                        } else {
-                            screen = SCR_FX;
-                            fx1_page = 0u;
-                        }
-                    }
-                    clamp_step_page();
+            if (kb_mode) {
+                int32_t note = clamp(53 + (int32_t)kb_oct * 12 + (int32_t)k, 12, 108);
+                ui_ev_push(UIEV_TRIG, last_trk, (int8_t)note, 117u);
+                if (live_rec && seq_running) {
+                    uint8_t len = pat.trk[last_trk].seq_len > 0u ? pat.trk[last_trk].seq_len : 16u;
+                    uint8_t s = trk_step[last_trk] > 0u ? (uint8_t)(trk_step[last_trk] - 1u) : (uint8_t)(len - 1u);
+                    step_put(&pat, last_trk, s, 112, (int8_t)note);
+                    dirty = 1u;
                 }
                 continue;
             }
-            int wi = find_white_idx(k);
-            if (wi >= 0) {
-                int sidx = (int)step_page * 16 + wi;
-                if (sidx < (int)MAX_STEPS) {
-                    held_step = (int8_t)sidx;
-                    held_step_plocked = 0u;
+            int bi = find_black_idx(k);
+            if (bi >= 0) {
+                int same_bus = (sel_bus == (uint8_t)bi);
+                sel_bus = (uint8_t)bi;
+                if (bi < N_TRACKS) {
+                    last_trk = (uint8_t)bi;
+                    if (screen == SCR_FX) screen = SCR_EDIT;
+                } else {
+                    int has_p2 = (pat.fx.fx1_algo == FXA_TAPE_DLY || pat.fx.fx1_algo == FXA_BEADY ||
+                                  pat.fx.fx1_algo == FXA_CLOUDY || pat.fx.fx1_algo == FXA_TRYAD);
+                    if (screen == SCR_FX && same_bus && bi == BUS_FX1 && has_p2) {
+                        fx1_page ^= 1u;
+                    } else {
+                        screen = SCR_FX;
+                        fx1_page = 0u;
+                    }
+                }
+                clamp_step_page();
+                continue;
+            }
+            if (step_rec) {
+                int wi = find_white_idx(k);
+                if (wi >= 0) {
+                    int sidx = (int)step_page * 16 + wi;
+                    if (sidx < (int)MAX_STEPS) {
+                        held_step = (int8_t)sidx;
+                        held_step_plocked = 0u;
+                    }
+                }
+            } else if (k == MUTE_TOGGLE_KEY) {
+                white_mute ^= 1u;
+                if (white_mute) live_rec = 0u;
+                show_toast(white_mute ? "TRACK MUTE" : "TRACK PLAY");
+            } else {
+                int twi = find_track_white_idx(k);
+                if (twi >= 0) {
+                    if (white_mute) {
+                        if (twi < N_TRACKS) pat.trk[twi].muted ^= 1u;
+                        else if (twi == BUS_FX1) pat.fx.fx1_muted ^= 1u;
+                        else if (twi == BUS_FX2) pat.fx.fx2_muted ^= 1u;
+                    } else if (twi < N_TRACKS) {
+                        ui_ev_push(UIEV_TRIG, (uint8_t)twi, (int8_t)pat.trk[twi].base_note, 117u);
+                        if (live_rec && seq_running) {
+                            uint8_t len = pat.trk[twi].seq_len > 0u ? pat.trk[twi].seq_len : 16u;
+                            uint8_t s = trk_step[twi] > 0u ? (uint8_t)(trk_step[twi] - 1u) : (uint8_t)(len - 1u);
+                            step_put(&pat, (uint8_t)twi, s, 112, 0);
+                            dirty = 1u;
+                        }
+                    }
                 }
             }
         }
         if (k_fall & (1u << k)) {
-            int wi = find_white_idx(k);
-            if (wi >= 0) {
-                int sidx = (int)step_page * 16 + wi;
-                if (held_step == sidx) {
-                    uint8_t lane = active_step_lane();
-                    int is_euc = (lane < N_TRACKS && pat.trk[lane].seq_mode == SEQM_EUCLID);
-                    if (!held_step_plocked) {
-                        step_t *st = &pat.steps[lane][sidx];
-                        if (is_euc) {
-                            if (plock_step_has(&pat, lane, (uint8_t)sidx) || st->note != 0 ||
-                                st->cond_micro != ((7u << 4) | COND_100) ||
-                                (st->flags & (SF_RETRIG_MASK | SF_ACCENT)) != 0u) {
-                                plock_clear_step(&pat, lane, (uint8_t)sidx);
+            if (kb_mode) {
+                if (keys == 0u) ui_ev_push(UIEV_NOTE_OFF, last_trk, 0, 0u);
+                continue;
+            }
+            if (step_rec) {
+                int wi = find_white_idx(k);
+                if (wi >= 0) {
+                    int sidx = (int)step_page * 16 + wi;
+                    if (held_step == sidx) {
+                        uint8_t lane = active_step_lane();
+                        int is_euc = (lane < N_TRACKS && pat.trk[lane].seq_mode == SEQM_EUCLID);
+                        if (!held_step_plocked) {
+                            step_t *st = &pat.steps[lane][sidx];
+                            if (is_euc) {
+                                if (plock_step_has(&pat, lane, (uint8_t)sidx) || st->note != 0 ||
+                                    st->cond_micro != ((7u << 4) | COND_100) ||
+                                    (st->flags & (SF_RETRIG_MASK | SF_ACCENT)) != 0u) {
+                                    plock_clear_step(&pat, lane, (uint8_t)sidx);
+                                    st->note = 0;
+                                    st->vel = 104u;
+                                    st->cond_micro = (7u << 4) | COND_100;
+                                    st->flags &= (uint8_t)~(SF_PLOCK | SF_RETRIG_MASK | SF_ACCENT);
+                                    dirty = 1u;
+                                    show_toast("LOCK CLR");
+                                }
+                            } else if (st->flags & SF_TRIG) {
+                                st->flags = 0u;
                                 st->note = 0;
                                 st->vel = 104u;
                                 st->cond_micro = (7u << 4) | COND_100;
-                                st->flags &= (uint8_t)~(SF_PLOCK | SF_RETRIG_MASK | SF_ACCENT);
+                                plock_clear_step(&pat, lane, (uint8_t)sidx);
                                 dirty = 1u;
-                                show_toast("LOCK CLR");
+                            } else {
+                                plock_clear_step(&pat, lane, (uint8_t)sidx);
+                                st->flags = SF_TRIG;
+                                st->note = 0;
+                                st->vel = 104u;
+                                st->cond_micro = (7u << 4) | COND_100;
+                                dirty = 1u;
                             }
-                        } else if (st->flags & SF_TRIG) {
-                            st->flags = 0u;
-                            st->note = 0;
-                            st->vel = 104u;
-                            st->cond_micro = (7u << 4) | COND_100;
-                            plock_clear_step(&pat, lane, (uint8_t)sidx);
-                            dirty = 1u;
-                        } else {
-                            plock_clear_step(&pat, lane, (uint8_t)sidx);
-                            st->flags = SF_TRIG;
-                            st->note = 0;
-                            st->vel = 104u;
-                            st->cond_micro = (7u << 4) | COND_100;
-                            dirty = 1u;
                         }
+                        held_step = -1;
+                        held_step_plocked = 0u;
                     }
-                    held_step = -1;
-                    held_step_plocked = 0u;
+                }
+            } else if (!white_mute) {
+                int twi = find_track_white_idx(k);
+                if (twi >= 0 && twi < N_TRACKS) {
+                    ui_ev_push(UIEV_NOTE_OFF, (uint8_t)twi, 0, 0u);
                 }
             }
         }
@@ -2220,6 +2354,7 @@ static void update_leds(void)
 {
     uint32_t b_led = 0u, k_led = 0u;
     uint8_t lane = active_step_lane();
+    if (lane >= N_BUS) lane = 0u;
     int i;
     if (screen == SCR_HOME) b_led |= 1u << B_HOME;
     if (screen == SCR_EDIT) b_led |= 1u << B_EDIT;
@@ -2232,28 +2367,49 @@ static void update_leds(void)
     if (screen == SCR_GLO)  b_led |= 1u << B_GLO;
     if (screen == SCR_SAVE) b_led |= 1u << B_SAVE;
     if (seq_running)        b_led |= 1u << B_PLAY;
-    if (live_rec)           b_led |= 1u << B_REC;
-    if (kmode == KMODE_MUTE && ((plat_ms() >> 8) & 1u)) b_led |= 1u << B_HOME;
-
-    for (i = 0; i < N_BUS; i++) {
-        int on = 0;
-        if (kmode == KMODE_MUTE) {
-            if (i < N_TRACKS) on = !pat.trk[i].muted;
-            else if (i == BUS_FX1) on = !pat.fx.fx1_muted;
-            else if (i == BUS_FX2) on = !pat.fx.fx2_muted;
-            else on = !pat.fx.mst_bypass;
-        } else {
-            on = (i == (int)lane);
-        }
-        if (on) k_led |= 1u << BLACK_KEYS[i];
+    if (live_rec) {
+        if ((plat_ms() >> 7) & 1u) b_led |= 1u << B_REC;
+    } else if (step_rec) {
+        b_led |= 1u << B_REC;
     }
-    uint8_t cur_s = trk_step[lane];
-    uint8_t cur_prev = cur_s > 0u ? (uint8_t)(cur_s - 1u) : (uint8_t)(active_lane_len(lane) - 1u);
-    for (i = 0; i < 16; i++) {
-        int sidx = (int)step_page * 16 + i;
-        int on = lane_step_is_trig(&pat, lane, (uint8_t)sidx);
-        if (seq_running && sidx == (int)cur_prev) on = !on;
-        if (on) k_led |= 1u << WHITE_KEYS[i];
+    if (kb_mode) {
+        b_led |= (1u << B_OCTDN) | (1u << B_OCTUP);
+    }
+
+    if (kb_mode) {
+        /* Chromatic Keyboard mode: C4/C5 octave markers + active pressed keys */
+        k_led = prev_keys ^ ((1u << 7) | (1u << 19));
+    } else {
+        /* Black keys: ALWAYS show currently selected track/bus */
+        if (lane < N_BUS) k_led |= 1u << BLACK_KEYS[lane];
+
+        if (step_rec) {
+            /* REC ON: 16 white keys show active steps on current page + running playhead */
+            uint8_t cur_s = trk_step[lane];
+            uint8_t cur_prev = cur_s > 0u ? (uint8_t)(cur_s - 1u) : (uint8_t)(active_lane_len(lane) - 1u);
+            for (i = 0; i < 16; i++) {
+                int sidx = (int)step_page * 16 + i;
+                int on = lane_step_is_trig(&pat, lane, (uint8_t)sidx);
+                if (seq_running && sidx == (int)cur_prev) on = !on;
+                if (on) k_led |= 1u << WHITE_KEYS[i];
+            }
+        } else if (!white_mute) {
+            /* REC OFF, PLAY mode: highest F (key 24) ON; T1..T8 white pads light on play/hit */
+            k_led |= 1u << MUTE_TOGGLE_KEY;
+            for (i = 0; i < N_TRACKS; i++) {
+                uint32_t bit = 1u << TRACK_WHITE_KEYS[i];
+                if ((prev_keys & bit) || (!pat.trk[i].muted && g_vviz.peak[i] > 0.10f)) {
+                    k_led |= bit;
+                }
+            }
+        } else {
+            /* REC OFF, MUTE mode: highest F (key 24) OFF; aligned white keys ON = unmuted, OFF = muted */
+            for (i = 0; i < N_TRACKS; i++) {
+                if (!pat.trk[i].muted) k_led |= 1u << TRACK_WHITE_KEYS[i];
+            }
+            if (!pat.fx.fx1_muted) k_led |= 1u << TRACK_WHITE_KEYS[BUS_FX1];
+            if (!pat.fx.fx2_muted) k_led |= 1u << TRACK_WHITE_KEYS[BUS_FX2];
+        }
     }
     plat_leds(b_led, k_led);
 }
@@ -2751,8 +2907,9 @@ static void draw_screen_home(void)
         badge[2] = (char)('0' + (active_pat_slot % 10u));
         badge[3] = 0;
     }
-    uint16_t mc = (kmode == KMODE_MUTE) ? FL_YELLOW : C_GRAY;
-    draw_header(badge, pat.name, KMODE_NAMES[kmode], mc);
+    const char *mtxt = live_rec ? "LIVE" : (kb_mode ? "KB" : (step_rec ? "STEP" : (white_mute ? "MUTE" : "PLAY")));
+    uint16_t mc = (live_rec || kb_mode || white_mute) ? FL_YELLOW : (step_rec ? FL_ORANGE : FL_GRAY);
+    draw_header(badge, pat.name, mtxt, mc);
 
     /* Always-visible left KA / KS stack above K1 */
     itoa_dec((int32_t)glo.tempo_bpm, vka);
@@ -5079,7 +5236,13 @@ int app_expect(const char *what, int *got)
 {
     if (fl_str_eq(what, "screen"))      { *got = (int)screen; return 1; }
     if (fl_str_eq(what, "track"))       { *got = (int)sel_bus; return 1; }
-    if (fl_str_eq(what, "kmode"))       { *got = (int)kmode; return 1; }
+    if (fl_str_eq(what, "step_rec"))    { *got = (int)step_rec; return 1; }
+    if (fl_str_eq(what, "white_mute"))  { *got = (int)white_mute; return 1; }
+    if (fl_str_eq(what, "live_rec"))    { *got = (int)live_rec; return 1; }
+    if (fl_str_eq(what, "kb_mode"))     { *got = (int)kb_mode; return 1; }
+    if (fl_str_eq(what, "kb_oct"))      { *got = (int)kb_oct; return 1; }
+    if (fl_str_eq(what, "fx1_muted"))   { *got = (int)pat.fx.fx1_muted; return 1; }
+    if (fl_str_eq(what, "fx2_muted"))   { *got = (int)pat.fx.fx2_muted; return 1; }
     if (fl_str_eq(what, "playing"))     { *got = (int)seq_running; return 1; }
     if (fl_str_eq(what, "page"))        { *got = (int)step_page; return 1; }
     if (fl_str_eq(what, "seq_len"))     { *got = (int)active_lane_len(sel_bus); return 1; }
@@ -5095,6 +5258,7 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "retrig_hit"))  { *got = dbg_retrig_cnt > 0u ? 1 : 0; return 1; }
     if (fl_str_eq(what, "glo_saves_play")) { *got = (int)dbg_glo_saves_play; return 1; }
     if (fl_str_eq(what, "glo_dirty"))   { *got = (int)glo_dirty; return 1; }
+    if (fl_str_eq(what, "fx1_echo_hot")){ *got = g_fviz.fx1_env > 0.015f ? 1 : 0; return 1; }
     if (fl_str_eq(what, "muted0"))      { *got = (int)pat.trk[0].muted; return 1; }
     if (fl_str_eq(what, "machine0"))    { *got = (int)pat.trk[0].machine; return 1; }
     if (fl_str_eq(what, "tune0"))       { *got = (int)pat.trk[0].tune; return 1; }

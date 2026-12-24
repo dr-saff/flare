@@ -2133,8 +2133,8 @@ static void draw_header(const char *badge, const char *title, const char *right_
 #define KNOB_Y      188
 #define KNOB_RAD    14
 #define SIDE_X      30
-#define SIDE_KS_Y   45
-#define SIDE_KA_Y   113
+#define SIDE_KS_Y   44
+#define SIDE_KA_Y   112
 #define SIDE_RAD    12
 
 static void draw_dial(int32_t cx, int32_t cy, int32_t r, float v01, int bipolar,
@@ -2169,7 +2169,7 @@ static void draw_dial(int32_t cx, int32_t cy, int32_t r, float v01, int bipolar,
         int32_t lx = cx - lw / 2;
         if (lx < 2) lx = 2;
         else if (lx + lw > 238) lx = 238 - lw;
-        cv_text(lx, cy + r + 4, &FONT_XS, label, C_GRAY);
+        cv_text(lx, cy + r + 6, &FONT_XS, label, FL_GRAY);
     }
     if (valtxt) {
         int32_t vw = text_w(&FONT_XS, valtxt);

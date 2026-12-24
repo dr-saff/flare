@@ -9,4 +9,5 @@
 #define FL_YELLOW     RGB(255, 224, 72)  /* #FFE048 Solar Yellow: playhead, P-lock active, sidechain GR, MUTE */
 #define FL_YELLOW_DIM RGB(112, 96, 26)   /* #70601A dim yellow secondary accent */
 #define FL_WHITE      RGB(240, 232, 216) /* #F0E8D8 warm off-white: needles, values, held step frame */
+#define FL_GRAY       RGB(192, 188, 182) /* #C0BCB6 lighter warm-neutral grey: crisp knob labels */
 #define FL_RED        RGB(255, 72, 64)   /* #FF4840 alarms only: CPU > 90%, late audio blocks, low batt */

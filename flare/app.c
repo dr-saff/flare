@@ -81,7 +81,15 @@ static const uint8_t BLACK_KEYS[11] = PLAT_BLACK_KEYS;
 /* Active state */
 static pattern_t pat;
 static glo_cfg_t glo;
+static uint8_t   glo_dirty       = 0u;
+static uint32_t  glo_dirty_at    = 0u;
 static uint8_t   active_pat_slot = 1u; /* 0 = INIT/unsaved, 1..16 = active pattern bank slot */
+
+static inline void mark_glo_dirty(void)
+{
+    glo_dirty = 1u;
+    glo_dirty_at = plat_ms();
+}
 
 /* UI navigation */
 enum {
@@ -183,6 +191,30 @@ static uint32_t seq_tick_cnt = 0u;        /* master 16th step counter */
 static uint8_t  trk_step[N_BUS];          /* current step 0..127 per lane */
 static uint8_t  trk_bar_cnt[N_BUS];       /* loop iteration count for A:B conditions */
 static uint32_t seq_rng      = 0xF1A2E001u;
+typedef struct {
+    uint8_t  late_active;
+    uint8_t  late_step;
+    uint8_t  late_bar;
+    float    late_rem;       /* samples until late microtimed step fires */
+    float    late_intv;      /* track step interval saved for retrig spacing */
+    uint8_t  early_active;
+    uint8_t  early_step;
+    uint8_t  early_bar;
+    float    early_rem;      /* samples until early look-ahead step fires */
+    float    early_intv;     /* track step interval saved for retrig spacing */
+    uint8_t  early_done;     /* 1 = next grid step already scheduled early */
+    uint8_t  retrig_left;    /* remaining extra ratchet hits (0..3) */
+    uint8_t  retrig_step;
+    float    retrig_note;
+    float    retrig_vel;
+    float    retrig_intv;    /* samples between retrig hits */
+    float    retrig_rem;     /* samples until next retrig hit */
+} trk_sched_t;
+static trk_sched_t trk_sched[N_TRACKS];
+static uint32_t dbg_micro_late_cnt  = 0u;
+static uint32_t dbg_micro_early_cnt = 0u;
+static uint32_t dbg_retrig_cnt      = 0u;
+static uint32_t dbg_glo_saves_play  = 0u;
 static uint32_t prev_keys    = 0u;
 static uint32_t prev_btns    = 0u;
 
@@ -340,6 +372,8 @@ typedef struct {
 static void save_glo_to_flash(void)
 {
     glo_save_t gs;
+    if (seq_running) dbg_glo_saves_play++;
+    glo_dirty = 0u;
     gs.magic = GLO_MAGIC;
     gs.glo = glo;
     flash_mute_begin();
@@ -362,11 +396,12 @@ static int save_working_to_flash(int silent)
     memcpy(h->bus_len, pat.bus_len, sizeof(h->bus_len));
     for (l = 0; l < N_BUS; l++) {
         for (s = 0; s < (int)MAX_STEPS; s++) {
-            if (pat.steps[l][s].flags) {
+            const step_t *st = &pat.steps[l][s];
+            if (st->flags || st->note != 0 || st->cond_micro != ((7u << 4) | COND_100)) {
                 if (off + sizeof(packed_step_t) <= APP_STORE_PAYLOAD_MAX - 16u) {
                     packed_step_t ps;
                     ps.lane_step = pl_make_key((uint8_t)l, (uint8_t)s);
-                    ps.st = pat.steps[l][s];
+                    ps.st = *st;
                     memcpy(flare_store_buf + off, &ps, sizeof(ps));
                     off += (uint32_t)sizeof(ps);
                     ns++;
@@ -440,11 +475,12 @@ static void load_from_flash(void)
             if (glo.def_slot > PAT_BANK_COUNT) glo.def_slot = 0u;
         }
     }
+    glo_dirty = 0u;
 }
 
 /* Backup hooks */
 int  app_backup_playing(void) { return (int)seq_running; }
-void app_backup_flush(void)   { if (dirty) (void)save_working_to_flash(1); }
+void app_backup_flush(void)   { if (dirty) (void)save_working_to_flash(1); else if (glo_dirty) save_glo_to_flash(); }
 void app_backup_hold(int on)  { backup_hold = (uint8_t)(on != 0); }
 void app_backup_restored(void){ ui_ev_push(UIEV_LOAD_FLASH, 0u, 0, 0u); }
 
@@ -498,9 +534,62 @@ static void apply_bus_plocks(fx_cfg_t *fx, uint8_t lane, uint8_t step)
     }
 }
 
-static void seq_fire_step(void)
+static inline float seq_tick_len(uint32_t tick_idx, float base_step, float sw)
+{
+    float sl = (tick_idx & 1u) ? (base_step * 2.0f * (1.0f - sw)) : (base_step * 2.0f * sw);
+    return sl < 600.0f ? 600.0f : sl;
+}
+
+static void seq_exec_track_step(int l, uint8_t st_idx, uint8_t bar_cnt, float trk_interval)
+{
+    const track_cfg_t *tc = &pat.trk[l];
+    uint8_t len = tc->seq_len;
+    if (len < 1u) len = 1u;
+    if (len > MAX_STEPS) len = MAX_STEPS;
+    st_idx = (uint8_t)(st_idx % len);
+    const step_t *st = &pat.steps[l][st_idx];
+    int is_euc = (tc->seq_mode == SEQM_EUCLID);
+    int do_trig = is_euc ? euclid_step_on(st_idx, len, tc->euc_pulses, tc->euc_rot)
+                         : ((st->flags & SF_TRIG) != 0u);
+    if (!do_trig) return;
+    if (is_euc && tc->euc_prob < 100u) {
+        uint32_t r = seq_rng * 1664525u + 1013904223u;
+        seq_rng = r;
+        if (((r >> 16) % 100u) >= (uint32_t)tc->euc_prob) return;
+    }
+    uint8_t cond = st->cond_micro & 0x0Fu;
+    if (!cond_passes(cond, bar_cnt)) return;
+
+    float note = st->note > 0 ? (float)st->note : (float)tc->base_note;
+    float vel = (float)(st->vel > 0u ? st->vel : 100u) * (1.0f / 127.0f);
+    if (is_euc && tc->euc_accent > 0u) {
+        vel = euclid_step_accent(tc, st_idx) ? 1.0f : (vel * 0.62f);
+    } else if (st->flags & SF_ACCENT) {
+        vel = vel * 1.25f > 1.0f ? 1.0f : vel * 1.25f;
+    }
+    voice_trigger(l, &pat, note, vel, (int)st_idx);
+
+    /* Arm step RETRIG / ratchet (2x, 3x, 4x evenly spaced across trk_interval) */
+    uint8_t rtrg = (st->flags & SF_RETRIG_MASK) >> SF_RETRIG_SHIFT;
+    trk_sched_t *sc = &trk_sched[l];
+    if (rtrg > 0u && trk_interval >= 512.0f) {
+        float intv = trk_interval / (float)(rtrg + 1u);
+        if (intv < 256.0f) intv = 256.0f;
+        sc->retrig_left = rtrg;
+        sc->retrig_step = st_idx;
+        sc->retrig_note = note;
+        sc->retrig_vel  = vel;
+        sc->retrig_intv = intv;
+        sc->retrig_rem  = intv;
+    } else {
+        sc->retrig_left = 0u;
+    }
+}
+
+static void seq_fire_step(float base_step, float sw)
 {
     int l;
+    uint32_t next_tick = seq_tick_cnt + 1u;
     dbg_steps_in_blk++;
 
     for (l = 0; l < N_TRACKS; l++) {
@@ -513,36 +602,60 @@ static void seq_fire_step(void)
         else if (div == DIV_1_4) advance = ((seq_tick_cnt & 3u) == 0u);
         if (!advance) continue;
 
-        uint8_t st_idx = trk_step[l] % len;
-        const step_t *st = &pat.steps[l][st_idx];
-        int is_euc = (pat.trk[l].seq_mode == SEQM_EUCLID);
-        int do_trig = is_euc ? euclid_step_on(st_idx, len, pat.trk[l].euc_pulses, pat.trk[l].euc_rot)
-                             : ((st->flags & SF_TRIG) != 0u);
-        if (do_trig) {
-            int ok = 1;
-            if (is_euc && pat.trk[l].euc_prob < 100u) {
-                uint32_t r = seq_rng * 1664525u + 1013904223u;
-                seq_rng = r;
-                if (((r >> 16) % 100u) >= (uint32_t)pat.trk[l].euc_prob) ok = 0;
+        float trk_intv = (div == DIV_1_4) ? (4.0f * base_step)
+                       : (div == DIV_1_2) ? (2.0f * base_step)
+                       : seq_tick_len(next_tick, base_step, sw);
+        trk_sched_t *sc = &trk_sched[l];
+        uint8_t st_idx = (uint8_t)(trk_step[l] % len);
+        uint8_t cur_bar = trk_bar_cnt[l];
+        int32_t mic = (int32_t)(pat.steps[l][st_idx].cond_micro >> 4) - 7; /* -7..+7 = -49%..+49% of step */
+
+        /* 1. Fire or schedule current grid step (skip if already fired via early look-ahead) */
+        if (sc->early_done) {
+            sc->early_done = 0u;
+            if (sc->early_active) {
+                sc->early_active = 0u;
+                dbg_micro_early_cnt++;
+                seq_exec_track_step(l, sc->early_step, sc->early_bar, sc->early_intv);
             }
-            if (ok) {
-                uint8_t cond = st->cond_micro & 0x0Fu;
-                ok = cond_passes(cond, trk_bar_cnt[l]);
+        } else {
+            if (sc->late_active) {
+                sc->late_active = 0u;
+                dbg_micro_late_cnt++;
+                seq_exec_track_step(l, sc->late_step, sc->late_bar, sc->late_intv);
             }
-            if (ok) {
-                float note = st->note > 0 ? (float)st->note : (float)pat.trk[l].base_note;
-                float vel = (float)(st->vel > 0u ? st->vel : 100u) * (1.0f / 127.0f);
-                if (is_euc && pat.trk[l].euc_accent > 0u) {
-                    vel = euclid_step_accent(&pat.trk[l], st_idx) ? 1.0f : (vel * 0.62f);
-                } else if (st->flags & SF_ACCENT) {
-                    vel = vel * 1.25f > 1.0f ? 1.0f : vel * 1.25f;
-                }
-                voice_trigger(l, &pat, note, vel, (int)st_idx);
+            if (mic > 0) {
+                sc->late_active = 1u;
+                sc->late_step   = st_idx;
+                sc->late_bar    = cur_bar;
+                sc->late_rem    = (float)mic * 0.07f * trk_intv;
+                sc->late_intv   = trk_intv;
+            } else {
+                seq_exec_track_step(l, st_idx, cur_bar, trk_intv);
             }
         }
+
+        /* 2. Advance track step pointer */
         uint8_t next = (uint8_t)(st_idx + 1u);
-        if (next >= len) { next = 0u; trk_bar_cnt[l]++; }
+        uint8_t next_bar = cur_bar;
+        if (next >= len) { next = 0u; next_bar = (uint8_t)(cur_bar + 1u); trk_bar_cnt[l] = next_bar; }
         trk_step[l] = next;
+
+        /* 3. Look-ahead for NEXT step: negative microtiming fires early before the next grid boundary */
+        int32_t next_mic = (int32_t)(pat.steps[l][next].cond_micro >> 4) - 7;
+        if (next_mic < 0) {
+            float early_dly = (1.0f + (float)next_mic * 0.07f) * trk_intv;
+            if (early_dly < 1.0f) early_dly = 1.0f;
+            sc->early_active = 1u;
+            sc->early_step   = next;
+            sc->early_bar    = next_bar;
+            sc->early_rem    = early_dly;
+            sc->early_intv   = trk_intv;
+            sc->early_done   = 1u;
+        } else {
+            sc->early_active = 0u;
+            sc->early_done   = 0u;
+        }
     }
 
     /* Advance FX1 / FX2 / MASTER P-Lock lanes */
@@ -557,25 +670,58 @@ static void seq_fire_step(void)
 
 static void seq_tick_block(uint32_t n)
 {
+    int l;
+    float fn = (float)n;
     if (!seq_running) return;
-    if (seq_fire_now) {
-        seq_fire_now = 0u;
-        seq_phase = 0.0f;
-        seq_fire_step();
-    }
     /* 16th-note step duration in samples */
     float bpm = (float)(glo.tempo_bpm >= 40u ? glo.tempo_bpm : 120u);
     float base_step = (44100.0f * 15.0f) / bpm;
-    voice_set_step_samples(base_step);
-    /* Swing shifts odd 16th notes */
     float sw = (float)glo.swing * 0.01f; /* 0.50 .. 0.75 */
-    float step_len = (seq_tick_cnt & 1u) ? (base_step * 2.0f * (1.0f - sw)) : (base_step * 2.0f * sw);
-    if (step_len < 600.0f) step_len = 600.0f;
-    seq_phase += (float)n;
+    voice_set_step_samples(base_step);
+
+    if (seq_fire_now) {
+        seq_fire_now = 0u;
+        seq_phase = 0.0f;
+        seq_fire_step(base_step, sw);
+    }
+
+    /* Advance pending per-track retrigs, late microtimed steps, and early look-ahead steps */
+    for (l = 0; l < N_TRACKS; l++) {
+        trk_sched_t *sc = &trk_sched[l];
+        if (sc->retrig_left) {
+            sc->retrig_rem -= fn;
+            if (sc->retrig_rem <= 0.0f) {
+                sc->retrig_left--;
+                sc->retrig_rem += sc->retrig_intv;
+                dbg_retrig_cnt++;
+                voice_trigger(l, &pat, sc->retrig_note, sc->retrig_vel, (int)sc->retrig_step);
+            }
+        }
+        if (sc->late_active) {
+            sc->late_rem -= fn;
+            if (sc->late_rem <= 0.0f) {
+                sc->late_active = 0u;
+                dbg_micro_late_cnt++;
+                seq_exec_track_step(l, sc->late_step, sc->late_bar, sc->late_intv);
+            }
+        }
+        if (sc->early_active) {
+            sc->early_rem -= fn;
+            if (sc->early_rem <= 0.0f) {
+                sc->early_active = 0u;
+                dbg_micro_early_cnt++;
+                seq_exec_track_step(l, sc->early_step, sc->early_bar, sc->early_intv);
+            }
+        }
+    }
+
+    /* Swing shifts odd 16th notes */
+    float step_len = seq_tick_len(seq_tick_cnt, base_step, sw);
+    seq_phase += fn;
     if (seq_phase >= step_len) {
         seq_phase -= step_len;
         if (seq_phase >= step_len) seq_phase = 0.0f;
-        seq_fire_step();
+        seq_fire_step(base_step, sw);
     }
 }
 
@@ -634,6 +780,7 @@ static void drain_ui_events(void)
             voice_set_step_samples((44100.0f * 15.0f) / bpm);
             memset(trk_step, 0, sizeof(trk_step));
             memset(trk_bar_cnt, 0, sizeof(trk_bar_cnt));
+            memset(trk_sched, 0, sizeof(trk_sched));
             seq_tick_cnt = 0u;
             seq_phase = 0.0f;
             seq_fire_now = 1u;
@@ -644,12 +791,14 @@ static void drain_ui_events(void)
             int t;
             seq_running = 0u;
             seq_fire_now = 0u;
+            memset(trk_sched, 0, sizeof(trk_sched));
             for (t = 0; t < N_TRACKS; t++) voice_note_off(t);
             break;
         }
         case UIEV_PANIC:
             seq_running = 0u;
             seq_fire_now = 0u;
+            memset(trk_sched, 0, sizeof(trk_sched));
             voice_panic();
             fx_reset();
             memset(buf_dry_l, 0, sizeof(buf_dry_l));
@@ -1278,7 +1427,7 @@ static void handle_save_encoders(int32_t e_pre, int32_t e_sel, int32_t e_alg, co
     if (e_sel) {
         pat_slot_hdr_t h;
         glo.def_slot = preset_step_default_slot(glo.def_slot, e_sel);
-        save_glo_to_flash();
+        mark_glo_dirty();
         if (glo.def_slot == 0u) show_toast("TPL INIT");
         else if (pat_bank_read_hdr((uint8_t)(glo.def_slot - 1u), &h)) {
             str_set(msg, "TPL "); str_append(msg, h.name); show_toast(msg);
@@ -1350,18 +1499,19 @@ static void handle_encoders(void)
         if (e_pre != 0) glo_sel = (uint8_t)((glo_sel + N_GLO + (e_pre > 0 ? 1 : -1)) % N_GLO);
         int32_t d = e_sel ? e_sel : (e_k[3] ? e_k[3] : (e_k[0] ? e_k[0] : (e_k[1] ? e_k[1] : (e_k[2] ? e_k[2] : e_alg))));
         if (d != 0) {
+            int persist = 1;
             switch (glo_sel) {
             case GLO_CLOCK:    glo.clock_src = (uint8_t)((glo.clock_src + 3u + (d > 0 ? 1u : 2u)) % 3u); break;
             case GLO_LARGE_UI: glo.large_ui ^= 1u; break;
             case GLO_MIDI_CH:  glo.midi_ch = (uint8_t)((glo.midi_ch + 17u + (d > 0 ? 1u : 16u)) % 17u); break;
-            case GLO_PANIC:    app_panic(); show_toast("PANIC"); break;
-            case GLO_PERF:     prof_c1_peak_pct = 0u; prof_c2_peak_pct = 0u; prof_late = 0u; break;
+            case GLO_PANIC:    app_panic(); show_toast("PANIC"); persist = 0; break;
+            case GLO_PERF:     prof_c1_peak_pct = 0u; prof_c2_peak_pct = 0u; prof_late = 0u; persist = 0; break;
             case GLO_SWING:    glo.swing = (uint8_t)clamp((int32_t)glo.swing + d, 50, 75); break;
             case GLO_TEMPO:    glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + d, 40, 240); break;
             case GLO_VISUALS:  glo.visuals ^= 1u; break;
-            default: break;
+            default:           persist = 0; break;
             }
-            save_glo_to_flash();
+            if (persist) mark_glo_dirty();
         }
         return;
     }
@@ -1372,8 +1522,8 @@ static void handle_encoders(void)
      *   SELECT = mid-left KS knob (Pitch / Dest / Length / Curve / Flt Env / Return / Swing) */
     if (screen == SCR_HOME) {
         /* PRESET intentionally inert on HOME: pattern loading/switching ONLY on SAVE screen! */
-        if (e_alg != 0) { dismiss_hot_list(); glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + e_alg, 40, 240); }
-        if (e_sel != 0) { dismiss_hot_list(); glo.swing = (uint8_t)clamp((int32_t)glo.swing + e_sel, 50, 75); }
+        if (e_alg != 0) { dismiss_hot_list(); glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + e_alg, 40, 240); mark_glo_dirty(); }
+        if (e_sel != 0) { dismiss_hot_list(); glo.swing = (uint8_t)clamp((int32_t)glo.swing + e_sel, 50, 75); mark_glo_dirty(); }
         if (e_k[0]) edit_u8_lockable(last_trk, PL_LEVEL,  &tc->level,  e_k[0] * 2, 0, 100);
         if (e_k[1]) edit_s8_lockable(last_trk, PL_PAN,    &tc->pan,    e_k[1] * 2, -50, 50);
         if (e_k[2]) edit_u8_lockable(last_trk, PL_SEND_A, &tc->send_a, e_k[2] * 2, 0, 100);
@@ -1735,8 +1885,8 @@ static void handle_encoders(void)
                     dirty = 1u;
                 }
             } else {
-                if (e_k[1]) glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + e_k[1], 40, 240);
-                if (e_k[2]) glo.swing = (uint8_t)clamp((int32_t)glo.swing + e_k[2], 50, 75);
+                if (e_k[1]) { glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + e_k[1], 40, 240); mark_glo_dirty(); }
+                if (e_k[2]) { glo.swing = (uint8_t)clamp((int32_t)glo.swing + e_k[2], 50, 75); mark_glo_dirty(); }
                 if (e_k[3]) {
                     uint8_t len = active_lane_len(sel_bus);
                     uint8_t maxp = len > 0u ? (uint8_t)((len - 1u) >> 4) : 0u;
@@ -2028,6 +2178,7 @@ static void handle_inputs(void)
                         step_t *st = &pat.steps[lane][sidx];
                         if (is_euc) {
                             if (plock_step_has(&pat, lane, (uint8_t)sidx) || st->note != 0 ||
+                                st->cond_micro != ((7u << 4) | COND_100) ||
                                 (st->flags & (SF_RETRIG_MASK | SF_ACCENT)) != 0u) {
                                 plock_clear_step(&pat, lane, (uint8_t)sidx);
                                 st->note = 0;
@@ -3673,9 +3824,11 @@ static void draw_screen_trig(void)
         int on = (sidx < (int)len) && lane_step_is_trig(&pat, sel_bus, (uint8_t)sidx);
         int is_acc = on && (sel_bus < N_TRACKS) && (pat.trk[sel_bus].seq_mode == SEQM_EUCLID) &&
                      euclid_step_accent(&pat.trk[sel_bus], (uint8_t)sidx);
-        int custom_note = (sel_bus < N_TRACKS) && (pat.steps[sel_bus][sidx].note > 0) &&
-                          (pat.steps[sel_bus][sidx].note != (int8_t)pat.trk[sel_bus].base_note);
-        int pl = on && (plock_step_has(&pat, sel_bus, (uint8_t)sidx) || custom_note);
+        int custom_trig = (sel_bus < N_TRACKS) && (
+            (pat.steps[sel_bus][sidx].note > 0 && pat.steps[sel_bus][sidx].note != (int8_t)pat.trk[sel_bus].base_note) ||
+            (pat.steps[sel_bus][sidx].cond_micro != ((7u << 4) | COND_100)) ||
+            ((pat.steps[sel_bus][sidx].flags & SF_RETRIG_MASK) != 0u));
+        int pl = on && (plock_step_has(&pat, sel_bus, (uint8_t)sidx) || custom_trig);
         int is_cur = seq_running && (sidx == (int)cur_prev);
         int is_held = (sidx == (int)held_step);
         if (is_cur) {
@@ -3698,7 +3851,7 @@ static void draw_screen_trig(void)
     uint8_t cond = st->cond_micro & 0x0Fu;
     int32_t mic  = (int32_t)(st->cond_micro >> 4) - 7;
     uint8_t rtrg = (st->flags & SF_RETRIG_MASK) >> SF_RETRIG_SHIFT;
-    fmt_signed(mic, "", v1);
+    fmt_signed(mic * 7, "%", v1);
     v2[0] = (char)('1' + rtrg); v2[1] = 'x'; v2[2] = 0;
     itoa_dec(st->vel, v3);
     uint16_t hc = held_step >= 0 ? FL_YELLOW : FL_ORANGE;
@@ -4865,6 +5018,15 @@ void app_frame(void)
         hot_list = HL_NONE;
     }
 
+    /* Persist global settings (tempo/swing/MIDI/etc.) cleanly once playback stops & tails settle,
+     * so turning TEMPO or any GLO knob while a pattern is playing NEVER stalls flash or crackles audio. */
+    if (glo_dirty && !in_splash && !seq_running && !prev_keys && held_step < 0 && !backup_hold) {
+        uint32_t idle_ms = now - glo_dirty_at;
+        if (idle_ms >= 1200u && (g_fviz.mst_in_peak < 0.01f || idle_ms >= 2200u)) {
+            save_glo_to_flash();
+        }
+    }
+
     cv_begin(240, 240, C_BLACK);
     if (in_splash) {
         draw_boot_splash();
@@ -4928,6 +5090,11 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "euc_prob"))    { *got = (int)(sel_bus < N_TRACKS ? pat.trk[sel_bus].euc_prob : 0); return 1; }
     if (fl_str_eq(what, "samples"))     { *got = (int)g_sbank.count; return 1; }
     if (fl_str_eq(what, "tempo"))       { *got = (int)glo.tempo_bpm; return 1; }
+    if (fl_str_eq(what, "micro_late"))  { *got = dbg_micro_late_cnt > 0u ? 1 : 0; return 1; }
+    if (fl_str_eq(what, "micro_early")) { *got = dbg_micro_early_cnt > 0u ? 1 : 0; return 1; }
+    if (fl_str_eq(what, "retrig_hit"))  { *got = dbg_retrig_cnt > 0u ? 1 : 0; return 1; }
+    if (fl_str_eq(what, "glo_saves_play")) { *got = (int)dbg_glo_saves_play; return 1; }
+    if (fl_str_eq(what, "glo_dirty"))   { *got = (int)glo_dirty; return 1; }
     if (fl_str_eq(what, "muted0"))      { *got = (int)pat.trk[0].muted; return 1; }
     if (fl_str_eq(what, "machine0"))    { *got = (int)pat.trk[0].machine; return 1; }
     if (fl_str_eq(what, "tune0"))       { *got = (int)pat.trk[0].tune; return 1; }

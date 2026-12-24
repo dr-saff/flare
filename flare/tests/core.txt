@@ -248,6 +248,37 @@ turn ALGO -5
 wait 40
 expect note0 36
 expect nlen0 0
+
+# Verify positive/negative MICRO timing (+28% late on step 0, -28% early on step 4) + RETRIG (2x)
+key w0 down
+wait 20
+turn K2 4
+turn K3 1
+wait 20
+key w0 up
+wait 40
+key w4 down
+wait 20
+turn K2 -4
+wait 20
+key w4 up
+wait 4000
+expect micro_late 1
+expect micro_early 1
+expect retrig_hit 1
+expect nan_cnt 0
+key w0 down
+wait 20
+turn K2 -4
+turn K3 -1
+wait 20
+key w0 up
+key w4 down
+wait 20
+turn K2 4
+wait 20
+key w4 up
+wait 40
 expect swarmz_mod 25
 # Verify locking a note on step 3 (w2) then resetting the trig clears st->note completely
 key w2 down
@@ -447,14 +478,29 @@ turn PRESET 4
 wait 60
 expect glo_sel 4
 shot flare_glo_perf.png
+# Change TEMPO on GLO while playing: must NOT stall/save flash during playback, then flush cleanly after stop!
+turn PRESET 2
+wait 40
+expect glo_sel 6
+turn SELECT 6
+wait 120
+turn SELECT 4
+wait 120
+expect tempo 134
+expect glo_saves_play 0
+expect glo_dirty 1
+expect nan_cnt 0
 tap PLAY
 wait 60
 expect playing 0
 expect nan_cnt 0
+wait 2400
+expect glo_dirty 0
 
-# Reboot persistence: must boot straight back into the latest loaded pattern (slot 04 DRIFT RAIN)!
+# Reboot persistence: must boot straight back into the latest loaded pattern (slot 04 DRIFT RAIN) + saved tempo!
 reboot
 wait 1600
 expect active_slot 4
 expect save_cursor 4
+expect tempo 134
 expect nan_cnt 0

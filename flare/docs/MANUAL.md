@@ -159,8 +159,8 @@ Displays a clean Digitakt-style 4×4 step grid for the active page of the select
 - **`ALGORITHM` (`N.LEN`):** Sets note/gate length (`TRIG` one-shot drum, `1/8`, `1/4`, `1/2`, `3/4`, `1`, `1.5`, `2`, `3`, `4`, `6`, `8`, `12`, `16`, `32`, `64` steps, or `INF` latched; P-lockable per step).
 - **`K1`–`K4` (edit while holding any white step key):**
   - `K1` **`PROB`:** Per-step trig probability & Elektron conditions (`100%`, `90%`, `75%`, `50%`, `25%`, `10%`, `1:2`, `2:2`, `1:4`, `2:4`, `3:4`, `4:4`, `FILL`, `!FILL`).
-  - `K2` **`MICRO`:** Signed microtiming nudge (`-7..+7`).
-  - `K3` **`RETRIG`:** Step ratchet / roll (`1x`, `2x`, `3x`, `4x`).
+  - `K2` **`MICRO`:** Signed per-step microtiming nudge (`-49%` early to `+49%` late of a step, in `7%` increments; `0%` = on grid).
+  - `K3` **`RETRIG`:** Step ratchet / roll (`1x`, `2x`, `3x`, `4x` evenly across the step).
   - `K4` **`VEL`:** Step velocity (`1–127`).
 
 ---

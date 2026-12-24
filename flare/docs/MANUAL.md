@@ -16,7 +16,7 @@
 | **16 White Keys (`REC` ON)** | **Elektron 16-step sequencer** for the active track or bus (`T1`–`T8`, `FX1`, `FX2`, `MST`): tap to toggle a trig on/off; **hold any white step key and turn any knob** to Parameter-Lock that parameter on that step; hold a white step key and tap **`HOME`** to clear all P-locks on that step |
 | **`REC`** | Short tap toggles **Step Sequencer (`STEP REC`)** on the 16 white keys without changing screens (`REC` LED solid ON); hold `≥ 350 ms` acts as **`FILL`** for `FILL`/`!FILL` trig conditions |
 | **`PLAY` + `REC`** | Toggles **Live Record (`LIVE REC`)** (`REC` LED blinks): tapping white track keys (or chromatic keys in `KB` mode) records hits directly into the running sequence |
-| **`ARP` + `REC`** | Toggles **Chromatic Keyboard mode (`KB MODE`)** from any screen (`OCT-` & `OCT+` LEDs lit): all 27 keys play the selected track chromatically (`OCT-`/`OCT+` shift octave) |
+| **`ARP` + `PLAY`** | Toggles **Chromatic Keyboard mode (`KB MODE`)** from any screen (`OCT-` & `OCT+` LEDs lit): all 27 keys play the selected track chromatically (`OCT-`/`OCT+` shift octave) |
 | **`PRESET`** | Picks the active screen's primary machine, filter type, Bark mode, LFO shape, FX algorithm, or pattern slot from a full-height alphabetical list (inert on `HOME` — pattern loading/switching happens only on `SAVE`) |
 | **`SELECT` (top-left dial)** | Always-visible top-left dial directly above `ALGORITHM`: `HOME` Swing, `EDIT` Pitch (`-24..+24 st`), `ENV` Curve, `SEL` Key Tracking, `FX` Ring Mod Mix, `LFO` Destination list, `ARP`/`TRIG` Note (track or held step), `SEQ` Length, `FX1`/`FX2` Return level, `MST` Sidechain Source, `SAVE` Default Template |
 | **`ALGORITHM` (mid-left dial)** | Always-visible middle-left dial directly above `K1`: `HOME` Tempo, `EDIT` Sample / Ringy Model / Body / Morph / Mod / Twist / Decay, `ENV` Choke Group, `SEL` Glide (Portamento), `FX` Pre/Post Filter Route, `LFO` Free/Sync, `ARP`/`TRIG` Note Length, `SEQ` Clock Divider, `FX1` Sub-mode / Quality / Morph / Tone, `FX2` Stereo Width, `MST` Bus On/Bypass, `SAVE` Bank Jump |
@@ -44,9 +44,9 @@ Flare repurposes the FM-1's 27-key keyboard into a tactile Elektron groovebox su
   - **Tap** a white key to toggle a step on or off (step LEDs mirror active trigs and invert as the playhead passes).
   - **Hold any white key + turn any knob** on any screen (`EDIT`, `ENV`, `SEL`, `FX`, `LFO`, `ARP`, `HOME`, `FX1`, `FX2`, `MST`) to create an instant **Parameter Lock** (the locked dial lights **Solar Yellow** while the step is held; locked steps show a black center square on `TRIG`).
   - **Hold a white key + tap `HOME`** to clear all P-locks on that step cleanly (`LOCK CLR`).
-- **Live Record (`PLAY` + `REC`) & Chromatic Keyboard (`ARP` + `REC`):**
+- **Live Record (`PLAY` + `REC`) & Chromatic Keyboard (`ARP` + `PLAY`):**
   - Press **`PLAY` + `REC`** to toggle real-time **Live Record** (`REC` LED blinks).
-  - Press **`ARP` + `REC`** from any screen to toggle **Chromatic Keyboard mode (`KB MODE`)**, turning all 27 keys into a melodic keyboard for the active track (`OCT-`/`OCT+` shift octave, works with legato glide and `LIVE REC`).
+  - Press **`ARP` + `PLAY`** from any screen to toggle **Chromatic Keyboard mode (`KB MODE`)**, turning all 27 keys into a melodic keyboard for the active track (`OCT-`/`OCT+` shift octave, works with legato glide and `LIVE REC`).
 
 ---
 

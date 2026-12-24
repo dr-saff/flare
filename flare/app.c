@@ -119,7 +119,7 @@ static uint8_t  sel_bus      = 0u;        /* 0..7 = T1..T8, 8 = FX1, 9 = FX2, 10
 static uint8_t  last_trk     = 0u;        /* 0..7 last voice track */
 static uint8_t  step_rec     = 0u;        /* 1 = Elektron Grid Step Sequencer on 16 white keys (REC tap) */
 static uint8_t  white_mute   = 0u;        /* 0 = white keys PLAY (F5 LED ON), 1 = white keys MUTE (F5 LED OFF) */
-static uint8_t  kb_mode      = 0u;        /* 1 = 27-key chromatic keyboard mode (ARP + REC chord) */
+static uint8_t  kb_mode      = 0u;        /* 1 = 27-key chromatic keyboard mode (ARP + PLAY chord) */
 static int8_t   kb_oct       = 0;         /* -2..+3 octave shift in kb_mode */
 static uint8_t  step_page    = 0u;        /* 0..7 (pages 1..8 -> up to 128 steps) */
 static uint8_t  tfx_page     = 0u;        /* 0 = BARK main, 1 = BARK Page 2 Ring Mod */
@@ -2069,12 +2069,11 @@ static void handle_inputs(void)
         else { enter_track_screen(SCR_TFX); tfx_page = 0u; }
     }
 
-    /* B_ARP + B_REC chord -> toggle Chromatic Keyboard mode from ANY screen;
+    /* B_ARP + B_PLAY chord -> toggle Chromatic Keyboard mode from ANY screen (without toggling transport);
      * B_ARP alone (on release) -> open TRIG screen (NOTE/N.LEN/PROB/MICRO/RETRIG/VEL) */
     if (b_rise & (1u << B_ARP)) {
-        if (btns & (1u << B_REC)) {
+        if (btns & (1u << B_PLAY)) {
             arp_combo = 1u;
-            rec_combo = 1u;
             kb_mode ^= 1u;
             if (kb_mode) { step_rec = 0u; held_step = -1; held_step_plocked = 0u; }
             show_toast(kb_mode ? "KB MODE" : "TRACK MODE");
@@ -2091,10 +2090,16 @@ static void handle_inputs(void)
         arp_combo = 0u;
     }
 
-    /* B_PLAY + B_REC -> Live Record (Elektron style);
+    /* B_ARP + B_PLAY -> Chromatic Keyboard mode (KB MODE);
+     * B_REC + B_PLAY -> Live Record (Elektron style);
      * B_PLAY alone   -> Instant Transport Start / Stop */
     if (b_rise & (1u << B_PLAY)) {
-        if (btns & (1u << B_REC)) {
+        if (btns & (1u << B_ARP)) {
+            arp_combo = 1u;
+            kb_mode ^= 1u;
+            if (kb_mode) { step_rec = 0u; held_step = -1; held_step_plocked = 0u; }
+            show_toast(kb_mode ? "KB MODE" : "TRACK MODE");
+        } else if (btns & (1u << B_REC)) {
             rec_combo = 1u;
             live_rec ^= 1u;
             if (live_rec) {
@@ -2116,18 +2121,11 @@ static void handle_inputs(void)
     }
 
     /* B_REC gestures:
-     *   Short tap REC (<350 ms) : Toggle Elektron Step Sequencer on white keys (never changes screen!)
-     *   ARP + REC (either order): Toggle Chromatic Keyboard mode (KB MODE)
+     *   Short tap REC (<350 ms)  : Toggle Elektron Step Sequencer on white keys (never changes screen!)
      *   PLAY + REC (either order): Toggle Live Record (LIVE REC)
-     *   Hold REC (>=350 ms)     : FILL trig condition while held (releases without toggling step_rec) */
+     *   Hold REC (>=350 ms)      : FILL trig condition while held (releases without toggling step_rec) */
     if (b_rise & (1u << B_REC)) {
-        if (btns & (1u << B_ARP)) {
-            arp_combo = 1u;
-            rec_combo = 1u;
-            kb_mode ^= 1u;
-            if (kb_mode) { step_rec = 0u; held_step = -1; held_step_plocked = 0u; }
-            show_toast(kb_mode ? "KB MODE" : "TRACK MODE");
-        } else if (btns & (1u << B_PLAY)) {
+        if (btns & (1u << B_PLAY)) {
             rec_combo = 1u;
             live_rec ^= 1u;
             if (live_rec) {
@@ -2219,7 +2217,7 @@ static void handle_inputs(void)
     }
 
     /* 27-Key Handling:
-     *   1. KB MODE (ARP+REC): all 27 keys play last_trk chromatically (supports LIVE REC + legato)
+     *   1. KB MODE (ARP+PLAY): all 27 keys play last_trk chromatically (supports LIVE REC + legato)
      *   2. NORMAL / STEP REC:
      *      - Black keys (B0..B10): ALWAYS select T1..T8 / FX1 / FX2 / MST silently (never plays!)
      *      - White keys when REC ON  (step_rec=1): 16-step Elektron sequencer + hold-key P-locks

@@ -21,17 +21,20 @@ extern float plaits_fm_ratio(float harmonics01);
 /* Shared store / backup scratch buffer (app.h APP_STORE_BUF / APP_BACKUP_BUF) */
 uint8_t flare_store_buf[4096];
 
-/* Smooth anti-pop fade-out / mute hold / fade-in around NOR 4 KiB sector erases & flash saves (exact Crescent).
- * app_render() ramps down over ~5.8 ms and waits 24 ms (4 blocks with audio_ahead) before flash stalls XIP,
- * then ramps smoothly back up over ~11.6 ms afterward. Refcounted so compound saves dip once cleanly. */
+/* Smooth anti-pop fade-out / mute hold / fade-in around rare fallback NOR 4 KiB sector erases.
+ * Normal live saves append to pre-erased log sectors via flash_write_paced() with ZERO erases and ZERO mute! */
+static volatile uint8_t  seq_running;
 static volatile uint8_t  flash_mute_req;
 static volatile uint8_t  flash_audio_live;
 static volatile uint32_t audio_block_seq;
 static uint8_t           flash_mute_depth;
 static float             flash_mute_gain = 1.0f;
+static uint32_t          dbg_live_erases = 0u;
+static uint32_t          dbg_live_mutes  = 0u;
 
 static void flash_mute_begin(void)
 {
+    if (seq_running) dbg_live_mutes++;
     if (flash_mute_depth++ == 0u) {
         flash_mute_req = 1u;
 #if !defined(PLAT_HOST) && !defined(PLAT_WEB)
@@ -50,8 +53,14 @@ static void flash_mute_end(void)
     }
 }
 
+static int flash_erase_tracked(uint32_t off)
+{
+    if (seq_running) dbg_live_erases++;
+    return plat_data_erase(off);
+}
+
 /* Pace 256-byte NOR page programs onto the post-render idle window of each 5.8 ms audio block
- * when audio is unmuted, so empty-slot saves complete with zero dropout or glitch. */
+ * when audio is unmuted, so log-structured saves complete with ZERO dropout, click, or interruption. */
 static int flash_write_paced(uint32_t off, const void *src, uint32_t n)
 {
     const uint8_t *p = (const uint8_t *)src;
@@ -197,7 +206,6 @@ static inline void dismiss_hot_list(void)
 }
 
 /* Sequencer transport runtime (audio ISR domain) */
-static volatile uint8_t seq_running  = 0u;
 static volatile uint8_t seq_fire_now = 0u; /* fire step 0 ONCE on first block after PLAY! */
 static float    seq_phase    = 0.0f;
 static uint32_t seq_tick_cnt = 0u;        /* master 16th step counter */
@@ -382,25 +390,40 @@ typedef struct {
     glo_cfg_t glo;
 } glo_save_t;
 
-static void save_glo_to_flash(void)
+/* 4-sector log-structured Working State + Global Config in PLAT_XDATA0 (0x93000..0x96FFF):
+ * 1 active sector + 3 pre-erased spares => Quick-Save, Pattern Store, and GLO saves write via
+ * flash_write_paced() with ZERO sector erases and ZERO audio mute/interruption! */
+#define WORK_LOG_BASE  PLAT_XDATA0_LO /* 0x93000u */
+#define WORK_LOG_NSEC  4u
+#define WORK_LOG_MAX   4096u
+#define WORK_LOG_MAGIC 0x32574C46u    /* "FLW2" */
+
+typedef struct {
+    uint32_t  magic;
+    uint32_t  crc32;      /* CRC32 of [8 .. total_len) */
+    uint32_t  seq;        /* monotonic sequence number */
+    uint16_t  total_len;  /* sizeof(work_log_hdr_t) + state payload */
+    uint16_t  rsv;
+    glo_cfg_t glo;
+} work_log_hdr_t;
+
+static uint8_t  work_log_cur_sec = 0xFFu;
+static uint32_t work_log_seq     = 0u;
+static uint8_t  work_log_inited  = 0u;
+
+static inline uint32_t work_log_addr(uint8_t sec)
 {
-    glo_save_t gs;
-    if (seq_running) dbg_glo_saves_play++;
-    glo_dirty = 0u;
-    gs.magic = GLO_MAGIC;
-    gs.glo = glo;
-    flash_mute_begin();
-    (void)plat_store_save(OBJ_GLO, &gs, (uint32_t)sizeof(gs));
-    flash_mute_end();
+    return WORK_LOG_BASE + (uint32_t)sec * 0x1000u;
 }
 
-static int save_working_to_flash(int silent)
+static uint32_t pack_state_payload(uint8_t *dst, uint32_t max_len)
 {
-    state_hdr_t *h = (state_hdr_t *)(void *)flare_store_buf;
+    state_hdr_t *h = (state_hdr_t *)(void *)dst;
     uint32_t off = (uint32_t)sizeof(state_hdr_t);
     uint16_t ns = 0u, nl = 0u;
-    int l, s, rc;
+    int l, s;
     uint32_t i;
+    if (max_len < off) return 0u;
     h->magic = STATE_MAGIC;
     h->pat_slot = active_pat_slot;
     memcpy(h->name, pat.name, sizeof(h->name));
@@ -411,11 +434,11 @@ static int save_working_to_flash(int silent)
         for (s = 0; s < (int)MAX_STEPS; s++) {
             const step_t *st = &pat.steps[l][s];
             if (st->flags || st->note != 0 || st->cond_micro != ((7u << 4) | COND_100)) {
-                if (off + sizeof(packed_step_t) <= APP_STORE_PAYLOAD_MAX - 16u) {
+                if (off + sizeof(packed_step_t) <= max_len - 16u) {
                     packed_step_t ps;
                     ps.lane_step = pl_make_key((uint8_t)l, (uint8_t)s);
                     ps.st = *st;
-                    memcpy(flare_store_buf + off, &ps, sizeof(ps));
+                    memcpy(dst + off, &ps, sizeof(ps));
                     off += (uint32_t)sizeof(ps);
                     ns++;
                 }
@@ -424,78 +447,232 @@ static int save_working_to_flash(int silent)
     }
     for (i = 0; i < MAX_PLOCKS; i++) {
         if (pat.locks[i].key != PL_EMPTY) {
-            if (off + sizeof(plock_t) <= APP_STORE_PAYLOAD_MAX) {
-                memcpy(flare_store_buf + off, &pat.locks[i], sizeof(plock_t));
+            if (off + sizeof(plock_t) <= max_len) {
+                memcpy(dst + off, &pat.locks[i], sizeof(plock_t));
                 off += (uint32_t)sizeof(plock_t);
                 nl++;
             }
         }
     }
-    if (backup_hold) return -1;
     h->n_steps_packed = ns;
     h->n_locks_packed = nl;
-    flash_mute_begin();
-    save_glo_to_flash();
-    rc = plat_store_save(OBJ_STATE, flare_store_buf, off);
-    flash_mute_end();
-    if (rc == 0) {
-        dirty = 0u;
-        if (!silent) show_toast("SAVED");
-        return 0;
+    return off;
+}
+
+static int unpack_state_payload(const uint8_t *src, uint32_t n)
+{
+    if (n < (uint32_t)sizeof(state_hdr_t)) return -1;
+    const state_hdr_t *h = (const state_hdr_t *)(const void *)src;
+    if (h->magic != STATE_MAGIC) return -1;
+    uint32_t off = (uint32_t)sizeof(state_hdr_t);
+    uint32_t i;
+    flare_load_init(&pat);
+    active_pat_slot = h->pat_slot <= PAT_BANK_COUNT ? h->pat_slot : 1u;
+    preset_cursor = active_pat_slot;
+    memcpy(pat.name, h->name, sizeof(pat.name));
+    pat.name[PAT_NAME_MAX] = 0;
+    memcpy(pat.trk, h->trk, sizeof(pat.trk));
+    pat.fx = h->fx;
+    memcpy(pat.bus_len, h->bus_len, sizeof(pat.bus_len));
+    for (i = 0; i < h->n_steps_packed && off + sizeof(packed_step_t) <= n; i++) {
+        packed_step_t ps;
+        memcpy(&ps, src + off, sizeof(ps));
+        off += (uint32_t)sizeof(ps);
+        uint8_t lane = (uint8_t)(ps.lane_step >> 7);
+        uint8_t step = (uint8_t)(ps.lane_step & 127u);
+        if (lane < N_BUS) pat.steps[lane][step] = ps.st;
     }
-    if (!silent) show_toast("SAVE ERR");
-    return -1;
+    for (i = 0; i < h->n_locks_packed && off + sizeof(plock_t) <= n && i < MAX_PLOCKS; i++) {
+        memcpy(&pat.locks[i], src + off, sizeof(plock_t));
+        off += (uint32_t)sizeof(plock_t);
+    }
+    plock_rebuild_index(&pat);
+    dirty = 0u;
+    return 0;
+}
+
+static void work_log_scan(void)
+{
+    uint8_t s;
+    work_log_cur_sec = 0xFFu;
+    work_log_seq = 0u;
+    for (s = 0; s < WORK_LOG_NSEC; s++) {
+        const uint8_t *raw = plat_data(work_log_addr(s));
+        if (!raw) continue;
+        work_log_hdr_t wh;
+        memcpy(&wh, raw, sizeof(wh));
+        if (wh.magic == WORK_LOG_MAGIC &&
+            wh.total_len >= (uint16_t)(sizeof(work_log_hdr_t) + sizeof(state_hdr_t)) &&
+            wh.total_len <= WORK_LOG_MAX &&
+            pat_crc32(raw + 8u, (uint32_t)wh.total_len - 8u) == wh.crc32) {
+            if (wh.seq > work_log_seq) {
+                work_log_seq = wh.seq;
+                work_log_cur_sec = s;
+            }
+        }
+    }
+    work_log_inited = 1u;
+}
+
+/* Reclaim ONE superseded sector in PLAT_XDATA0 (returns 1 if erased, 0 if all spares clean). */
+static int work_log_gc_step(int live_audio)
+{
+    uint8_t s;
+    if (!work_log_inited) work_log_scan();
+    for (s = 0; s < WORK_LOG_NSEC; s++) {
+        if (s == work_log_cur_sec) continue;
+        uint32_t addr = work_log_addr(s);
+        if (!pat_slot_is_erased(addr, WORK_LOG_MAX)) {
+            if (live_audio) flash_mute_begin();
+            int rc = flash_erase_tracked(addr);
+            if (live_audio) flash_mute_end();
+            return rc == 0 ? 1 : -1;
+        }
+    }
+    return 0;
+}
+
+static void work_log_gc_all_boot(void)
+{
+    uint8_t k;
+    for (k = 0; k < WORK_LOG_NSEC; k++) {
+        if (work_log_gc_step(0) <= 0) break;
+    }
+}
+
+static void work_log_clear_all(void)
+{
+    uint8_t s;
+    for (s = 0; s < WORK_LOG_NSEC; s++) {
+        uint32_t addr = work_log_addr(s);
+        if (!pat_slot_is_erased(addr, WORK_LOG_MAX)) {
+            (void)plat_data_erase(addr);
+        }
+    }
+    work_log_cur_sec = 0xFFu;
+    work_log_seq = 0u;
+    work_log_inited = 1u;
+}
+
+static int save_working_to_flash(int silent)
+{
+    if (backup_hold) return -1;
+    if (!work_log_inited) work_log_scan();
+
+    uint32_t pay_max = WORK_LOG_MAX - (uint32_t)sizeof(work_log_hdr_t);
+    if (pay_max > APP_STORE_PAYLOAD_MAX) pay_max = APP_STORE_PAYLOAD_MAX;
+    uint32_t pay_len = pack_state_payload(flare_store_buf + sizeof(work_log_hdr_t), pay_max);
+    if (pay_len == 0u) {
+        if (!silent) show_toast("SAVE ERR");
+        return -1;
+    }
+    uint32_t total = (uint32_t)sizeof(work_log_hdr_t) + pay_len;
+    work_log_hdr_t *wh = (work_log_hdr_t *)(void *)flare_store_buf;
+    memset(wh, 0, sizeof(*wh));
+    wh->magic = WORK_LOG_MAGIC;
+    wh->seq = work_log_seq + 1u;
+    wh->total_len = (uint16_t)total;
+    wh->glo = glo;
+    wh->crc32 = pat_crc32(flare_store_buf + 8u, total - 8u);
+
+    uint8_t start = (work_log_cur_sec < WORK_LOG_NSEC) ? (uint8_t)((work_log_cur_sec + 1u) % WORK_LOG_NSEC) : 0u;
+    uint8_t target = 0xFFu, k;
+    for (k = 0; k < WORK_LOG_NSEC; k++) {
+        uint8_t s = (uint8_t)((start + k) % WORK_LOG_NSEC);
+        if (pat_slot_is_erased(work_log_addr(s), WORK_LOG_MAX)) {
+            target = s;
+            break;
+        }
+    }
+    if (target == 0xFFu) {
+        /* Fallback only if 4+ saves happened with zero idle pause: erase 1 superseded sector */
+        if (work_log_gc_step(1) > 0) {
+            for (k = 0; k < WORK_LOG_NSEC; k++) {
+                uint8_t s = (uint8_t)((start + k) % WORK_LOG_NSEC);
+                if (pat_slot_is_erased(work_log_addr(s), WORK_LOG_MAX)) {
+                    target = s;
+                    break;
+                }
+            }
+        }
+    }
+    if (target == 0xFFu || pat_write_sector_paced(work_log_addr(target), flare_store_buf, total) != 0) {
+        if (!silent) show_toast("SAVE ERR");
+        return -1;
+    }
+    work_log_cur_sec = target;
+    work_log_seq = wh->seq;
+    dirty = 0u;
+    glo_dirty = 0u;
+    if (!silent) show_toast("SAVED");
+    return 0;
+}
+
+static void save_glo_to_flash(void)
+{
+    if (seq_running) dbg_glo_saves_play++;
+    (void)save_working_to_flash(1);
+}
+
+static void sanitize_glo(void)
+{
+    if (glo.tempo_bpm < 40u || glo.tempo_bpm > 240u) glo.tempo_bpm = 124u;
+    if (glo.swing < 50u || glo.swing > 75u) glo.swing = 50u;
+    if (glo.def_slot > PAT_BANK_COUNT) glo.def_slot = 0u;
 }
 
 static void load_from_flash(void)
 {
+    work_log_scan();
+    if (work_log_cur_sec < WORK_LOG_NSEC) {
+        const uint8_t *raw = plat_data(work_log_addr(work_log_cur_sec));
+        if (raw) {
+            work_log_hdr_t wh;
+            memcpy(&wh, raw, sizeof(wh));
+            if (wh.magic == WORK_LOG_MAGIC && wh.total_len <= WORK_LOG_MAX &&
+                unpack_state_payload(raw + sizeof(work_log_hdr_t),
+                                     (uint32_t)wh.total_len - (uint32_t)sizeof(work_log_hdr_t)) == 0) {
+                glo = wh.glo;
+                sanitize_glo();
+                glo_dirty = 0u;
+                return;
+            }
+        }
+    }
+    /* Fallback: legacy OBJ_STATE + OBJ_GLO (e.g. first upgrade or after USB Backup Restore) */
     int n = plat_store_load(OBJ_STATE, flare_store_buf, APP_STORE_PAYLOAD_MAX);
     if (n >= (int)sizeof(state_hdr_t)) {
-        const state_hdr_t *h = (const state_hdr_t *)(const void *)flare_store_buf;
-        if (h->magic == STATE_MAGIC) {
-            uint32_t off = (uint32_t)sizeof(state_hdr_t);
-            uint32_t i;
-            flare_load_init(&pat);
-            active_pat_slot = h->pat_slot <= PAT_BANK_COUNT ? h->pat_slot : 1u;
-            preset_cursor = active_pat_slot;
-            memcpy(pat.name, h->name, sizeof(pat.name));
-            pat.name[PAT_NAME_MAX] = 0;
-            memcpy(pat.trk, h->trk, sizeof(pat.trk));
-            pat.fx = h->fx;
-            memcpy(pat.bus_len, h->bus_len, sizeof(pat.bus_len));
-            for (i = 0; i < h->n_steps_packed && off + sizeof(packed_step_t) <= (uint32_t)n; i++) {
-                packed_step_t ps;
-                memcpy(&ps, flare_store_buf + off, sizeof(ps));
-                off += (uint32_t)sizeof(ps);
-                uint8_t lane = (uint8_t)(ps.lane_step >> 7);
-                uint8_t step = (uint8_t)(ps.lane_step & 127u);
-                if (lane < N_BUS) pat.steps[lane][step] = ps.st;
-            }
-            for (i = 0; i < h->n_locks_packed && off + sizeof(plock_t) <= (uint32_t)n && i < MAX_PLOCKS; i++) {
-                memcpy(&pat.locks[i], flare_store_buf + off, sizeof(plock_t));
-                off += (uint32_t)sizeof(plock_t);
-            }
-            plock_rebuild_index(&pat);
-            dirty = 0u;
-        }
+        (void)unpack_state_payload(flare_store_buf, (uint32_t)n);
     }
     {
         glo_save_t gs;
         if (plat_store_load(OBJ_GLO, &gs, (uint32_t)sizeof(gs)) == (int)sizeof(gs) && gs.magic == GLO_MAGIC) {
             glo = gs.glo;
-            if (glo.tempo_bpm < 40u || glo.tempo_bpm > 240u) glo.tempo_bpm = 124u;
-            if (glo.swing < 50u || glo.swing > 75u) glo.swing = 50u;
-            if (glo.def_slot > PAT_BANK_COUNT) glo.def_slot = 0u;
+            sanitize_glo();
         }
     }
     glo_dirty = 0u;
 }
 
-/* Backup hooks */
+/* Backup hooks (USB Backup runs with audio stopped/held; flush OBJ_STATE + OBJ_GLO for backup archive) */
 int  app_backup_playing(void) { return (int)seq_running; }
-void app_backup_flush(void)   { if (dirty) (void)save_working_to_flash(1); else if (glo_dirty) save_glo_to_flash(); }
+void app_backup_flush(void)
+{
+    glo_save_t gs;
+    uint32_t off = pack_state_payload(flare_store_buf, APP_STORE_PAYLOAD_MAX);
+    gs.magic = GLO_MAGIC;
+    gs.glo = glo;
+    (void)plat_store_save(OBJ_GLO, &gs, (uint32_t)sizeof(gs));
+    if (off > 0u) (void)plat_store_save(OBJ_STATE, flare_store_buf, off);
+    dirty = 0u;
+    glo_dirty = 0u;
+}
 void app_backup_hold(int on)  { backup_hold = (uint8_t)(on != 0); }
-void app_backup_restored(void){ ui_ev_push(UIEV_LOAD_FLASH, 0u, 0, 0u); }
+void app_backup_restored(void)
+{
+    work_log_clear_all();
+    ui_ev_push(UIEV_LOAD_FLASH, 0u, 0, 0u);
+}
 
 /* ---------------------------------------------------------- Sequencer Engine --- */
 static int cond_passes(uint8_t cond, uint32_t bar_cnt)
@@ -620,7 +797,9 @@ static void seq_fire_step(float base_step, float sw)
         trk_sched_t *sc = &trk_sched[l];
         uint8_t st_idx = (uint8_t)(trk_step[l] % len);
         uint32_t cur_bar = trk_bar_cnt[l];
-        int32_t mic = (int32_t)(pat.steps[l][st_idx].cond_micro >> 4) - 7; /* -7..+7 = -49%..+49% of step */
+        uint8_t raw_mic = pat.steps[l][st_idx].cond_micro >> 4;
+        if (raw_mic >= (uint8_t)N_MICRO) raw_mic = 7u;
+        float mfrac = MICRO_FRAC[raw_mic]; /* -1/2 .. 0 .. +1/2 of a step */
 
         /* 1. Fire or schedule current grid step (skip if already fired via early look-ahead) */
         if (sc->early_done) {
@@ -636,11 +815,11 @@ static void seq_fire_step(float base_step, float sw)
                 dbg_micro_late_cnt++;
                 seq_exec_track_step(l, sc->late_step, sc->late_bar, sc->late_intv);
             }
-            if (mic > 0) {
+            if (mfrac > 0.0f) {
                 sc->late_active = 1u;
                 sc->late_step   = st_idx;
                 sc->late_bar    = cur_bar;
-                sc->late_rem    = (float)mic * 0.07f * trk_intv;
+                sc->late_rem    = mfrac * trk_intv;
                 sc->late_intv   = trk_intv;
             } else {
                 seq_exec_track_step(l, st_idx, cur_bar, trk_intv);
@@ -654,9 +833,11 @@ static void seq_fire_step(float base_step, float sw)
         trk_step[l] = next;
 
         /* 3. Look-ahead for NEXT step: negative microtiming fires early before the next grid boundary */
-        int32_t next_mic = (int32_t)(pat.steps[l][next].cond_micro >> 4) - 7;
-        if (next_mic < 0) {
-            float early_dly = (1.0f + (float)next_mic * 0.07f) * trk_intv;
+        uint8_t next_raw_mic = pat.steps[l][next].cond_micro >> 4;
+        if (next_raw_mic >= (uint8_t)N_MICRO) next_raw_mic = 7u;
+        float next_mfrac = MICRO_FRAC[next_raw_mic];
+        if (next_mfrac < 0.0f) {
+            float early_dly = (1.0f + next_mfrac) * trk_intv;
             if (early_dly < 1.0f) early_dly = 1.0f;
             sc->early_active = 1u;
             sc->early_step   = next;
@@ -899,8 +1080,9 @@ void app_init(void)
             last_plaits_mch[ti] = MCH_PL_VA;
         }
     }
-    /* Seed 16-slot OTA-safe flash pattern bank with factory grooves on first boot */
+    /* Seed 16-slot OTA-safe flash pattern bank with factory grooves on first boot & pre-clean spares before audio */
     pat_bank_seed_factory_if_empty(&pat);
+    pat_bank_gc_all_boot();
     flare_load_factory(&pat, 0);
     active_pat_slot = 1u;
     preset_cursor = 1u;
@@ -908,6 +1090,7 @@ void app_init(void)
     voice_init();
     fx_init();
     load_from_flash();
+    work_log_gc_all_boot();
     (void)voice_sync_kit(&pat);
     fx_snap[0] = fx_snap[1] = pat.fx;
     fx_bpm_snap[0] = fx_bpm_snap[1] = glo.tempo_bpm;
@@ -1310,7 +1493,9 @@ static int preset_load_slot_live(uint8_t idx0)
 {
     pat_slot_hdr_t h;
     if (!pat_bank_read_hdr(idx0, &h)) return -1;
-    if (pat_flash_read(pat_slot_addr(idx0), flare_store_buf, h.total_len) != 0) return -1;
+    uint8_t phys = pat_phys[idx0];
+    if (phys >= PAT_PHYS_COUNT) return -1;
+    if (pat_flash_read(pat_phys_addr(phys), flare_store_buf, h.total_len) != 0) return -1;
     uint32_t f = plat_lock();
     int rc = pat_unpack_from_buf(flare_store_buf, h.total_len, &pat);
     if (rc == 0) active_pat_slot = (uint8_t)(idx0 + 1u);
@@ -1355,7 +1540,6 @@ static void preset_screen_save_btn(uint32_t now)
     if (preset_renaming) {
         if (preset_cursor >= 1u && preset_cursor <= PAT_BANK_COUNT) {
             uint8_t idx0 = (uint8_t)(preset_cursor - 1u);
-            flash_mute_begin();
             int rc = pat_bank_rename(idx0, preset_ren_buf);
             if (rc == 0) {
                 pat_slot_hdr_t h;
@@ -1371,7 +1555,6 @@ static void preset_screen_save_btn(uint32_t now)
             } else {
                 show_toast("RENAME ERR");
             }
-            flash_mute_end();
         }
         preset_renaming = 0u;
         return;
@@ -1388,22 +1571,19 @@ static void preset_screen_save_btn(uint32_t now)
         preset_fmt_num(nbuf, preset_cursor);
         if (preset_confirm == 2u) {
             preset_confirm = 0u;
-            flash_mute_begin();
             int rc = pat_bank_clear(idx0);
             if (rc == 0) {
-                if (glo.def_slot == preset_cursor) { glo.def_slot = 0u; save_glo_to_flash(); }
+                if (glo.def_slot == preset_cursor) { glo.def_slot = 0u; mark_glo_dirty(); }
                 if (active_pat_slot == preset_cursor) active_pat_slot = 0u;
                 str_set(msg, "CLEARED "); str_append(msg, nbuf); show_toast(msg);
             } else {
                 show_toast("CLEAR ERR");
             }
-            flash_mute_end();
             return;
         }
         if (preset_confirm == 1u || !occ) {
             const char *keep_name = (occ && h.name[0]) ? h.name : pat.name;
             preset_confirm = 0u;
-            flash_mute_begin();
             int rc = pat_bank_store(idx0, &pat, keep_name);
             if (rc == 0) {
                 active_pat_slot = preset_cursor;
@@ -1413,7 +1593,6 @@ static void preset_screen_save_btn(uint32_t now)
             } else {
                 show_toast("STORE ERR");
             }
-            flash_mute_end();
             return;
         }
         /* Occupied slot: require confirmation press (exact Crescent!) */
@@ -4041,14 +4220,15 @@ static void draw_screen_trig(void)
     int ref_s = held_step >= 0 ? (int)held_step : (int)step_page * 16;
     const step_t *st = &pat.steps[sel_bus][ref_s];
     uint8_t cond = step_get_cond(st);
-    int32_t mic  = (int32_t)(st->cond_micro >> 4) - 7;
+    uint8_t raw_mic = st->cond_micro >> 4;
+    if (raw_mic >= (uint8_t)N_MICRO) raw_mic = 7u;
     uint8_t rtrg = (st->flags & SF_RETRIG_MASK) >> SF_RETRIG_SHIFT;
-    fmt_signed(mic * 7, "%", v1);
+    (void)v1;
     v2[0] = (char)('1' + rtrg); v2[1] = 'x'; v2[2] = 0;
     itoa_dec(st->vel, v3);
     uint16_t hc = held_step >= 0 ? FL_YELLOW : FL_ORANGE;
-    draw_dial(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)cond_to_ui_pos(cond) / (float)(N_COND - 1), 0, "PROB",   COND_NAMES[cond], hc);
-    draw_dial(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)(mic + 7) / 14.0f,          1, "MICRO",  v1,               hc);
+    draw_dial(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)cond_to_ui_pos(cond) / (float)(N_COND - 1), 0, "PROB",   COND_NAMES[cond],     hc);
+    draw_dial(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)raw_mic / (float)(N_MICRO - 1),            1, "MICRO",  MICRO_NAMES[raw_mic], hc);
     draw_dial(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)rtrg / 3.0f,                0, "RETRIG", v2,               hc);
     draw_dial(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)st->vel / 127.0f,           0, "VEL",    v3,               hc);
 }
@@ -5207,6 +5387,22 @@ void app_frame(void)
         hot_list = HL_NONE;
     }
 
+    /* Track last active audio/input time so background NOR sector GC ONLY runs in dead silence */
+    {
+        static uint32_t last_busy_ms = 0u;
+        int audio_busy = seq_running || prev_keys != 0u || held_step >= 0 || backup_hold ||
+                         g_vviz.active_mask != 0u || g_fviz.fx1_env > 0.003f ||
+                         g_fviz.fx2_env > 0.003f || g_fviz.mst_in_peak > 0.003f;
+        if (audio_busy || in_splash) {
+            last_busy_ms = now;
+        } else if (now - last_busy_ms >= 600u) {
+            if (pat_bank_gc_step(0) == 0) {
+                (void)work_log_gc_step(0);
+            }
+            last_busy_ms = now; /* at most 1 sector per 600 ms quiet window */
+        }
+    }
+
     /* Persist global settings (tempo/swing/MIDI/etc.) cleanly once playback stops & tails settle,
      * so turning TEMPO or any GLO knob while a pattern is playing NEVER stalls flash or crackles audio. */
     if (glo_dirty && !in_splash && !seq_running && !prev_keys && held_step < 0 && !backup_hold) {
@@ -5290,6 +5486,8 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "micro_early")) { *got = dbg_micro_early_cnt > 0u ? 1 : 0; return 1; }
     if (fl_str_eq(what, "retrig_hit"))  { *got = dbg_retrig_cnt > 0u ? 1 : 0; return 1; }
     if (fl_str_eq(what, "glo_saves_play")) { *got = (int)dbg_glo_saves_play; return 1; }
+    if (fl_str_eq(what, "live_save_erases")) { *got = (int)dbg_live_erases; return 1; }
+    if (fl_str_eq(what, "live_save_mutes"))  { *got = (int)dbg_live_mutes; return 1; }
     if (fl_str_eq(what, "glo_dirty"))   { *got = (int)glo_dirty; return 1; }
     if (fl_str_eq(what, "fx1_echo_hot")){ *got = g_fviz.fx1_env > 0.015f ? 1 : 0; return 1; }
     if (fl_str_eq(what, "muted0"))      { *got = (int)pat.trk[0].muted; return 1; }

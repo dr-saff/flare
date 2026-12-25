@@ -479,6 +479,19 @@ static const uint8_t COND_AB_B[N_COND] = {
     8, 8, 8, 8, 8, 8, 8, 8
 };
 
+/* Musical per-step microtiming offsets (0..14, 7 = on-grid 0): exact 32nd/triplet/64th/humanize step fractions! */
+#define N_MICRO 15
+static const float MICRO_FRAC[N_MICRO] = {
+    -0.5000f, -0.3750f, -(1.0f / 3.0f), -0.2500f, -(1.0f / 6.0f), -0.1250f, -0.0625f,
+     0.0000f,
+     0.0625f,  0.1250f,  (1.0f / 6.0f),  0.2500f,  (1.0f / 3.0f),  0.3750f,  0.5000f
+};
+static const char *const MICRO_NAMES[N_MICRO] = {
+    "-1/2", "-3/8", "-1/3", "-1/4", "-1/6", "-1/8", "-1/16",
+    "0",
+    "+1/16", "+1/8", "+1/6", "+1/4", "+1/3", "+3/8", "+1/2"
+};
+
 /* Clock divider scale (per track) */
 enum { DIV_1_4 = 0, DIV_1_2, DIV_1_1, DIV_2_1, N_DIV };
 static const char *const DIV_NAMES[N_DIV] = { "1/4x", "1/2x", "1x", "2x" };

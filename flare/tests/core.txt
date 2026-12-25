@@ -370,6 +370,7 @@ key w3 down
 wait 30
 turn SELECT 4
 turn K1 40
+turn K2 5
 wait 30
 shot flare_trig_xy.png
 key w3 up
@@ -506,7 +507,25 @@ wait 60
 expect track 10
 shot flare_master.png
 
-# Crescent-exact 16-slot SAVE (PATTERNS) screen: open via SAVE tap, load slots 02, 03, 04, test RENAME!
+# Overwrite slot 01 and Quick-Save WHILE PLAYING: must execute with ZERO sector erases and ZERO audio mutes!
+expect playing 1
+tap SAVE
+wait 40
+expect screen 9
+expect save_cursor 1
+tap SAVE
+wait 40
+tap SAVE
+wait 200
+expect live_save_erases 0
+expect live_save_mutes 0
+press SAVE
+wait 520
+release SAVE
+wait 120
+expect live_save_erases 0
+expect live_save_mutes 0
+expect nan_cnt 0
 tap PLAY
 wait 60
 expect playing 0

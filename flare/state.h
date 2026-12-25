@@ -636,6 +636,22 @@ typedef struct {
     uint8_t mst_bypass;
 } fx_cfg_t;
 
+/* Exact Crescent global microtonal & non-tempered tuning systems (14 scales, strictly alphabetical) */
+enum {
+    SCALE_12TET = 0, SCALE_19EDO, SCALE_24EDO, SCALE_31EDO,
+    SCALE_BOHLEN_P, SCALE_CARLOS_A, SCALE_HARMONIC, SCALE_JUST,
+    SCALE_MAQAM, SCALE_MEANTONE, SCALE_PELOG, SCALE_PYTHAG,
+    SCALE_SLENDRO, SCALE_WERCK3, N_SCALE
+};
+static const char *const SCALE_NAMES[N_SCALE] = {
+    "12-TET", "19-EDO", "24-EDO", "31-EDO", "BOHLEN-P", "CARLOS A",
+    "HARMONIC", "JUST", "MAQAM", "MEANTONE", "PELOG", "PYTHAG",
+    "SLENDRO", "WERCK 3"
+};
+static const char *const SCALE_ROOT_NAMES[12] = {
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+};
+
 typedef struct {
     uint16_t tempo_bpm;  /* 40..240 */
     uint8_t  swing;      /* 50..75 (%) */
@@ -644,6 +660,8 @@ typedef struct {
     uint8_t  visuals;    /* 0=LIVE, 1=STILL */
     uint8_t  large_ui;   /* 0/1 */
     uint8_t  def_slot;   /* 0=INIT, 1..16 default template pattern slot */
+    uint8_t  scale;      /* SCALE_* (0 = 12-TET) */
+    uint8_t  scale_root; /* 0..11 = C..B */
 } glo_cfg_t;
 
 #define N_FACTORY_PATS 4

@@ -37,6 +37,8 @@ void voice_init(void);
 void voice_set_step_samples(float step_samps);
 void voice_set_seq_clock(uint32_t tick, float tick_frac, uint8_t running);
 void voice_lfo_sync_play_start(void);
+void voice_set_scale(uint8_t scale, uint8_t root);
+float voice_scale_note_f(int8_t note);
 int  voice_sync_kit(const pattern_t *pat);
 void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, int step_idx);
 void voice_midi_note_on(int trk, const pattern_t *pat, uint8_t midi_note, float vel01);

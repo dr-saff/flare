@@ -186,12 +186,22 @@ enum {
     HL_SC,
     HL_MDRV
 };
-#define HOT_LIST_MS     950u
-#define HOT_LIST_LUI_MS 1600u
+#define HOT_LIST_MS      950u
+#define HOT_LIST_LUI_MS  1600u
+#define LUI_POPUP_MS     950u
+#define LUI_KSKA_HOLD_MS 2400u
+#define LUI_LIST_VIS     5
+#define LUI_LIST_ROW_H   40
 static uint8_t  hot_list       = HL_NONE;
 static uint32_t hot_list_until = 0u;
+static uint32_t ui_turned_at[NE];
 static uint8_t  last_lxr_mch[N_TRACKS];
 static uint8_t  last_plaits_mch[N_TRACKS];
+
+static inline void ui_clear_turned(void)
+{
+    memset(ui_turned_at, 0, sizeof(ui_turned_at));
+}
 
 static inline void touch_hot_list(uint8_t hl)
 {
@@ -307,6 +317,15 @@ static void str_set(char *dst, const char *src)
     *dst = 0;
 }
 
+static void str_copy(char *dst, const char *src, int n)
+{
+    int i = 0;
+    if (src) {
+        for (; src[i] && i < n - 1; i++) dst[i] = src[i];
+    }
+    dst[i] = 0;
+}
+
 static void str_append(char *dst, const char *src)
 {
     while (*dst) dst++;
@@ -396,7 +415,7 @@ typedef struct {
 #define WORK_LOG_BASE  PLAT_XDATA0_LO /* 0x93000u */
 #define WORK_LOG_NSEC  4u
 #define WORK_LOG_MAX   4096u
-#define WORK_LOG_MAGIC 0x32574C46u    /* "FLW2" */
+#define WORK_LOG_MAGIC 0x33574C46u    /* "FLW3" */
 
 typedef struct {
     uint32_t  magic;
@@ -619,6 +638,8 @@ static void sanitize_glo(void)
     if (glo.tempo_bpm < 40u || glo.tempo_bpm > 240u) glo.tempo_bpm = 124u;
     if (glo.swing < 50u || glo.swing > 75u) glo.swing = 50u;
     if (glo.def_slot > PAT_BANK_COUNT) glo.def_slot = 0u;
+    if (glo.scale >= N_SCALE) glo.scale = SCALE_12TET;
+    if (glo.scale_root >= 12u) glo.scale_root = 0u;
 }
 
 static void load_from_flash(void)
@@ -634,6 +655,7 @@ static void load_from_flash(void)
                                      (uint32_t)wh.total_len - (uint32_t)sizeof(work_log_hdr_t)) == 0) {
                 glo = wh.glo;
                 sanitize_glo();
+                voice_set_scale(glo.scale, glo.scale_root);
                 glo_dirty = 0u;
                 return;
             }
@@ -646,11 +668,14 @@ static void load_from_flash(void)
     }
     {
         glo_save_t gs;
-        if (plat_store_load(OBJ_GLO, &gs, (uint32_t)sizeof(gs)) == (int)sizeof(gs) && gs.magic == GLO_MAGIC) {
+        memset(&gs, 0, sizeof(gs));
+        int gn = plat_store_load(OBJ_GLO, &gs, (uint32_t)sizeof(gs));
+        if (gn >= 12 && gs.magic == GLO_MAGIC) {
             glo = gs.glo;
             sanitize_glo();
         }
     }
+    voice_set_scale(glo.scale, glo.scale_root);
     glo_dirty = 0u;
 }
 
@@ -1075,6 +1100,11 @@ void app_init(void)
     glo.tempo_bpm = 124u;
     glo.swing = 50u;
     glo.def_slot = 0u;
+    glo.scale = SCALE_12TET;
+    glo.scale_root = 0u;
+    glo_sel = 0u;
+    dismiss_hot_list();
+    ui_clear_turned();
     {
         int ti;
         for (ti = 0; ti < N_TRACKS; ti++) {
@@ -1092,6 +1122,7 @@ void app_init(void)
     voice_init();
     fx_init();
     load_from_flash();
+    voice_set_scale(glo.scale, glo.scale_root);
     work_log_gc_all_boot();
     (void)voice_sync_kit(&pat);
     fx_snap[0] = fx_snap[1] = pat.fx;
@@ -1419,20 +1450,21 @@ static void edit_s8_lockable(uint8_t lane, uint8_t pl_id, int8_t *base, int32_t 
     }
 }
 
-/* Alphabetical GLO menu rows (8 rows) */
+/* Alphabetical GLO menu rows (9 rows) */
 enum {
     GLO_CLOCK = 0,
     GLO_LARGE_UI,
     GLO_MIDI_CH,
     GLO_PANIC,
     GLO_PERF,
+    GLO_SCALE,
     GLO_SWING,
     GLO_TEMPO,
     GLO_VISUALS,
     N_GLO
 };
 static const char *const GLO_NAMES[N_GLO] = {
-    "CLOCK", "LARGE UI", "MIDI CH", "PANIC", "PERF", "SWING", "TEMPO", "VISUALS"
+    "CLOCK", "LARGE UI", "MIDI CH", "PANIC", "PERF", "SCALE", "SWING", "TEMPO", "VISUALS"
 };
 
 /* ------------------------------------------- Crescent-Exact SAVE (PATTERNS) Logic --- */
@@ -1710,7 +1742,16 @@ static void handle_encoders(void)
     int32_t e_pre = plat_enc(EN_PRESET);
     int32_t e_k[4];
     int i;
+    uint32_t tnow = plat_ms();
+    if (!tnow) tnow = 1u;
     for (i = 0; i < 4; i++) e_k[i] = plat_enc(EN_K1 + i);
+
+    if (e_sel) ui_turned_at[EN_SELECT] = tnow;
+    if (e_alg) ui_turned_at[EN_ALGO]   = tnow;
+    if (e_pre) ui_turned_at[EN_PRESET] = tnow;
+    for (i = 0; i < 4; i++) {
+        if (e_k[i]) ui_turned_at[EN_K1 + i] = tnow;
+    }
 
     if (e_k[0] || e_k[1] || e_k[2] || e_k[3]) dismiss_hot_list();
 
@@ -1723,12 +1764,36 @@ static void handle_encoders(void)
 
     if (screen == SCR_GLO) {
         if (e_pre != 0) glo_sel = (uint8_t)((glo_sel + N_GLO + (e_pre > 0 ? 1 : -1)) % N_GLO);
+        if (glo_sel == GLO_SCALE) {
+            int32_t r = e_k[2] ? e_k[2] : e_alg;
+            int32_t s = e_sel ? e_sel : (e_k[3] ? e_k[3] : (e_k[0] ? e_k[0] : e_k[1]));
+            int chg = 0;
+            if (r != 0) {
+                int nr = ((int)glo.scale_root + (int)r) % 12;
+                if (nr < 0) nr += 12;
+                glo.scale_root = (uint8_t)nr;
+                chg = 1;
+            }
+            if (s != 0) {
+                int ns = ((int)glo.scale + (int)s) % N_SCALE;
+                if (ns < 0) ns += N_SCALE;
+                glo.scale = (uint8_t)ns;
+                chg = 1;
+            }
+            if (chg) {
+                uint32_t f = plat_lock();
+                voice_set_scale(glo.scale, glo.scale_root);
+                plat_unlock(f);
+                mark_glo_dirty();
+            }
+            return;
+        }
         int32_t d = e_sel ? e_sel : (e_k[3] ? e_k[3] : (e_k[0] ? e_k[0] : (e_k[1] ? e_k[1] : (e_k[2] ? e_k[2] : e_alg))));
         if (d != 0) {
             int persist = 1;
             switch (glo_sel) {
             case GLO_CLOCK:    glo.clock_src = (uint8_t)((glo.clock_src + 3u + (d > 0 ? 1u : 2u)) % 3u); break;
-            case GLO_LARGE_UI: glo.large_ui ^= 1u; break;
+            case GLO_LARGE_UI: glo.large_ui ^= 1u; ui_clear_turned(); break;
             case GLO_MIDI_CH:  glo.midi_ch = (uint8_t)((glo.midi_ch + 17u + (d > 0 ? 1u : 16u)) % 17u); break;
             case GLO_PANIC:    app_panic(); show_toast("PANIC"); persist = 0; break;
             case GLO_PERF:     prof_c1_peak_pct = 0u; prof_c2_peak_pct = 0u; prof_late = 0u; persist = 0; break;
@@ -2251,6 +2316,7 @@ static void handle_inputs(void)
     uint32_t b_fall = prev_btns & ~btns;
     uint32_t now = plat_ms();
     uint32_t k;
+    uint8_t prev_scr = screen, prev_bus = sel_bus, prev_tfx_p = tfx_page, prev_fx1_p = fx1_page;
 
     if (b_rise || k_rise) dismiss_hot_list();
     if (preset_confirm != 0u && (now - preset_confirm_at) >= SAVE_CONFIRM_MS) preset_confirm = 0u;
@@ -2560,6 +2626,9 @@ static void handle_inputs(void)
         }
     }
 
+    if (screen != prev_scr || sel_bus != prev_bus || tfx_page != prev_tfx_p || fx1_page != prev_fx1_p) {
+        ui_clear_turned();
+    }
     handle_encoders();
     prev_keys = keys;
     prev_btns = btns;
@@ -2639,8 +2708,36 @@ static void outline(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
     cv_line(x + w - 1, y, x + w - 1, y + h - 1, c);
 }
 
+typedef struct {
+    uint8_t  set;
+    uint8_t  bipolar;
+    uint16_t col;
+    float    v;          /* 0..1 unipolar, or -1..+1 bipolar */
+    char     label[16];
+    char     val[20];
+} lui_ctl_t;
+
+typedef struct {
+    char      badge[10];
+    char      title[24];
+    char      right[16];
+    uint16_t  right_col;
+    lui_ctl_t k[4];
+    lui_ctl_t sel;
+    lui_ctl_t alg;
+} large_ui_cap_t;
+
+static large_ui_cap_t *lui_cap = 0;
+
 static void draw_header(const char *badge, const char *title, const char *right_txt, uint16_t right_col)
 {
+    if (lui_cap) {
+        str_copy(lui_cap->badge, badge, (int)sizeof(lui_cap->badge));
+        str_copy(lui_cap->title, title, (int)sizeof(lui_cap->title));
+        str_copy(lui_cap->right, right_txt, (int)sizeof(lui_cap->right));
+        lui_cap->right_col = right_col;
+        return;
+    }
     int32_t bw = text_w(&FONT_B, badge) + 10;
     cv_rect(6, 5, bw, 18, FL_ORANGE);
     cv_text(11, 6, &FONT_B, badge, C_BLACK);
@@ -2666,6 +2763,28 @@ static void draw_dial(int32_t cx, int32_t cy, int32_t r, float v01, int bipolar,
     int32_t deg;
     if (v01 < 0.0f) v01 = 0.0f;
     if (v01 > 1.0f) v01 = 1.0f;
+    if (lui_cap) {
+        lui_ctl_t *p = 0;
+        if (cy == KNOB_Y) {
+            int32_t col = (cx - 30 + 30) / 60;
+            if (col < 0) col = 0;
+            else if (col > 3) col = 3;
+            p = &lui_cap->k[col];
+        } else if (cx == SIDE_X && cy == SIDE_KS_Y) {
+            p = &lui_cap->sel;
+        } else if (cx == SIDE_X && cy == SIDE_KA_Y) {
+            p = &lui_cap->alg;
+        }
+        if (p) {
+            p->set = 1u;
+            p->bipolar = (uint8_t)(bipolar != 0);
+            p->col = arc_col;
+            p->v = bipolar ? (v01 * 2.0f - 1.0f) : v01;
+            str_copy(p->label, label, (int)sizeof(p->label));
+            str_copy(p->val, valtxt, (int)sizeof(p->val));
+        }
+        return;
+    }
     for (deg = 135; deg <= 405; deg += 5) {
         float rad = (float)deg * (FM_PI / 180.0f);
         int32_t px = cx + (int32_t)(fm_cosf(rad) * (float)r);
@@ -2883,7 +3002,7 @@ static void draw_dial_lfo(int32_t cx, int32_t cy, int32_t r, float v01, int bipo
                           const char *label, const char *valtxt, uint16_t arc_col, uint8_t ld)
 {
     draw_dial(cx, cy, r, v01, bipolar, label, valtxt, arc_col);
-    if (ld == LD_NONE) return;
+    if (lui_cap || ld == LD_NONE) return;
     int hit = 0;
     float mv = 0.0f;
     if (ldest_is_bus(ld)) {
@@ -2909,7 +3028,7 @@ static void draw_dial_lfo(int32_t cx, int32_t cy, int32_t r, float v01, int bipo
 static void draw_side_knobs(const char *ka_lbl, const char *ka_val, float ka_v01, int ka_bip, uint16_t ka_col, uint8_t ka_ld,
                             const char *ks_lbl, const char *ks_val, float ks_v01, int ks_bip, uint16_t ks_col, uint8_t ks_ld)
 {
-    cv_line(60, 28, 60, 164, C_LINE);
+    if (!lui_cap) cv_line(60, 28, 60, 164, C_LINE);
     draw_dial_lfo(SIDE_X, SIDE_KS_Y, SIDE_RAD, ks_v01, ks_bip, ks_lbl, ks_val, ks_col, ks_ld);
     draw_dial_lfo(SIDE_X, SIDE_KA_Y, SIDE_RAD, ka_v01, ka_bip, ka_lbl, ka_val, ka_col, ka_ld);
 }
@@ -2954,7 +3073,7 @@ static APP_MINSIZE __attribute__((noinline)) void cv_blend_ex(int32_t x, int32_t
 {
     cv_px_t *p;
     uint32_t sr, sg, sb, bg, br, bgg, bb, nr, ng, nb;
-    if (!a16) return;
+    if (lui_cap || !a16) return;
     y += cv_oy;
     if (x < 62 || (uint32_t)x >= cv_w || y < cy0 || y >= cy1) return;
     p = &cv_px[(uint32_t)y * cv_w + (uint32_t)x];
@@ -4821,9 +4940,136 @@ static void draw_screen_fx(void)
     }
 }
 
+/* ----------------------------------------------------- Large UI (GLO -> LARGE UI) --- */
+/* High-contrast R1 (2x2 grid) + K1 (fullscreen turned knob) + L1 (5-row FONT_M menus),
+ * matching Crescent's Large UI architecture verbatim with Flare's solar-plasma palette. */
+static APP_MINSIZE __attribute__((noinline)) void lui_fit_text(
+    int32_t cx, int32_t y, int32_t max_w, const char *s,
+    const felucca_font_t *big, const felucca_font_t *small, uint16_t col)
+{
+    const felucca_font_t *f = big;
+    int32_t w;
+    if (!s || !s[0]) return;
+    if (text_w(f, s) > max_w) f = small;
+    if (f == &FONT_B && text_w(f, s) > max_w) f = &FONT_S;
+    if (f == &FONT_S && text_w(f, s) > max_w) f = &FONT_XS;
+    w = text_w(f, s);
+    if (f != big) y += (big == &FONT_M) ? 5 : 2;
+    cv_text(cx - w / 2, y, f, s, col);
+}
+
+/* 2x-scaled FONT_B (~30 px tall bold) for fullscreen K1 knob value, 0 B extra font Flash.
+ * Uses y=222..239 as temporary scratchpad, so call BEFORE drawing anything at the bottom edge. */
+static APP_MINSIZE __attribute__((noinline)) void lui_text_2x(int32_t cx, int32_t y, const char *s, uint16_t col)
+{
+    int32_t w = s ? text_w(&FONT_B, s) : 0;
+    if (w > 0 && w * 2 <= 220) {
+        int32_t dx = cx - w, r, c;
+        cv_rect(0, 222, w + 4, 18, C_BLACK);
+        cv_text(1, 223, &FONT_B, s, col);
+        for (r = 0; r < 18; r++) {
+            for (c = 0; c < w + 2; c++) {
+                cv_px_t px = cv_px[(uint32_t)(222 + r) * 240u + (uint32_t)c];
+                int32_t tx = dx + c * 2, ty = y + r * 2;
+                if (px && tx >= 0 && tx < 239 && ty >= 0 && ty < 239) {
+                    cv_px_t *p = &cv_px[(uint32_t)ty * 240u + (uint32_t)tx];
+                    p[0] = px; p[1] = px; p[240] = px; p[241] = px;
+                }
+            }
+        }
+        cv_rect(0, 222, w + 4, 18, C_BLACK);
+    } else if (s && s[0]) {
+        lui_fit_text(cx, y + 6, 220, s, &FONT_M, &FONT_B, col);
+    }
+}
+
+static APP_MINSIZE __attribute__((noinline)) void lui_bar(
+    int32_t x, int32_t y, int32_t w, int32_t h, float v, int bipolar, uint16_t col)
+{
+    int32_t iw = w - 4, ih = h - 4;
+    outline(x, y, w, h, C_GRAY);
+    if (bipolar) {
+        int32_t mid = x + w / 2;
+        float cv = fm_clampf(v, -1.0f, 1.0f);
+        int32_t hw = iw / 2;
+        int32_t fw = (int32_t)(fm_fabsf(cv) * (float)hw + 0.5f);
+        if (fw > hw) fw = hw;
+        if (fw > 0) cv_rect(cv >= 0.0f ? mid : mid - fw, y + 2, fw, ih, col);
+        cv_rect(mid - 1, y + 1, 2, h - 2, FL_WHITE);
+    } else {
+        int32_t fw = (int32_t)(fm_clampf(v, 0.0f, 1.0f) * (float)iw + 0.5f);
+        if (fw > 0) cv_rect(x + 2, y + 2, fw, ih, col);
+    }
+}
+
+static APP_MINSIZE __attribute__((noinline)) void lui_list_hdr(const char *badge, const char *hdr, int32_t cur_pos, int32_t n)
+{
+    char cnt[12], nb[6];
+    int32_t lx = 6;
+    itoa_dec(cur_pos + 1, cnt);
+    str_append(cnt, "/");
+    itoa_dec(n, nb);
+    str_append(cnt, nb);
+    if (badge && badge[0]) {
+        int32_t bw = text_w(&FONT_B, badge) + 8;
+        cv_rect(6, 5, bw, 19, FL_ORANGE);
+        cv_text(10, 7, &FONT_B, badge, C_BLACK);
+        lx = 10 + bw;
+    }
+    if (hdr && hdr[0]) {
+        int32_t avail = 230 - text_w(&FONT_B, cnt) - lx;
+        const felucca_font_t *hf = text_w(&FONT_B, hdr) > avail ? &FONT_S : &FONT_B;
+        cv_text(lx, 7, hf, hdr, FL_WHITE);
+    }
+    cv_text(234 - text_w(&FONT_B, cnt), 7, &FONT_B, cnt, FL_ORANGE);
+    cv_line(4, 29, 235, 29, C_LINE);
+}
+
+static APP_MINSIZE __attribute__((noinline)) void lui_list_row(
+    int32_t i, int on, const char *left, const char *right, uint16_t fg_l, uint16_t fg_r)
+{
+    int32_t ry = 35 + i * LUI_LIST_ROW_H;
+    int32_t rw = 0;
+    const felucca_font_t *lf = &FONT_M;
+    if (on) cv_rect(4, ry, 232, 36, FL_ORANGE);
+    if (right && right[0]) {
+        const felucca_font_t *rf = text_w(&FONT_B, right) > 116 ? &FONT_S : &FONT_B;
+        if (rf == &FONT_S && text_w(rf, right) > 124) rf = &FONT_XS;
+        int32_t tw = text_w(rf, right);
+        cv_text(230 - tw, ry + (rf == &FONT_B ? 10 : 12), rf, right, on ? C_BLACK : fg_r);
+        rw = tw + 8;
+    }
+    if (left && left[0]) {
+        int32_t avail = 218 - rw;
+        if (text_w(lf, left) > avail) lf = &FONT_B;
+        if (lf == &FONT_B && text_w(lf, left) > avail) lf = &FONT_S;
+        if (lf == &FONT_S && text_w(lf, left) > avail) lf = &FONT_XS;
+        cv_text(10, ry + (lf == &FONT_M ? 6 : 10), lf, left, on ? C_BLACK : fg_l);
+    }
+}
+
+static APP_MINSIZE __attribute__((noinline)) int32_t lui_win(int32_t cur, int32_t n, int32_t lim, int32_t *vis_out)
+{
+    int32_t vis = n < lim ? n : lim;
+    int32_t top = cur - vis / 2;
+    if (top > n - vis) top = n - vis;
+    if (top < 0) top = 0;
+    if (vis_out) *vis_out = vis;
+    return top;
+}
+
+static APP_MINSIZE __attribute__((noinline)) void lui_perf_cell(
+    int32_t x, int32_t y, int32_t w, const char *lbl, const char *val,
+    const felucca_font_t *vf, uint16_t col)
+{
+    int32_t cx = x + w / 2;
+    cv_text(cx - text_w(&FONT_S, lbl) / 2, y, &FONT_S, lbl, FL_GRAY);
+    lui_fit_text(cx, y + 18, w - 4, val, vf, &FONT_B, col);
+}
+
 /* Exact Crescent SAVE (PATTERNS) screen UI: 00 INIT + 16 flash slots, D and * markers,
  * OVERWRITE/CLEAR confirm banner, 4x10 RENAME editor, K1 SLOT, K2 LOAD/REV, K3 RENAME, K4 CLEAR/NEW */
-static void draw_screen_save(void)
+static APP_MINSIZE void draw_screen_save(void)
 {
     char nbuf[4], hdr_r[12];
     pat_slot_hdr_t cur_h;
@@ -4844,6 +5090,50 @@ static void draw_screen_save(void)
         itoa_dec((int32_t)preset_ren_pos + 1, pstr);
         if (preset_ren_buf[preset_ren_pos] == ' ') str_set(cstr, "SPC");
         else { cstr[0] = preset_ren_buf[preset_ren_pos]; cstr[1] = 0; }
+
+        if (glo.large_ui) {
+            char r_hdr[14];
+            str_set(r_hdr, "REN "); str_append(r_hdr, nbuf);
+            cv_text(6, 5, &FONT_B, r_hdr, FL_WHITE);
+            cv_text(234 - text_w(&FONT_B, "SAVE=OK"), 5, &FONT_B, "SAVE=OK", FL_ORANGE);
+            cv_line(4, 24, 235, 24, C_LINE);
+            /* Full 11-char name strip in bold FONT_B with high-contrast inverted cursor */
+            for (i = 0; i < (int32_t)PAT_NAME_MAX; i++) {
+                int32_t cx = 12 + i * 20, cy = 29;
+                int on = (i == (int32_t)preset_ren_pos);
+                char ch[2];
+                ch[0] = preset_ren_buf[i]; ch[1] = 0;
+                if (on) cv_rect(cx, cy, 18, 24, FL_ORANGE);
+                else outline(cx, cy, 18, 24, C_LINE);
+                cv_text(cx + (18 - text_w(&FONT_B, ch)) / 2, cy + 4, &FONT_B, ch, on ? C_BLACK : FL_WHITE);
+                if (on) cv_rect(cx + 1, cy + 26, 16, 3, FL_ORANGE);
+            }
+            /* 2x2 Large UI knob grid for K1 POS, K2 CHAR, K3 DEL, K4 END */
+            {
+                static const char *const LBL[4] = { "POS", "CHAR", "DEL", "END" };
+                const char *val[4];
+                float kv[4];
+                str_append(pstr, "/11");
+                val[0] = pstr; val[1] = cstr; val[2] = "BKSP"; val[3] = "TRIM";
+                kv[0] = (float)preset_ren_pos / (float)(PAT_NAME_MAX - 1u);
+                kv[1] = (float)preset_alpha_idx(preset_ren_buf[preset_ren_pos]) / (float)(PRESET_ALPHA_N - 1);
+                kv[2] = -1.0f; kv[3] = -1.0f;
+                for (i = 0; i < 4; i++) {
+                    int32_t bx = (i & 1) ? 123 : 5;
+                    int32_t by = (i & 2) ? 152 : 64;
+                    outline(bx, by, 112, 82, i == 1 ? FL_ORANGE : C_GRAY);
+                    if (i == 1) outline(bx + 1, by + 1, 110, 80, FL_ORANGE);
+                    lui_fit_text(bx + 56, by + 6, 102, LBL[i], &FONT_B, &FONT_S, FL_ORANGE);
+                    if (i == 1)
+                        lui_text_2x(bx + 56, by + 23, val[i], FL_WHITE);
+                    else
+                        lui_fit_text(bx + 56, by + (kv[i] >= 0.0f ? 29 : 36), 102, val[i], &FONT_M, &FONT_B, FL_WHITE);
+                    if (kv[i] >= 0.0f)
+                        lui_bar(bx + 8, by + 62, 96, 12, kv[i], 0, FL_ORANGE);
+                }
+            }
+            return;
+        }
 
         cv_text(8, 6, &FONT_B, "RENAME", FL_WHITE);
         cv_text(234 - text_w(&FONT_XS, hdr_r), 8, &FONT_XS, hdr_r, FL_ORANGE);
@@ -4881,26 +5171,27 @@ static void draw_screen_save(void)
         return;
     }
 
-    cv_text(8, 6, &FONT_B, "PATTERNS", FL_WHITE);
-    cv_text(234 - text_w(&FONT_XS, hdr_r), 8, &FONT_XS, hdr_r, FL_ORANGE);
-
     {
+        int lui = glo.large_ui != 0u;
         int32_t total = (int32_t)PAT_BANK_COUNT + 1;
-        int32_t vis = 7;
-        int32_t top = (int32_t)preset_cursor - vis / 2;
-        int32_t i;
-        if (top < 0) top = 0;
-        if (top + vis > total) top = total - vis;
+        int32_t vis, top = lui_win((int32_t)preset_cursor, total, lui ? 4 : 7, &vis), i;
+        if (lui) {
+            lui_list_hdr(0, "PATTERNS", (int32_t)preset_cursor, total);
+        } else {
+            cv_text(8, 6, &FONT_B, "PATTERNS", FL_WHITE);
+            cv_text(234 - text_w(&FONT_XS, hdr_r), 8, &FONT_XS, hdr_r, FL_ORANGE);
+        }
         for (i = 0; i < vis; i++) {
             int32_t row = top + i;
             int on = (row == (int32_t)preset_cursor);
-            char line[24];
+            char line[24], tag[4];
             uint16_t fg;
+            tag[0] = 0;
             preset_fmt_num(nbuf, (uint8_t)row);
             str_set(line, nbuf);
             str_append(line, " ");
             if (row == 0) {
-                str_append(line, "INIT PATCH");
+                str_append(line, lui ? "INIT" : "INIT PATCH");
                 fg = FL_YELLOW;
             } else {
                 pat_slot_hdr_t h;
@@ -4912,30 +5203,55 @@ static void draw_screen_save(void)
                     fg = C_DIM;
                 }
             }
-            int32_t ry = 28 + i * 18;
-            if (on) cv_rect(6, ry, 228, 16, FL_ORANGE);
-            cv_text(10, ry + 2, &FONT_S, line, on ? C_BLACK : fg);
-            if (row == (int32_t)glo.def_slot)
-                cv_text(211, ry + 2, &FONT_S, "D", on ? C_BLACK : FL_ORANGE_DIM);
-            if (row > 0 && row == (int32_t)active_pat_slot)
-                cv_text(222, ry + 2, &FONT_S, "*", on ? C_BLACK : FL_YELLOW);
+            if (lui) {
+                if (row == (int32_t)glo.def_slot) str_append(tag, "D");
+                if (row > 0 && row == (int32_t)active_pat_slot) str_append(tag, "*");
+                lui_list_row(i, on, line, tag, fg, FL_YELLOW);
+            } else {
+                int32_t ry = 28 + i * 18;
+                if (on) cv_rect(6, ry, 228, 16, FL_ORANGE);
+                cv_text(10, ry + 2, &FONT_S, line, on ? C_BLACK : fg);
+                if (row == (int32_t)glo.def_slot)
+                    cv_text(211, ry + 2, &FONT_S, "D", on ? C_BLACK : FL_ORANGE_DIM);
+                if (row > 0 && row == (int32_t)active_pat_slot)
+                    cv_text(222, ry + 2, &FONT_S, "*", on ? C_BLACK : FL_YELLOW);
+            }
         }
     }
 
     if (preset_confirm != 0u) {
         char pmsg[28];
         uint16_t bc = (preset_confirm == 2u) ? FL_RED : FL_ORANGE;
+        int32_t by = glo.large_ui ? 194 : 152, bh = glo.large_ui ? 42 : 22;
         preset_fmt_num(nbuf, preset_cursor);
         str_set(pmsg, preset_confirm == 2u ? "CLEAR " : "OVERWRITE ");
         str_append(pmsg, nbuf);
         str_append(pmsg, "? SAVE");
-        cv_rect(4, 152, 232, 22, C_BLACK);
-        outline(4, 152, 232, 22, bc);
-        cv_text(120 - text_w(&FONT_S, pmsg) / 2, 156, &FONT_S, pmsg, bc);
+        cv_rect(4, by, 232, bh, C_BLACK);
+        outline(4, by, 232, bh, bc);
+        lui_fit_text(120, by + (glo.large_ui ? 13 : 4), 224, pmsg, glo.large_ui ? &FONT_B : &FONT_S, &FONT_S, bc);
+        if (glo.large_ui) return;
     }
 
     if (preset_cursor == 0u) str_set(nbuf, "00");
     else preset_fmt_num(nbuf, preset_cursor);
+    if (glo.large_ui) {
+        const char *lbl[4];
+        const char *val[4];
+        int32_t i;
+        lbl[0] = "SLOT"; val[0] = nbuf;
+        lbl[1] = "LOAD"; val[1] = pat_revert_valid ? "REV" : "TURN>";
+        lbl[2] = "REN";  val[2] = cur_occ ? "EDIT" : "---";
+        if (!cur_occ && preset_cursor >= 1u) { lbl[3] = "NEW"; val[3] = "TURN>"; }
+        else { lbl[3] = "CLR"; val[3] = cur_occ ? "DEL" : "---"; }
+        for (i = 0; i < 4; i++) {
+            int32_t bx = 4 + i * 59;
+            outline(bx, 195, 55, 42, C_GRAY);
+            lui_fit_text(bx + 27, 198, 51, lbl[i], &FONT_S, &FONT_XS, FL_ORANGE);
+            lui_fit_text(bx + 27, 217, 51, val[i], &FONT_B, &FONT_S, val[i][0] == '-' ? C_DIM : FL_WHITE);
+        }
+        return;
+    }
     draw_dial(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)preset_cursor / (float)PAT_BANK_COUNT, 0, "SLOT", nbuf, FL_ORANGE);
     draw_dial(KNOB_COL(1), KNOB_Y, KNOB_RAD, 0.5f, 1, "LOAD", pat_revert_valid ? "REV/LD" : "TURN>", FL_ORANGE);
     draw_dial(KNOB_COL(2), KNOB_Y, KNOB_RAD, cur_occ ? 1.0f : 0.0f, 0, "RENAME", cur_occ ? "EDIT" : "---", FL_ORANGE);
@@ -4947,7 +5263,7 @@ static void draw_screen_save(void)
         draw_dial(KNOB_COL(3), KNOB_Y, KNOB_RAD, 0.0f, 0, "CLEAR", cur_occ ? "DEL" : "---", FL_ORANGE);
 }
 
-static void draw_glo_perf_panel(void)
+static APP_MINSIZE void draw_glo_perf_panel(void)
 {
     char c1[8], p1[8], c2[8], p2[8], lt[8], ar[12], bld[10], sb[8];
     uint32_t c1n = prof_voice_q8 >> 8;
@@ -4962,6 +5278,17 @@ static void draw_glo_perf_panel(void)
     { char tb[6]; itoa_dec(g_vviz.arena_total_kb, tb); str_append(ar, tb); str_append(ar, "K"); }
     itoa_dec((int32_t)g_sbank.count, sb);
     fmt_hex8(FM1B_BUILD, bld);
+
+    if (glo.large_ui) {
+        cv_line(4, 114, 235, 114, C_LINE);
+        lui_perf_cell(4,   118, 76, "C1",    c1, &FONT_M, c1n > 90u ? FL_RED : FL_ORANGE);
+        lui_perf_cell(82,  118, 76, "PK1",   p1, &FONT_M, prof_c1_peak_pct > 90u ? FL_RED : FL_YELLOW);
+        lui_perf_cell(160, 118, 76, "LATE",  lt, &FONT_M, prof_late ? FL_RED : C_DIM);
+        lui_perf_cell(4,   178, 76, "C2",    c2, &FONT_M, c2n > 90u ? FL_RED : FL_ORANGE);
+        lui_perf_cell(82,  178, 76, "PK2",   p2, &FONT_M, prof_c2_peak_pct > 90u ? FL_RED : FL_YELLOW);
+        lui_perf_cell(160, 178, 76, "ARENA", ar, &FONT_B, FL_WHITE);
+        return;
+    }
 
     cv_line(8, 150, 232, 150, C_LINE);
     /* Row 1: Separate Core 1 live/peak, Core 2 live/peak, and LATE count */
@@ -4978,53 +5305,74 @@ static void draw_glo_perf_panel(void)
     cv_text(8,   224, &FONT_T, "TURN SELECT OR K4 TO RESET PEAK", C_DIM);
 }
 
-static void draw_screen_glo(void)
+static float glo_row_value(int idx, char *val)
+{
+    val[0] = 0;
+    switch (idx) {
+    case GLO_CLOCK:
+        str_set(val, glo.clock_src == 0 ? "INT" : (glo.clock_src == 1 ? "MIDI" : "TRS"));
+        return (float)glo.clock_src * 0.5f;
+    case GLO_LARGE_UI:
+        str_set(val, glo.large_ui ? "ON" : "OFF");
+        return (float)glo.large_ui;
+    case GLO_MIDI_CH:
+        if (glo.midi_ch == 0) str_set(val, "OMNI"); else fmt_u_suf(glo.midi_ch, "", val);
+        return (float)glo.midi_ch / 16.0f;
+    case GLO_PANIC:
+        str_set(val, "TURN");
+        return 0.0f;
+    case GLO_PERF:
+        str_set(val, "VIEW");
+        return 0.0f;
+    case GLO_SCALE: {
+        uint8_t sc = glo.scale < N_SCALE ? glo.scale : SCALE_12TET;
+        str_set(val, SCALE_NAMES[sc]);
+        if (sc != SCALE_12TET) {
+            str_append(val, " (");
+            str_append(val, SCALE_ROOT_NAMES[glo.scale_root % 12u]);
+            str_append(val, ")");
+        }
+        return (float)sc / (float)(N_SCALE - 1);
+    }
+    case GLO_SWING:
+        fmt_u_suf(glo.swing, "%", val);
+        return (float)(glo.swing - 50) / 25.0f;
+    case GLO_TEMPO:
+        fmt_u_suf(glo.tempo_bpm, " BPM", val);
+        return (float)(glo.tempo_bpm - 40) / 200.0f;
+    case GLO_VISUALS:
+        str_set(val, glo.visuals ? "STILL" : "LIVE");
+        return (float)glo.visuals;
+    default:
+        return 0.0f;
+    }
+}
+
+static APP_MINSIZE void draw_screen_glo(void)
 {
     int i;
-    char val[16], sel_val[16];
+    char val[24], sel_val[24];
     float sel_norm = 0.0f;
     sel_val[0] = 0;
 
-    for (i = 0; i < N_GLO; i++) {
-        int32_t y = 6 + i * 17;
-        int on = (i == (int)glo_sel);
-        float nv = 0.0f;
-        if (on) outline(6, y - 1, 228, 17, FL_ORANGE);
-        cv_text(12, y, &FONT_S, GLO_NAMES[i], on ? FL_ORANGE : FL_ORANGE_DIM);
-        val[0] = 0;
-        switch (i) {
-        case GLO_CLOCK:
-            str_set(val, glo.clock_src == 0 ? "INT" : (glo.clock_src == 1 ? "MIDI" : "TRS"));
-            nv = (float)glo.clock_src * 0.5f;
-            break;
-        case GLO_LARGE_UI:
-            str_set(val, glo.large_ui ? "ON" : "OFF");
-            nv = (float)glo.large_ui;
-            break;
-        case GLO_MIDI_CH:
-            if (glo.midi_ch == 0) str_set(val, "OMNI"); else fmt_u_suf(glo.midi_ch, "", val);
-            nv = (float)glo.midi_ch / 16.0f;
-            break;
-        case GLO_PANIC:
-            str_set(val, "TURN");
-            break;
-        case GLO_PERF:
-            str_set(val, "VIEW");
-            break;
-        case GLO_SWING:
-            fmt_u_suf(glo.swing, "%", val);
-            nv = (float)(glo.swing - 50) / 25.0f;
-            break;
-        case GLO_TEMPO:
-            fmt_u_suf(glo.tempo_bpm, " BPM", val);
-            nv = (float)(glo.tempo_bpm - 40) / 200.0f;
-            break;
-        case GLO_VISUALS:
-            str_set(val, glo.visuals ? "STILL" : "LIVE");
-            nv = (float)glo.visuals;
-            break;
-        default: break;
+    if (glo.large_ui) {
+        int32_t vis, top = lui_win((int32_t)glo_sel, N_GLO, glo_sel == GLO_PERF ? 2 : LUI_LIST_VIS, &vis);
+        lui_list_hdr(0, "GLOBAL", (int32_t)glo_sel, N_GLO);
+        for (i = 0; i < (int)vis; i++) {
+            int idx = (int)(top + i);
+            (void)glo_row_value(idx, val);
+            lui_list_row(i, idx == (int)glo_sel, GLO_NAMES[idx], val, FL_WHITE, FL_ORANGE);
         }
+        if (glo_sel == GLO_PERF) draw_glo_perf_panel();
+        return;
+    }
+
+    for (i = 0; i < N_GLO; i++) {
+        int32_t y = 3 + i * 16;
+        int on = (i == (int)glo_sel);
+        float nv = glo_row_value(i, val);
+        if (on) outline(6, y - 1, 228, 16, FL_ORANGE);
+        cv_text(12, y, &FONT_S, GLO_NAMES[i], on ? FL_ORANGE : FL_ORANGE_DIM);
         if (val[0]) cv_text(228 - text_w(&FONT_S, val), y, &FONT_S, val, on ? FL_WHITE : C_GRAY);
         if (on) { str_set(sel_val, val); sel_norm = nv; }
     }
@@ -5038,13 +5386,30 @@ static void draw_screen_glo(void)
         cv_text(12, 174, &FONT_S, GLO_NAMES[glo_sel], FL_ORANGE);
         cv_text(12, 198, &FONT_T, "FLARE DEV", C_GRAY);
         cv_text(12, 212, &FONT_XS, bld, C_DIM);
-        draw_dial(198, 188, 16, sel_norm, 0, GLO_NAMES[glo_sel], sel_val, FL_ORANGE);
+        if (glo_sel == GLO_SCALE) {
+            uint8_t sc = glo.scale < N_SCALE ? glo.scale : SCALE_12TET;
+            uint8_t rt = glo.scale_root % 12u;
+            draw_dial(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)rt / 11.0f, 0, "ROOT", SCALE_ROOT_NAMES[rt], FL_ORANGE);
+            draw_dial(KNOB_COL(3), KNOB_Y, KNOB_RAD, sel_norm, 0, "SCALE", SCALE_NAMES[sc], FL_ORANGE);
+        } else {
+            draw_dial(198, 188, 16, sel_norm, 0, GLO_NAMES[glo_sel], sel_val, FL_ORANGE);
+        }
     }
 }
 
-static void draw_list_rows(const char *badge, const char *title,
-                           const char *const *names, int count, int cur)
+static APP_MINSIZE void draw_list_rows(const char *badge, const char *title,
+                                       const char *const *names, int count, int cur)
 {
+    if (glo.large_ui) {
+        int32_t vis, top = lui_win((int32_t)cur, (int32_t)count, LUI_LIST_VIS, &vis), i;
+        lui_list_hdr(badge, title, (int32_t)cur, (int32_t)count);
+        for (i = 0; i < vis; i++) {
+            int32_t idx = top + i;
+            lui_list_row(i, idx == cur, names[idx], 0, FL_WHITE, FL_WHITE);
+        }
+        return;
+    }
+
     enum { VIS = 8, ROW_H = 22 };
     int vis = count < VIS ? count : VIS;
     int top = cur - vis / 2;
@@ -5168,10 +5533,23 @@ static int lfodest_desc_fl(const track_cfg_t *c, uint8_t id, char out[20])
     }
 }
 
-static void draw_lfodest_list_fl(const char *badge, const track_cfg_t *c)
+static APP_MINSIZE void draw_lfodest_list_fl(const char *badge, const track_cfg_t *c)
 {
-    enum { VIS = 8, ROW_H = 22 };
     int cur = (int)(c->lfo_dest < N_LDEST ? c->lfo_dest : 0u);
+    if (glo.large_ui) {
+        int32_t vis, top = lui_win((int32_t)cur, (int32_t)N_LDEST, LUI_LIST_VIS, &vis), i;
+        lui_list_hdr(badge, "DEST", (int32_t)cur, (int32_t)N_LDEST);
+        for (i = 0; i < vis; i++) {
+            int id = (int)(top + i);
+            char desc[20];
+            int active = lfodest_desc_fl(c, (uint8_t)id, desc);
+            lui_list_row(i, id == cur, LDEST_NAMES[id], desc,
+                         active ? FL_WHITE : C_DIM, active ? FL_ORANGE : C_DIM);
+        }
+        return;
+    }
+
+    enum { VIS = 8, ROW_H = 22 };
     int top = cur - VIS / 2, i;
     char cnt_txt[12], nb[6];
     if (top < 0) top = 0;
@@ -5210,7 +5588,7 @@ static void draw_lfodest_list_fl(const char *badge, const track_cfg_t *c)
     }
 }
 
-static void draw_mch_grouped_list(const char *badge, const track_cfg_t *c, int sub_focus)
+static APP_MINSIZE void draw_mch_grouped_list(const char *badge, const track_cfg_t *c, int sub_focus)
 {
     static const char *const RINGY_SUBS[4] = { "FM VOICE", "MODAL", "STRING", "SYMPATH" };
     static const uint8_t RMAP[4] = { 1, 3, 2, 0 };
@@ -5239,6 +5617,41 @@ static void draw_mch_grouped_list(const char *badge, const track_cfg_t *c, int s
         for (i = 0; i < nsub; i++) sub_names[i] = sample_bank_name(&g_sbank, (uint32_t)i);
         int32_t cur_sub = knob_val_u8(last_trk, PL_SUB, c->sub);
         scur = nsub > 0 ? (int)((uint32_t)cur_sub % (uint32_t)nsub) : 0;
+    }
+
+    if (glo.large_ui) {
+        int32_t fvis, ftop = lui_win((int32_t)fam, (int32_t)N_OSCFAM, LUI_LIST_VIS, &fvis);
+        lui_list_hdr(badge, "INSTRUMENT",
+                     (sub_focus && nsub > 0) ? (int32_t)scur : (int32_t)fam,
+                     (sub_focus && nsub > 0) ? (int32_t)nsub : (int32_t)N_OSCFAM);
+        if (nsub == 0) {
+            for (i = 0; i < (int)fvis; i++) {
+                int idx = (int)(ftop + i);
+                lui_list_row(i, idx == fam, OSCFAM_NAMES[idx], 0, FL_WHITE, FL_WHITE);
+            }
+            return;
+        }
+        /* Dual-column Large UI: keep BOTH family (PRESET) and sub-variant (ALGO) menus visible! */
+        for (i = 0; i < (int)fvis; i++) {
+            int idx = (int)(ftop + i);
+            int on = (idx == fam);
+            int32_t ry = 35 + i * LUI_LIST_ROW_H;
+            if (on) cv_rect(4, ry, 108, 36, FL_ORANGE);
+            cv_text(10, ry + 10, &FONT_B, OSCFAM_NAMES[idx], on ? C_BLACK : FL_WHITE);
+        }
+        cv_line(116, 35, 116, 231, C_LINE);
+        {
+            int32_t svis, stop = lui_win((int32_t)scur, (int32_t)nsub, LUI_LIST_VIS, &svis);
+            for (i = 0; i < (int)svis; i++) {
+                int idx = (int)(stop + i);
+                int on = (idx == scur);
+                int32_t ry = 35 + i * LUI_LIST_ROW_H;
+                const felucca_font_t *sf = text_w(&FONT_B, sub_names[idx]) > 106 ? &FONT_S : &FONT_B;
+                if (on) cv_rect(120, ry, 116, 36, FL_YELLOW);
+                cv_text(126, ry + (sf == &FONT_B ? 10 : 12), sf, sub_names[idx], on ? C_BLACK : FL_GRAY);
+            }
+        }
+        return;
     }
 
     if (sub_focus && nsub > 0) {
@@ -5351,6 +5764,127 @@ static void draw_hot_list(void)
     }
 }
 
+/* Centralized Large UI renderer (K1 giant 2x turned-knob popup + R1 resting 2x2 parameter cards) */
+static APP_MINSIZE __attribute__((noinline)) void draw_large_ui(const large_ui_cap_t *lui, uint32_t now)
+{
+    static const uint8_t ENCS[6] = { EN_K1, EN_K2, EN_K3, EN_K4, EN_SELECT, EN_ALGO };
+    static const char *const BADGE[6] = { "K1", "K2", "K3", "K4", "SEL", "ALG" };
+    int i, best = -1;
+    uint32_t best_t = 0u;
+    const lui_ctl_t *best_p = 0;
+
+    /* K1 Fullscreen Turned-Knob Overlay: most recently turned active control within LUI_POPUP_MS */
+    for (i = 0; i < 6; i++) {
+        uint32_t t = ui_turned_at[ENCS[i]];
+        const lui_ctl_t *p = (i < 4) ? &lui->k[i] : (i == 4 ? &lui->sel : &lui->alg);
+        if (p->set && t && (now - t < LUI_POPUP_MS) && t >= best_t) {
+            best = i; best_t = t; best_p = p;
+        }
+    }
+    if (best >= 0 && best_p) {
+        uint16_t accent = (best_p->col == FL_YELLOW) ? FL_YELLOW : FL_ORANGE;
+        char ctx[36];
+        ctx[0] = 0;
+        if (lui->badge[0]) { str_append(ctx, lui->badge); if (lui->title[0]) str_append(ctx, " "); }
+        if (lui->title[0]) str_append(ctx, lui->title);
+        /* Draw 2x value FIRST because lui_text_2x uses y=222..239 as temporary scratchpad */
+        lui_text_2x(120, 90, best_p->val, best_p->col == C_DIM ? C_DIM : FL_WHITE);
+        cv_rect(10, 10, 48, 24, accent);
+        cv_text(34 - text_w(&FONT_B, BADGE[best]) / 2, 14, &FONT_B, BADGE[best], C_BLACK);
+        if (ctx[0]) {
+            const felucca_font_t *cf = text_w(&FONT_B, ctx) > 164 ? &FONT_S : &FONT_B;
+            if (cf == &FONT_S && text_w(cf, ctx) > 164) cf = &FONT_XS;
+            cv_text(228 - text_w(cf, ctx), 14, cf, ctx, accent);
+        }
+        lui_fit_text(120, 50, 216, best_p->label, &FONT_M, &FONT_B, accent);
+        lui_bar(16, 152, 208, 24, best_p->v, best_p->bipolar, best_p->col == C_DIM ? C_DIM : accent);
+        if (best_p->bipolar) {
+            cv_text(16, 184, &FONT_S, "-", FL_GRAY);
+            cv_text(116, 184, &FONT_S, "0", FL_GRAY);
+            cv_text(215, 184, &FONT_S, "+", FL_GRAY);
+        } else {
+            cv_text(16, 184, &FONT_S, "0%", FL_GRAY);
+            cv_text(224 - text_w(&FONT_S, "100%"), 184, &FONT_S, "100%", FL_GRAY);
+        }
+        outline(2, 2, 236, 236, accent);
+        outline(3, 3, 234, 234, accent);
+        return;
+    }
+
+    /* R1 Resting Screen: clean top header + 2x2 high-contrast text grid */
+    {
+        int32_t left_end = 6;
+        int32_t right_end = 234;
+        if (lui->badge[0]) {
+            int32_t bw = text_w(&FONT_B, lui->badge) + 10;
+            cv_rect(4, 5, bw, 22, FL_ORANGE);
+            cv_text(9, 8, &FONT_B, lui->badge, C_BLACK);
+            left_end = 10 + bw;
+        }
+        if (lui->right[0]) {
+            int32_t rw = text_w(&FONT_XS, lui->right) + 8;
+            uint16_t rc = (lui->right_col == C_DIM || lui->right_col == C_GRAY) ? C_GRAY : lui->right_col;
+            int32_t rx = 236 - rw;
+            cv_rect(rx, 7, rw, 18, rc);
+            cv_text(rx + 4, 10, &FONT_XS, lui->right, C_BLACK);
+            right_end = rx - 6;
+        }
+        if (lui->title[0] && right_end > left_end + 12) {
+            int32_t avail = right_end - left_end;
+            const felucca_font_t *tf = &FONT_M;
+            int32_t tw, tx;
+            if (text_w(tf, lui->title) > avail) tf = &FONT_B;
+            if (tf == &FONT_B && text_w(tf, lui->title) > avail) tf = &FONT_S;
+            if (tf == &FONT_S && text_w(tf, lui->title) > avail) tf = &FONT_XS;
+            tw = text_w(tf, lui->title);
+            tx = lui->right[0] ? left_end : (right_end - tw);
+            if (tx < left_end) tx = left_end;
+            cv_text(tx, tf == &FONT_M ? 3 : (tf == &FONT_B ? 7 : 10), tf, lui->title, FL_WHITE);
+        }
+    }
+    cv_line(4, 32, 235, 32, C_LINE);
+
+    {
+        int any = 0;
+        int sel_hold = lui->sel.set && ui_turned_at[EN_SELECT] &&
+                       (now - ui_turned_at[EN_SELECT] < LUI_KSKA_HOLD_MS) &&
+                       ui_turned_at[EN_SELECT] >= ui_turned_at[EN_K1];
+        int alg_hold = lui->alg.set && ui_turned_at[EN_ALGO] &&
+                       (now - ui_turned_at[EN_ALGO] < LUI_KSKA_HOLD_MS) &&
+                       ui_turned_at[EN_ALGO] >= ui_turned_at[EN_K3];
+        for (i = 0; i < 4; i++) if (lui->k[i].set) any = 1;
+        if (!any && !sel_hold && !alg_hold) {
+            lui_fit_text(120, 118, 220, "BYPASS", &FONT_M, &FONT_B, FL_GRAY);
+            return;
+        }
+        for (i = 0; i < 4; i++) {
+            int32_t cx = (i & 1) ? 123 : 5;
+            int32_t cy = (i & 2) ? 140 : 38;
+            const lui_ctl_t *p = &lui->k[i];
+            const char *tag = 0;
+            uint16_t accent;
+            if (i == 0 && sel_hold) { p = &lui->sel; tag = "SEL"; }
+            else if (i == 2 && alg_hold) { p = &lui->alg; tag = "ALG"; }
+            if (!p->set) {
+                outline(cx, cy, 112, 96, C_LINE);
+                continue;
+            }
+            accent = (p->col == FL_YELLOW) ? FL_YELLOW : FL_ORANGE;
+            outline(cx, cy, 112, 96, (tag || p->col == FL_YELLOW) ? accent : C_GRAY);
+            if (tag || p->col == FL_YELLOW) outline(cx + 1, cy + 1, 110, 94, accent);
+            if (tag) {
+                cv_rect(cx + 5, cy + 6, 28, 15, accent);
+                cv_text(cx + 8, cy + 8, &FONT_XS, tag, C_BLACK);
+                lui_fit_text(cx + 72, cy + 6, 70, p->label, &FONT_B, &FONT_S, accent);
+            } else {
+                lui_fit_text(cx + 56, cy + 6, 102, p->label, &FONT_B, &FONT_S, accent);
+            }
+            lui_fit_text(cx + 56, cy + 32, 102, p->val, &FONT_M, &FONT_B, p->col == C_DIM ? C_DIM : FL_WHITE);
+            lui_bar(cx + 8, cy + 73, 96, 14, p->v, p->bipolar, p->col == C_DIM ? C_DIM : accent);
+        }
+    }
+}
+
 static int splash_active(uint32_t now)
 {
     if (!boot_splash_until) return 0;
@@ -5405,7 +5939,7 @@ void app_frame(void)
         }
     }
 
-    /* Persist global settings (tempo/swing/MIDI/etc.) cleanly once playback stops & tails settle,
+    /* Persist global settings (tempo/swing/MIDI/scale/large_ui) cleanly once playback stops & tails settle,
      * so turning TEMPO or any GLO knob while a pattern is playing NEVER stalls flash or crackles audio. */
     if (glo_dirty && !in_splash && !seq_running && !prev_keys && held_step < 0 && !backup_hold) {
         uint32_t idle_ms = now - glo_dirty_at;
@@ -5420,6 +5954,12 @@ void app_frame(void)
     } else if (hot_list != HL_NONE) {
         draw_hot_list();
     } else {
+        large_ui_cap_t lui;
+        int use_lui = (glo.large_ui != 0u) && (screen != SCR_GLO) && (screen != SCR_SAVE);
+        if (use_lui) {
+            memset(&lui, 0, sizeof(lui));
+            lui_cap = &lui;
+        }
         switch (screen) {
         case SCR_HOME: draw_screen_home(); break;
         case SCR_EDIT: draw_screen_edit(); break;
@@ -5434,10 +5974,18 @@ void app_frame(void)
         case SCR_GLO:  draw_screen_glo();  break;
         default:       draw_screen_home(); break;
         }
+        if (use_lui) {
+            lui_cap = 0;
+            cv_rect(0, 0, 240, 240, C_BLACK);
+            draw_large_ui(&lui, now);
+        }
         if (now < toast_until) {
-            int32_t w = text_w(&FONT_S, toast_msg) + 16;
-            cv_rect((240 - w) / 2, 108, w, 24, FL_ORANGE);
-            cv_text((240 - text_w(&FONT_S, toast_msg)) / 2, 112, &FONT_S, toast_msg, C_BLACK);
+            const felucca_font_t *tf = glo.large_ui ? &FONT_B : &FONT_S;
+            int32_t th = glo.large_ui ? 30 : 24;
+            int32_t w = text_w(tf, toast_msg) + 18;
+            if (w > 232) { tf = &FONT_S; w = text_w(tf, toast_msg) + 16; }
+            cv_rect((240 - w) / 2, 120 - th / 2, w, th, FL_ORANGE);
+            cv_text((240 - text_w(tf, toast_msg)) / 2, 120 - th / 2 + (tf == &FONT_B ? 7 : 5), tf, toast_msg, C_BLACK);
         }
     }
     cv_blit(0, 0);
@@ -5484,6 +6032,36 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "euc_prob"))    { *got = (int)(sel_bus < N_TRACKS ? pat.trk[sel_bus].euc_prob : 0); return 1; }
     if (fl_str_eq(what, "samples"))     { *got = (int)g_sbank.count; return 1; }
     if (fl_str_eq(what, "tempo"))       { *got = (int)glo.tempo_bpm; return 1; }
+    if (fl_str_eq(what, "scale"))       { *got = (int)glo.scale; return 1; }
+    if (fl_str_eq(what, "scale_root"))  { *got = (int)glo.scale_root; return 1; }
+    if (fl_str_eq(what, "large_ui"))    { *got = (int)glo.large_ui; return 1; }
+    if (fl_str_eq(what, "scale_math_ok")) {
+        uint8_t ps = glo.scale, pr = glo.scale_root;
+        int ok = 1;
+        voice_set_scale(SCALE_12TET, 0u);
+        ok &= fm_fabsf(voice_scale_note_f(60) - 60.0f) < 1e-4f;
+        ok &= fm_fabsf(voice_scale_note_f(64) - 64.0f) < 1e-4f;
+        voice_set_scale(SCALE_JUST, 0u);
+        ok &= fm_fabsf(voice_scale_note_f(64) - 63.863f) < 0.002f;
+        ok &= fm_fabsf(voice_scale_note_f(67) - 67.020f) < 0.002f;
+        voice_set_scale(SCALE_JUST, 2u); /* D root */
+        ok &= fm_fabsf(voice_scale_note_f(62) - 62.0f) < 1e-4f;
+        ok &= fm_fabsf(voice_scale_note_f(66) - 65.863f) < 0.002f;
+        voice_set_scale(SCALE_19EDO, 0u);
+        ok &= fm_fabsf(voice_scale_note_f(79) - 72.0f) < 0.002f;
+        voice_set_scale(SCALE_24EDO, 0u);
+        ok &= fm_fabsf(voice_scale_note_f(61) - 60.5f) < 0.002f;
+        ok &= fm_fabsf(voice_scale_note_f(84) - 72.0f) < 0.002f;
+        voice_set_scale(SCALE_BOHLEN_P, 0u);
+        ok &= fm_fabsf(voice_scale_note_f(73) - 79.01955f) < 0.003f;
+        voice_set_scale(SCALE_PELOG, 0u);
+        ok &= fm_fabsf(voice_scale_note_f(67) - 72.0f) < 0.002f;
+        voice_set_scale(SCALE_SLENDRO, 0u);
+        ok &= fm_fabsf(voice_scale_note_f(65) - 72.10f) < 0.002f;
+        voice_set_scale(ps, pr);
+        *got = ok ? 1 : 0;
+        return 1;
+    }
     if (fl_str_eq(what, "micro_late"))  { *got = dbg_micro_late_cnt > 0u ? 1 : 0; return 1; }
     if (fl_str_eq(what, "micro_early")) { *got = dbg_micro_early_cnt > 0u ? 1 : 0; return 1; }
     if (fl_str_eq(what, "retrig_hit"))  { *got = dbg_retrig_cnt > 0u ? 1 : 0; return 1; }
@@ -5590,6 +6168,7 @@ int app_expect(const char *what, int *got)
             && list_is_alpha(FXB_NAMES, 0, N_FXB)
             && list_is_alpha(MDRV_NAMES, 0, N_MDRV)
             && list_is_alpha(SC_NAMES, 1, N_SC)
+            && list_is_alpha(SCALE_NAMES, 0, N_SCALE)
             && list_is_alpha(GLO_NAMES, 0, N_GLO);
         return 1;
     }

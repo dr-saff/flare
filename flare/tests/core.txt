@@ -583,7 +583,7 @@ wait 500
 expect nan_cnt 0
 expect max_steps_blk 1
 
-# GLO screen: default CLOCK row (no PERF strip) vs PERF row (per-core C1/PK1 + C2/PK2!)
+# GLO screen: default CLOCK row (no PERF strip), PERF row (per-core C1/PK1 + C2/PK2), SCALE + ROOT, and TEMPO!
 tap GLO
 wait 60
 expect screen 10
@@ -593,10 +593,21 @@ turn PRESET 4
 wait 60
 expect glo_sel 4
 shot flare_glo_perf.png
-# Change TEMPO on GLO while playing: must NOT stall/save flash during playback, then flush cleanly after stop!
+# GLO_SCALE (index 5): test all 14 tuning math ratios + SELECT=SCALE (JUST=7) + K3=ROOT (D=2)!
+turn PRESET 1
+wait 60
+expect glo_sel 5
+expect scale_math_ok 1
+turn SELECT 7
+turn K3 2
+wait 60
+expect scale 7
+expect scale_root 2
+shot flare_glo_scale.png
+# Change TEMPO (index 7) on GLO while playing: must NOT stall/save flash during playback, then flush cleanly after stop!
 turn PRESET 2
 wait 40
-expect glo_sel 6
+expect glo_sel 7
 turn SELECT 6
 wait 120
 turn SELECT 4
@@ -612,12 +623,14 @@ expect nan_cnt 0
 wait 2400
 expect glo_dirty 0
 
-# Reboot persistence: must boot straight back into the latest loaded pattern (slot 04 DRIFT RAIN) + saved tempo!
+# Reboot persistence: must boot straight back into the latest loaded pattern (slot 04 DRIFT RAIN) + saved tempo + scale!
 reboot
 wait 1600
 expect active_slot 4
 expect save_cursor 4
 expect tempo 134
+expect scale 7
+expect scale_root 2
 expect nan_cnt 0
 # Switch to slot 02 (SILKY JAZZ) and reboot again: must boot straight into slot 02!
 tap SAVE
@@ -633,4 +646,51 @@ wait 1600
 expect active_slot 2
 expect save_cursor 2
 expect tempo 134
+expect scale 7
+expect scale_root 2
 expect nan_cnt 0
+
+# Large UI (GLO -> LARGE UI = ON): verify Large GLO, Large PERF, R1 2x2 cards, K1 2x popup, SEL overlay, Large lists, Large SAVE/RENAME!
+tap GLO
+wait 40
+turn PRESET 1
+wait 40
+expect glo_sel 1
+turn SELECT 1
+wait 60
+expect large_ui 1
+shot flare_lui_glo.png
+turn PRESET 3
+wait 60
+expect glo_sel 4
+shot flare_lui_perf.png
+tap EDIT
+wait 60
+shot flare_lui_edit.png
+turn K1 2
+wait 60
+shot flare_lui_popup.png
+wait 1050
+turn SELECT 1
+wait 1050
+shot flare_lui_sel.png
+turn PRESET 1
+wait 60
+shot flare_lui_list.png
+tap SAVE
+wait 60
+shot flare_lui_save.png
+turn K3 1
+wait 60
+shot flare_lui_rename.png
+tap HOME
+wait 2400
+expect glo_dirty 0
+reboot
+wait 1600
+expect large_ui 1
+expect scale 7
+expect scale_root 2
+expect active_slot 2
+expect nan_cnt 0
+

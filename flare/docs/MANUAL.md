@@ -248,12 +248,13 @@ Short-tap **`SAVE`** from any screen to open the **`PATTERNS`** browser (`00 INI
 
 ### GLO — Global Settings & Dual-Core Performance Monitor
 
-`PRESET` moves the cursor across 8 alphabetical global settings; turn `SELECT`, `ALGORITHM`, or `K1`–`K4` to edit:
+`PRESET` moves the cursor across 9 alphabetical global settings; turn `SELECT`, `ALGORITHM`, or `K1`–`K4` to edit:
 - **`CLOCK`:** `INT` (internal clock), `MIDI` (USB/TRS MIDI transport), or `TRS`.
-- **`LARGE UI`:** `OFF` / `ON` high-readability toggle.
+- **`LARGE UI`:** `OFF` / `ON` — Crescent-style high-contrast readability mode. Replaces small dials and visuals with a bold 2×2 parameter card grid (with temporary `SEL` / `ALG` cards for 2.4 s when turned), a fullscreen 2×-scaled turned-knob popup (`K1`–`K4`, `SEL`, `ALG`), 5-row big-font menus (preserving both columns on instrument/variant pickers), and large-format `GLO` / `PERF` / `PATTERNS` / `RENAME` screens.
 - **`MIDI CH`:** `OMNI` (MIDI channels `1–8` trigger tracks `T1–T8` directly; higher channels trigger the active track) or fixed channel `1–16` (triggers the active track).
 - **`PANIC`:** Turn to silence all active voices immediately.
 - **`PERF`:** Live dual-core telemetry shown below the list only while `PERF` is highlighted — separate Core 1 (`C1` / `PK1`) and Core 2 (`C2` / `PK2`) CPU load, `LATE` block counter, voice arena usage (`ARENA`), loaded sample count (`SMPL`), and firmware build hash (`FM1B_BUILD`). Turn `SELECT` or `K4` to reset peaks and late counter.
+- **`SCALE`:** Global non-tempered tuning system matching Crescent's 14 alphabetical scales (`12-TET`, `19-EDO`, `24-EDO`, `31-EDO`, `BOHLEN-P`, `CARLOS-A`, `HARMONIC`, `JUST`, `MAQAM`, `MEANTONE`, `PELOG`, `PYTHAG`, `SLENDRO`, `WERCK 3`) applied across keyboard playback, MIDI, and step/Euclidean sequencers. Turn `SELECT` or `K4` to pick the scale; turn `K3` or `ALGORITHM` to choose the **`ROOT`** key (`C`–`B`, shown next to the scale name when non-12-TET).
 - **`SWING`:** Global swing (`50%–75%`).
 - **`TEMPO`:** Global tempo (`40–240 BPM`).
 - **`VISUALS`:** `LIVE` / `STILL`.

@@ -45,6 +45,8 @@ static float    g_step_samples  = 5334.677f; /* 16th-note duration at 124 BPM */
 static uint32_t g_seq_tick      = 0u;        /* active 16th-note tick index (0, 1, 2, ...) */
 static float    g_seq_tick_frac = 0.0f;      /* fractional position 0..1 inside current 16th tick */
 static uint8_t  g_seq_running   = 0u;        /* 1 while sequencer transport is running */
+static uint8_t  cur_scale       = SCALE_12TET;
+static uint8_t  cur_scale_root  = 0u;
 
 void voice_set_step_samples(float step_samps)
 {
@@ -60,6 +62,56 @@ void voice_set_seq_clock(uint32_t tick, float tick_frac, uint8_t running)
     g_seq_running = running;
 }
 
+/* Verbatim Crescent microtonal & non-tempered scales (GLO SCALE): deci-cent (0.1c) tables for
+ * periodic scales + equal-step intervals for non-12-EDO / non-octave scales. Anchored at C4 + root. */
+float voice_scale_note_f(int8_t note)
+{
+    static const float STEP_ST[5] = {
+        12.0f / 19.0f,         /* SCALE_19EDO */
+        0.5f,                  /* SCALE_24EDO */
+        12.0f / 31.0f,         /* SCALE_31EDO */
+        19.0195500f / 13.0f,   /* SCALE_BOHLEN_P: 12 * log2(3) / 13 */
+        0.78f,                 /* SCALE_CARLOS_A */
+    };
+    static const int16_t TBL12[6][12] = {
+        { 0, 1050, 2039, 2975, 3863, 4708, 5513, 7020, 8405, 9059,  9688, 10883 }, /* HARMONIC */
+        { 0, 1117, 2039, 3156, 3863, 4980, 5902, 7020, 8137, 8844, 10176, 10883 }, /* JUST */
+        { 0, 1500, 2000, 3000, 3500, 5000, 6000, 7000, 8000, 8500, 10000, 10500 }, /* MAQAM */
+        { 0,  760, 1932, 3103, 3863, 5034, 5795, 6966, 7726, 8897, 10068, 10829 }, /* MEANTONE */
+        { 0,  902, 2039, 2941, 4078, 4980, 6117, 7020, 7922, 9059,  9961, 11098 }, /* PYTHAG */
+        { 0,  902, 1922, 2941, 3902, 4980, 5883, 6961, 7922, 8883,  9961, 10922 }, /* WERCK3 */
+    };
+    static const int16_t TBL_PELOG[7]   = { 0, 1200, 2700, 5400, 6700, 7850, 9500 };
+    static const int16_t TBL_SLENDRO[5] = { 0, 2400, 4850, 7250, 9650 };
+    const int16_t *tbl;
+    int period = 12, ref, rel, oct, deg;
+    float span_c = 1200.0f;
+
+    if (cur_scale == SCALE_12TET || note < 0) return (float)note;
+    ref = 60 + (int)(cur_scale_root % 12u);
+    rel = (int)note - ref;
+    if (cur_scale <= SCALE_CARLOS_A)
+        return (float)ref + (float)rel * STEP_ST[cur_scale - 1u];
+    if (cur_scale == SCALE_PELOG) {
+        tbl = TBL_PELOG;
+        period = 7;
+    } else if (cur_scale == SCALE_SLENDRO) {
+        tbl = TBL_SLENDRO;
+        period = 5;
+        span_c = 1210.0f;
+    } else if (cur_scale <= SCALE_WERCK3) {
+        int ti = (int)cur_scale - SCALE_HARMONIC;
+        if (cur_scale > SCALE_PELOG) ti--;
+        if (cur_scale > SCALE_SLENDRO) ti--;
+        tbl = TBL12[ti];
+    } else {
+        return (float)note;
+    }
+    oct = rel >= 0 ? (rel / period) : ((rel - period + 1) / period);
+    deg = rel - oct * period;
+    return (float)ref + ((float)oct * span_c + (float)tbl[deg] * 0.1f) * 0.01f;
+}
+
 typedef struct {
     void    *eng;
     uint32_t eng_bytes;
@@ -70,6 +122,8 @@ typedef struct {
     uint8_t  has_pitch;
     uint8_t  midi_held;
     uint8_t  midi_note;
+    int8_t   raw_note;
+    float    raw_tune;
     float    note_f;
     float    pitch_cur;
     float    pitch_target;
@@ -127,6 +181,26 @@ typedef struct {
 
 static trk_rt_t trk_rt[N_TRACKS] __attribute__((aligned(32)));
 static uint32_t g_arena_used;
+
+void voice_set_scale(uint8_t scale, uint8_t root)
+{
+    uint8_t ns = scale < N_SCALE ? scale : SCALE_12TET;
+    uint8_t nr = root % 12u;
+    int t;
+    if (ns == cur_scale && nr == cur_scale_root) return;
+    cur_scale = ns;
+    cur_scale_root = nr;
+    for (t = 0; t < N_TRACKS; t++) {
+        trk_rt_t *r = &trk_rt[t];
+        if (!r->sounding || !r->has_pitch) continue;
+        float tn = voice_scale_note_f(r->raw_note) + r->raw_tune;
+        if (tn < 12.0f) tn = 12.0f; else if (tn > 116.0f) tn = 116.0f;
+        r->pitch_target = tn;
+        r->pitch_cur = tn;
+        r->note_f = tn;
+        g_vviz.note[t] = tn;
+    }
+}
 
 void voice_lfo_sync_play_start(void)
 {
@@ -437,10 +511,14 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     uint8_t eff_gld  = LK_U8(lk, PL_GLIDE, glide);
     if (eff_nlen >= N_NLEN) eff_nlen = NLEN_TRIG;
 
-    float n_st = note_st + (float)eff_tune;
+    int8_t raw_n = (int8_t)fl_clamp(note_st + 0.5f, 0.0f, 127.0f);
+    float tune_off = (float)eff_tune;
     if (r->cur_mch == MCH_SAMPLE) {
-        n_st += ((float)eff_k0 - 50.0f) * 0.24f;
+        tune_off += ((float)eff_k0 - 50.0f) * 0.24f;
     }
+    r->raw_note = raw_n;
+    r->raw_tune = tune_off;
+    float n_st = ((cur_scale == SCALE_12TET) ? note_st : voice_scale_note_f(raw_n)) + tune_off;
     float target_note = fl_clamp(n_st, 12.0f, 116.0f);
     int was_overlap = r->sounding && (
         (r->use_note_len && r->gate && r->gate_samples_left > 0u) ||

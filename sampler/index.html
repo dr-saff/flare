@@ -1,0 +1,2030 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CRESCENT — Multi-Sample Bank Manager</title>
+<meta name="description" content="Manage multi-sampled sustaining instruments, static pitch tuning, zero-crossing loop points, and crossfades for the Crescent FM-1 synthesizer.">
+<style>
+:root {
+  --bg: #09090b;
+  --surface: #121215;
+  --surface-2: #19191d;
+  --surface-3: #222228;
+  --border: #27272e;
+  --border-hi: #3a3a44;
+  --text: #f0e8d8;
+  --muted: #8b8780;
+  --dim: #555350;
+  --yellow: #ffb800;
+  --yellow-dim: #5f4500;
+  --yellow-soft: rgba(255, 184, 0, 0.14);
+  --green: #96e1aa;
+  --green-dim: #385f44;
+  --green-soft: rgba(150, 225, 170, 0.14);
+  --red: #ff5a46;
+  --font-ui: "Barlow Semi Condensed", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-height: 100vh;
+}
+
+/* Header */
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.brand {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.brand h1 {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--yellow);
+}
+.brand .sub {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.budget-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 240px;
+}
+.budget-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.budget-meta strong { color: var(--text); font-weight: 600; }
+.budget-meta.over strong { color: var(--red); }
+.budget-bar {
+  width: 140px;
+  height: 6px;
+  background: var(--surface-3);
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.budget-fill {
+  height: 100%;
+  background: var(--yellow);
+  transition: width 0.2s ease, background 0.2s ease;
+}
+.budget-fill.over { background: var(--red); }
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Buttons */
+button, .btn {
+  appearance: none;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 6px 11px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+button:hover { background: var(--surface-3); border-color: var(--border-hi); }
+button:active { transform: translateY(0.5px); }
+button.primary {
+  background: var(--yellow);
+  color: #0b0b0d;
+  border-color: var(--yellow);
+}
+button.primary:hover { background: #ffc733; border-color: #ffc733; }
+button.active {
+  background: var(--green-soft);
+  color: var(--green);
+  border-color: var(--green-dim);
+}
+button.danger:hover {
+  color: var(--red);
+  border-color: rgba(255, 90, 70, 0.45);
+}
+button.sm { padding: 4px 8px; font-size: 11px; }
+button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Main layout */
+main {
+  display: grid;
+  grid-template-columns: 250px 1fr;
+  min-height: 0;
+}
+
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; }
+}
+
+/* Left Sidebar: Instruments */
+aside {
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.panel-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.inst-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.inst-item {
+  display: grid;
+  grid-template-columns: 22px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+.inst-item:hover { background: var(--surface-2); }
+.inst-item.selected {
+  background: var(--surface-2);
+  border-color: var(--yellow-dim);
+}
+.inst-num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+}
+.inst-item.selected .inst-num { color: var(--yellow); }
+.inst-name {
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  font-size: 13px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inst-sub {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+.inst-kb {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.sidebar-foot {
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.sidebar-foot code {
+  font-family: var(--font-mono);
+  color: var(--yellow);
+  font-size: 10.5px;
+}
+
+/* Workspace */
+.workspace {
+  padding: 16px 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  min-width: 0;
+}
+
+.section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 14px 16px;
+}
+
+.inst-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.field-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+label.lbl {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+input[type="text"], input[type="number"], select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+input[type="text"]:focus, input[type="number"]:focus, select:focus {
+  outline: none;
+  border-color: var(--yellow);
+}
+#instNameInput {
+  width: 140px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--yellow);
+}
+
+/* Waveform + Loupe row */
+.wave-grid {
+  display: grid;
+  grid-template-columns: 1fr 220px;
+  gap: 12px;
+  align-items: stretch;
+}
+@media (max-width: 1080px) {
+  .wave-grid { grid-template-columns: 1fr; }
+}
+
+.canvas-box {
+  position: relative;
+  background: #000;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+.canvas-box.dragover {
+  border-color: var(--yellow);
+  box-shadow: inset 0 0 0 1px var(--yellow);
+}
+canvas { display: block; width: 100%; }
+#waveCanvas { height: 184px; cursor: crosshair; }
+#loupeCanvas { height: 184px; }
+
+.canvas-tag {
+  position: absolute;
+  top: 7px;
+  left: 9px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  pointer-events: none;
+}
+.canvas-tag-right {
+  position: absolute;
+  top: 7px;
+  right: 9px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--yellow);
+  pointer-events: none;
+}
+.drop-hint {
+  position: absolute;
+  bottom: 7px;
+  right: 9px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--dim);
+  pointer-events: none;
+}
+
+/* Knob / Parameter strip (matches Crescent K1..K4) */
+.knob-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(120px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+@media (max-width: 720px) {
+  .knob-row { grid-template-columns: repeat(2, 1fr); }
+}
+.param-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.param-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.param-name {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.param-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+}
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  background: var(--surface-3);
+  border-radius: 2px;
+  outline: none;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--yellow);
+  cursor: pointer;
+  border: 2px solid #09090b;
+}
+input[type="range"].green::-webkit-slider-thumb { background: var(--green); }
+input[type="range"].white::-webkit-slider-thumb { background: var(--text); }
+
+/* Zone editor & Keyzone map */
+.zone-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.zfield {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.zfield-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.zfield input, .zfield select { width: 100%; }
+
+.zone-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.zone-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.zone-tab:hover { border-color: var(--border-hi); color: var(--text); }
+.zone-tab.active {
+  background: var(--yellow-soft);
+  border-color: var(--yellow);
+  color: var(--yellow);
+}
+
+/* Keymap & Piano */
+#keymapCanvas {
+  height: 42px;
+  background: #070709;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 5px 5px 0 0;
+}
+.piano {
+  position: relative;
+  height: 78px;
+  background: #0b0b0e;
+  border: 1px solid var(--border);
+  border-radius: 0 0 5px 5px;
+  user-select: none;
+  overflow: hidden;
+}
+.pkey {
+  position: absolute;
+  top: 0;
+  cursor: pointer;
+  transition: background 0.06s;
+}
+.pkey.white {
+  height: 100%;
+  background: #232329;
+  border-right: 1px solid #0e0e11;
+}
+.pkey.white:hover { background: #2e2e36; }
+.pkey.white.root { background: #383019; }
+.pkey.white.active { background: var(--green); }
+.pkey.black {
+  height: 58%;
+  background: #0c0c0f;
+  border: 1px solid #1d1d24;
+  border-top: none;
+  z-index: 2;
+  border-radius: 0 0 3px 3px;
+}
+.pkey.black:hover { background: #1c1c22; }
+.pkey.black.root { background: #4a3704; }
+.pkey.black.active { background: var(--green); }
+.pkey .note-lbl {
+  position: absolute;
+  bottom: 4px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.pkey.active .note-lbl { color: #09090b; font-weight: 700; }
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.status-toast {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--green);
+}
+.checkbox-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  cursor: pointer;
+}
+.checkbox-lbl input { accent-color: var(--yellow); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <h1>CRESCENT</h1>
+      <span class="sub">Multi-Sample Bank Manager</span>
+    </div>
+    <div class="budget-wrap">
+      <div class="budget-meta" id="budgetText"><strong>0 KB</strong> / 184 KB</div>
+      <div class="budget-bar"><div class="budget-fill" id="budgetFill" style="width:0%"></div></div>
+    </div>
+    <div class="header-actions">
+      <button id="btnFactory" title="Load Crescent's 6 built-in factory instruments">Factory Bank</button>
+      <button id="btnImportCrsb">Import .CRSB</button>
+      <button id="btnExportH" title="Export C header (crescent/sampler_bank.h)">Export .H</button>
+      <button id="btnExportCrsb" class="primary">Export .CRSB</button>
+    </div>
+  </header>
+
+  <main>
+    <aside>
+      <div class="panel-head">
+        <span class="panel-title">Instruments (<span id="instCount">0</span>/16)</span>
+        <button id="btnAddInst" class="sm">+ New</button>
+      </div>
+      <div class="inst-list" id="instList"></div>
+      <div class="sidebar-foot">
+        Flash target: <code>PLAT_DATA 0x9D000</code> (184 KiB user bank; <code>0xCB000</code> factory).<br>
+        Play with mouse, keys <code>Z..M</code> / <code>Q..P</code>, or WebMIDI.<br>
+        Drop <code>.wav/.mp3/.ogg</code> files directly onto the waveform.
+      </div>
+    </aside>
+
+    <section class="workspace">
+      <!-- Instrument header -->
+      <div class="section">
+        <div class="inst-bar">
+          <div class="field-inline">
+            <label class="lbl" for="instNameInput">Instrument</label>
+            <input type="text" id="instNameInput" maxlength="11" placeholder="NAME">
+            <span class="status-toast" id="statusMsg"></span>
+          </div>
+          <div class="toolbar-group">
+            <button id="btnAddZone" class="sm">+ Add Zone (WAV)</button>
+            <button id="btnDupInst" class="sm">Duplicate</button>
+            <button id="btnDelInst" class="sm danger">Delete</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Waveform + Splice Loupe + K1..K4 -->
+      <div class="section">
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <span class="panel-title">Waveform &amp; Sustain Loop</span>
+            <label class="checkbox-lbl" title="Snap START, L.START, and L.END to positive-going zero crossings (default ON in firmware)">
+              <input type="checkbox" id="chkZcSnap" checked> 0-Cross Snap
+            </label>
+          </div>
+          <div class="toolbar-group">
+            <button id="btnAudition" class="sm">Hold Note (Space)</button>
+            <button id="btnRefTone" class="sm" title="Play a pure reference sine at this zone's root note to tune fine cents by ear">Ref Sine</button>
+            <button id="btnAutoPitch" class="sm" title="Detect pitch via autocorrelation and set Root Note + Fine Cents">Auto-Tune</button>
+            <button id="btnNormalize" class="sm">Normalize</button>
+            <button id="btnLoadWav" class="sm">Replace Audio</button>
+          </div>
+        </div>
+
+        <div class="wave-grid">
+          <div class="canvas-box" id="waveDropBox">
+            <canvas id="waveCanvas"></canvas>
+            <span class="canvas-tag" id="waveInfo">No zone</span>
+            <span class="canvas-tag-right" id="loopInfo"></span>
+            <span class="drop-hint">Drag START (white) / L.START &amp; L.END (yellow) &bull; Drop audio file</span>
+          </div>
+          <div class="canvas-box">
+            <canvas id="loupeCanvas"></canvas>
+            <span class="canvas-tag">Splice Loupe (L.END &rarr; L.START)</span>
+          </div>
+        </div>
+
+        <div class="knob-row">
+          <div class="param-card">
+            <div class="param-top"><span class="param-name">K1 START</span><span class="param-val" id="valStart">0%</span></div>
+            <input type="range" id="rngStart" class="white" min="0" max="1" step="0.002" value="0">
+          </div>
+          <div class="param-card">
+            <div class="param-top"><span class="param-name">K2 L.START</span><span class="param-val" id="valLStart">28%</span></div>
+            <input type="range" id="rngLStart" min="0" max="1" step="0.002" value="0.28">
+          </div>
+          <div class="param-card">
+            <div class="param-top"><span class="param-name">K3 L.END</span><span class="param-val" id="valLEnd">92%</span></div>
+            <input type="range" id="rngLEnd" min="0" max="1" step="0.002" value="0.92">
+          </div>
+          <div class="param-card">
+            <div class="param-top"><span class="param-name">K4 XFADE</span><span class="param-val" id="valXfade">35%</span></div>
+            <input type="range" id="rngXfade" class="green" min="0" max="1" step="0.01" value="0.35">
+          </div>
+        </div>
+      </div>
+
+      <!-- Multi-Sample Zones & Tuning -->
+      <div class="section">
+        <div class="toolbar">
+          <span class="panel-title">Keyzones &amp; Static Tuning</span>
+          <div class="toolbar-group">
+            <button id="btnAutoSplit" class="sm" title="Automatically set non-overlapping Lo/Hi splits from each zone's Root Note">Auto-Split Ranges</button>
+            <button id="btnDelZone" class="sm danger">Delete Zone</button>
+          </div>
+        </div>
+
+        <div class="zone-list" id="zoneList"></div>
+
+        <canvas id="keymapCanvas"></canvas>
+        <div class="piano" id="piano"></div>
+
+        <div class="zone-controls">
+          <div class="zfield">
+            <label class="lbl" for="selRoot">Root Note (Static Pitch)</label>
+            <select id="selRoot"></select>
+          </div>
+          <div class="zfield">
+            <label class="lbl" for="numFine">Fine Tune (cents)</label>
+            <div class="zfield-row">
+              <input type="range" id="rngFine" min="-100" max="100" step="1" value="0">
+              <input type="number" id="numFine" min="-1200" max="1200" step="1" value="0" style="width:68px">
+            </div>
+          </div>
+          <div class="zfield">
+            <label class="lbl" for="selLo">Zone Low Note</label>
+            <select id="selLo"></select>
+          </div>
+          <div class="zfield">
+            <label class="lbl" for="selHi">Zone High Note</label>
+            <select id="selHi"></select>
+          </div>
+          <div class="zfield">
+            <label class="lbl" for="selFormat">Flash Encoding</label>
+            <select id="selFormat">
+              <option value="1">8-bit &mu;-law (2x length)</option>
+              <option value="0">16-bit PCM (clean)</option>
+            </select>
+          </div>
+          <div class="zfield">
+            <label class="lbl" for="selRate">Sample Rate</label>
+            <select id="selRate">
+              <option value="22050">22,050 Hz (recommended)</option>
+              <option value="44100">44,100 Hz (full BW)</option>
+              <option value="16000">16,000 Hz (lo-fi / long)</option>
+            </select>
+          </div>
+          <div class="zfield">
+            <label class="lbl" for="numGain">Zone Gain (dB)</label>
+            <input type="number" id="numGain" min="-18" max="12" step="0.5" value="0">
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<input type="file" id="fileWavInput" accept="audio/*" multiple hidden>
+<input type="file" id="fileReplaceInput" accept="audio/*" hidden>
+<input type="file" id="fileCrsbInput" accept=".crsb,.bin" hidden>
+
+<script>
+(() => {
+  "use strict";
+
+  // --------------------------------------------------- Constants (exact match to lib/osc_sampler.h)
+  const CRSB_MAGIC = 0x42535243; // "CRSB"
+  const CRSB_VER = 1;
+  const FMT_PCM16 = 0;
+  const FMT_ULAW8 = 1;
+  const FLAG_ZC_SNAP = 1;
+  const MAX_BANK_BYTES = 0xCB000 - 0x9D000; // 188,416 B (184 KiB; 0xCB000..0xDFFFF = factory resource region)
+  const MIN_LOOP = 32;
+  const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+  const PIANO_LO = 36; // C2
+  const PIANO_HI = 96; // C7
+
+  function noteName(n) {
+    const m = Math.max(0, Math.min(127, Math.round(n)));
+    return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
+  }
+  function midiToHz(n) { return 440 * Math.pow(2, (n - 69) / 12); }
+
+  // --------------------------------------------------- ITU G.711 mu-law (exact match to C & Python)
+  function ulawEncodeSample(s) {
+    let sign = 0, mag = s;
+    if (s < 0) { sign = 0x80; mag = -s; }
+    if (mag > 32635) mag = 32635;
+    mag += 0x84;
+    let exp = 7;
+    while (exp > 0 && mag < (0x80 << exp)) exp--;
+    const man = (mag >> (exp + 3)) & 0x0F;
+    return (~(sign | (exp << 4) | man)) & 0xFF;
+  }
+
+  function ulawDecodeByte(u) {
+    const inv = (~u) & 0xFF;
+    const exp = (inv >> 4) & 7;
+    const man = inv & 0x0F;
+    let val = (((man << 3) + 0x84) << exp) - 0x84;
+    if (inv & 0x80) val = -val;
+    return val / 32768.0;
+  }
+
+  // --------------------------------------------------- DSP helpers (exact port of lib/osc_sampler.h)
+  function snapZeroCross(samples, target, lo, hi, maxSearch) {
+    const n = samples.length;
+    lo = Math.max(1, lo);
+    hi = Math.min(n - 1, hi);
+    if (lo >= hi) return target;
+    target = Math.max(lo, Math.min(hi, target));
+    for (let d = 0; d <= maxSearch; d++) {
+      if (target + d <= hi) {
+        const j = target + d;
+        if (samples[j - 1] <= 0 && samples[j] > 0) return j;
+      }
+      if (d > 0 && target - d >= lo) {
+        const j = target - d;
+        if (samples[j - 1] <= 0 && samples[j] > 0) return j;
+      }
+    }
+    return target;
+  }
+
+  function resolveLoopPoints(samples, kStart, kLStart, kLEnd, kXfade, zcSnap) {
+    const n = samples.length;
+    const maxLs = n > MIN_LOOP + 2 ? n - MIN_LOOP - 2 : 0;
+    let sf = Math.round(Math.max(0, Math.min(1, kStart)) * (n - MIN_LOOP - 1));
+    let ls = Math.round(Math.max(0, Math.min(1, kLStart)) * maxLs);
+    let le = Math.round(Math.max(0, Math.min(1, kLEnd)) * (n - 1));
+    if (le < ls + MIN_LOOP) {
+      le = ls + MIN_LOOP;
+      if (le >= n) {
+        le = n - 1;
+        ls = Math.max(0, le - MIN_LOOP);
+      }
+    }
+    if (zcSnap) {
+      const win = Math.min(256, Math.floor((le - ls) / 4));
+      if (sf > 0) sf = snapZeroCross(samples, sf, 1, n - 2, 64);
+      ls = snapZeroCross(samples, ls, 1, Math.max(1, le - MIN_LOOP), win);
+      le = snapZeroCross(samples, le, ls + MIN_LOOP, n - 1, win);
+    }
+    if (sf >= le) sf = ls;
+    const xfade = Math.max(0, Math.min(1, kXfade)) * 0.45 * (le - ls);
+    return { sf, ls, le, xfade };
+  }
+
+  function readCubic(samples, pos) {
+    const n = samples.length;
+    if (pos < 0) pos = 0;
+    let i1 = Math.floor(pos);
+    let f = pos - i1;
+    if (i1 >= n) { i1 = n - 1; f = 0; }
+    const y0 = samples[i1 > 0 ? i1 - 1 : 0];
+    const y1 = samples[i1];
+    const y2 = samples[i1 + 1 < n ? i1 + 1 : n - 1];
+    const y3 = samples[i1 + 2 < n ? i1 + 2 : n - 1];
+    const c0 = y1;
+    const c1 = 0.5 * (y2 - y0);
+    const c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    const c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    return ((c3 * f + c2) * f + c1) * f + c0;
+  }
+
+  function resampleLinear(src, srcSr, dstSr) {
+    if (srcSr === dstSr || src.length === 0) return new Float32Array(src);
+    const ratio = srcSr / dstSr;
+    const outN = Math.max(MIN_LOOP + 8, Math.round(src.length / ratio));
+    const out = new Float32Array(outN);
+    const n = src.length;
+    for (let i = 0; i < outN; i++) {
+      const p = i * ratio;
+      const i0 = Math.floor(p);
+      if (i0 >= n - 1) out[i] = src[n - 1];
+      else {
+        const f = p - i0;
+        out[i] = src[i0] * (1 - f) + src[i0 + 1] * f;
+      }
+    }
+    return out;
+  }
+
+  // Autocorrelation pitch detector for Auto-Tune
+  function detectPitchHz(samples, sr) {
+    const start = Math.min(Math.floor(samples.length * 0.15), Math.max(0, samples.length - 2048));
+    const winLen = Math.min(2048, samples.length - start);
+    if (winLen < 256) return null;
+    const minLag = Math.max(12, Math.floor(sr / 1800));
+    const maxLag = Math.min(Math.floor(winLen / 2), Math.floor(sr / 55));
+    let mean = 0;
+    for (let i = 0; i < winLen; i++) mean += samples[start + i];
+    mean /= winLen;
+    const buf = new Float32Array(winLen);
+    let energy = 0;
+    for (let i = 0; i < winLen; i++) {
+      buf[i] = samples[start + i] - mean;
+      energy += buf[i] * buf[i];
+    }
+    if (energy < 1e-5) return null;
+
+    // Normalized difference function (YIN-style)
+    const d = new Float32Array(maxLag + 1);
+    let running = 0;
+    d[0] = 1;
+    for (let lag = 1; lag <= maxLag; lag++) {
+      let sum = 0;
+      const lim = winLen - lag;
+      for (let i = 0; i < lim; i++) {
+        const diff = buf[i] - buf[i + lag];
+        sum += diff * diff;
+      }
+      running += sum;
+      d[lag] = running > 0 ? (sum * lag) / running : 1;
+    }
+
+    let bestLag = -1;
+    let bestVal = 1.0;
+    for (let lag = minLag; lag < maxLag; lag++) {
+      if (d[lag] < 0.18 && d[lag] < d[lag - 1] && d[lag] <= d[lag + 1]) {
+        bestLag = lag;
+        bestVal = d[lag];
+        break;
+      }
+      if (d[lag] < bestVal) {
+        bestVal = d[lag];
+        bestLag = lag;
+      }
+    }
+    if (bestLag < minLag || bestVal > 0.45) return null;
+    // Parabolic refinement
+    let refined = bestLag;
+    if (bestLag > minLag && bestLag < maxLag) {
+      const y0 = d[bestLag - 1], y1 = d[bestLag], y2 = d[bestLag + 1];
+      const denom = 2 * (2 * y1 - y0 - y2);
+      if (Math.abs(denom) > 1e-6) refined += (y2 - y0) / denom;
+    }
+    return sr / refined;
+  }
+
+  // --------------------------------------------------- Built-in Factory Synthesis (matches tools/pack_samples.py)
+  function normalizeSamples(arr, peak = 0.90) {
+    let m = 0;
+    for (let i = 0; i < arr.length; i++) { const a = Math.abs(arr[i]); if (a > m) m = a; }
+    if (m > 1e-6) {
+      const g = peak / m;
+      for (let i = 0; i < arr.length; i++) arr[i] *= g;
+    }
+    return arr;
+  }
+
+  function makeFactoryInstruments() {
+    const sr = 22050;
+    const synthEpiano = (root, dur) => {
+      const f0 = midiToHz(root), n = Math.floor(sr * dur), out = new Float32Array(n);
+      const tine = root < 66 ? 0.65 : 0.45;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        const atk = 1 - Math.exp(-t / 0.0025);
+        const te = Math.exp(-t / 0.038);
+        const be = 0.55 + 0.45 * Math.exp(-t / 0.22);
+        const fm = Math.sin(2 * Math.PI * f0 * 7 * t) * tine * te;
+        out[i] = (
+          Math.sin(2 * Math.PI * f0 * t + 0.55 * fm)
+          + 0.32 * Math.sin(4 * Math.PI * f0 * t) * (0.45 + 0.55 * te)
+          + 0.14 * Math.sin(6 * Math.PI * f0 * t) * (0.30 + 0.70 * te)
+          + 0.18 * Math.sin(8 * Math.PI * f0 * t) * te
+          + 0.12 * Math.sin(2 * Math.PI * 6.97 * f0 * t) * te
+        ) * atk * be;
+      }
+      return normalizeSamples(out, 0.90);
+    };
+    const synthOrgan = (root, dur) => {
+      const f0 = midiToHz(root), n = Math.floor(sr * dur), out = new Float32Array(n);
+      const harms = [[1, 1], [2, 0.68], [3, 0.48], [4, 0.35], [6, 0.18], [8, 0.12]];
+      let seed = root * 1337 + 7;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, atk = 1 - Math.exp(-t / 0.002);
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        const click = ((seed / 2147483648) - 1) * Math.exp(-t / 0.004) * 0.25;
+        let s = 0;
+        for (const [m, a] of harms) {
+          s += a * Math.sin(2 * Math.PI * f0 * m * t);
+          s += a * 0.22 * Math.sin(2 * Math.PI * (f0 * m + 1.8) * t);
+        }
+        out[i] = s * atk + click;
+      }
+      return normalizeSamples(out, 0.88);
+    };
+    const synthFlute = (root, dur) => {
+      const f0 = midiToHz(root), n = Math.floor(sr * dur), out = new Float32Array(n);
+      let lp = 0, bp = 0, seed = root * 97 + 19;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, atk = 1 - Math.exp(-t / 0.028);
+        const chiff = Math.exp(-t / 0.045) * (1 - Math.exp(-t / 0.004));
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        const w = (seed / 2147483648) - 1;
+        lp += 0.22 * (w - lp); bp += 0.08 * (lp - bp);
+        const breath = (lp - bp) * (0.14 + 0.85 * chiff);
+        const ph = 2 * Math.PI * f0 * (t + 0.0045 * Math.sin(2 * Math.PI * 5.2 * t) / (2 * Math.PI * 5.2));
+        out[i] = (Math.sin(ph) + 0.28 * Math.sin(2 * ph + 0.3) + 0.09 * Math.sin(3 * ph)) * atk + breath;
+      }
+      return normalizeSamples(out, 0.88);
+    };
+    const synthChoir = (root, dur) => {
+      const f0 = midiToHz(root), n = Math.floor(sr * dur), out = new Float32Array(n);
+      const formants = [[650, 110, 1.0], [1120, 150, 0.65], [2550, 260, 0.32]];
+      const detunes = [-0.006, 0, 0.0055];
+      const maxH = Math.min(26, Math.floor((sr * 0.42) / f0));
+      const amps = [];
+      for (let k = 1; k <= maxH; k++) {
+        let a = 0;
+        for (const [fc, bw, fg] of formants) { const d = (f0 * k - fc) / bw; a += fg / (1 + d * d); }
+        amps.push(a / Math.pow(k, 0.35));
+      }
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, atk = 1 - Math.exp(-t / 0.045);
+        let s = 0;
+        for (let di = 0; di < detunes.length; di++) {
+          const f = f0 * (1 + detunes[di]);
+          for (let k = 0; k < amps.length; k++) s += amps[k] * Math.sin(2 * Math.PI * f * (k + 1) * t + di * 1.1);
+        }
+        out[i] = s * atk;
+      }
+      return normalizeSamples(out, 0.88);
+    };
+    const synthStrings = (root, dur) => {
+      const f0 = midiToHz(root), n = Math.floor(sr * dur), out = new Float32Array(n);
+      const detunes = [-0.008, -0.0025, 0.003, 0.009];
+      const maxH = Math.min(20, Math.floor((sr * 0.40) / f0));
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, atk = 1 - Math.exp(-t / 0.055);
+        let s = 0;
+        for (let j = 0; j < detunes.length; j++) {
+          const f = f0 * (1 + detunes[j]);
+          for (let k = 1; k <= maxH; k++) {
+            const w = 1 / (k * (1 + Math.pow(k / 7, 2)));
+            s += w * Math.sin(2 * Math.PI * f * k * t + j * 1.7 + k * 0.2);
+          }
+        }
+        out[i] = s * atk;
+      }
+      return normalizeSamples(out, 0.88);
+    };
+    const synthKalimba = (root, dur) => {
+      const f0 = midiToHz(root), n = Math.floor(sr * dur), out = new Float32Array(n);
+      const modes = [[1, 1, 0.24], [2.94, 0.36, 0.09], [5.4, 0.22, 0.045], [2, 0.18, 0.16]];
+      let seed = 411;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, atk = 1 - Math.exp(-t / 0.0012);
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        const pluck = ((seed / 2147483648) - 1) * Math.exp(-t / 0.003) * 0.35;
+        let s = 0;
+        for (const [m, a, tau] of modes) s += a * Math.exp(-t / tau) * Math.sin(2 * Math.PI * f0 * m * t);
+        const tail = 0.22 * Math.sin(2 * Math.PI * f0 * t) + 0.06 * Math.sin(2 * Math.PI * 2.94 * f0 * t);
+        out[i] = (s + tail) * atk + pluck;
+      }
+      return normalizeSamples(out, 0.90);
+    };
+    const mkZone = (lo, hi, root, raw) => ({
+      loNote: lo, hiNote: hi, rootNote: root, fineCents: 0,
+      format: FMT_ULAW8, sampleRate: sr, gainDb: 0, zcSnap: true,
+      rawSamples: raw, rawSr: sr, samples: raw
+    });
+    return [
+      { name: "E.PIANO", kStart: 0.0, kLStart: 0.32, kLEnd: 0.92, kXfade: 0.35, zones: [
+        mkZone(0, 54, 48, synthEpiano(48, 0.34)),
+        mkZone(55, 66, 60, synthEpiano(60, 0.32)),
+        mkZone(67, 127, 72, synthEpiano(72, 0.30)),
+      ]},
+      { name: "ORGAN", kStart: 0.0, kLStart: 0.22, kLEnd: 0.94, kXfade: 0.40, zones: [
+        mkZone(0, 63, 48, synthOrgan(48, 0.32)),
+        mkZone(64, 127, 72, synthOrgan(72, 0.30)),
+      ]},
+      { name: "FLUTE", kStart: 0.0, kLStart: 0.30, kLEnd: 0.93, kXfade: 0.42, zones: [
+        mkZone(0, 65, 60, synthFlute(60, 0.36)),
+        mkZone(66, 127, 72, synthFlute(72, 0.32)),
+      ]},
+      { name: "CHOIR", kStart: 0.0, kLStart: 0.28, kLEnd: 0.94, kXfade: 0.50, zones: [
+        mkZone(0, 127, 57, synthChoir(57, 0.42)),
+      ]},
+      { name: "STRINGS", kStart: 0.0, kLStart: 0.30, kLEnd: 0.94, kXfade: 0.48, zones: [
+        mkZone(0, 56, 48, synthStrings(48, 0.36)),
+        mkZone(57, 127, 60, synthStrings(60, 0.36)),
+      ]},
+      { name: "KALIMBA", kStart: 0.0, kLStart: 0.38, kLEnd: 0.92, kXfade: 0.30, zones: [
+        mkZone(0, 127, 60, synthKalimba(60, 0.34)),
+      ]},
+    ];
+  }
+
+  // --------------------------------------------------- CRSB Binary Serializer / Parser (byte-exact!)
+  function serializeCRSB(instruments) {
+    const nInst = instruments.length;
+    const allZones = [];
+    for (const inst of instruments) {
+      for (const z of inst.zones) allZones.push({ inst, z });
+    }
+    const nZones = allZones.length;
+    const tblBytes = 16 + nInst * 24 + nZones * 28;
+    const payloads = [];
+    const offsets = [];
+    let cursor = tblBytes;
+
+    for (const { z } of allZones) {
+      cursor = (cursor + 3) & ~3;
+      offsets.push(cursor);
+      const n = z.samples.length;
+      const bytes = new Uint8Array(z.format === FMT_ULAW8 ? n : n * 2);
+      if (z.format === FMT_ULAW8) {
+        for (let i = 0; i < n; i++) {
+          const s = Math.max(-32768, Math.min(32767, Math.round(z.samples[i] * 32767)));
+          bytes[i] = ulawEncodeSample(s);
+        }
+      } else {
+        const dv = new DataView(bytes.buffer);
+        for (let i = 0; i < n; i++) {
+          const s = Math.max(-32768, Math.min(32767, Math.round(z.samples[i] * 32767)));
+          dv.setInt16(i * 2, s, true);
+        }
+      }
+      payloads.push(bytes);
+      cursor += bytes.length;
+    }
+    const totalBytes = (cursor + 3) & ~3;
+    const out = new Uint8Array(totalBytes);
+    const dv = new DataView(out.buffer);
+
+    // Header (16 B)
+    dv.setUint32(0, CRSB_MAGIC, true);
+    dv.setUint16(4, CRSB_VER, true);
+    dv.setUint16(6, nInst, true);
+    dv.setUint16(8, nZones, true);
+    dv.setUint16(10, 0, true);
+    dv.setUint32(12, totalBytes, true);
+
+    // Instruments (24 B each)
+    let zCursor = 0;
+    for (let i = 0; i < nInst; i++) {
+      const inst = instruments[i];
+      const off = 16 + i * 24;
+      const nm = (inst.name || "SAMPLE").toUpperCase().replace(/[^A-Z0-9 ._-]/g, "").slice(0, 11);
+      for (let c = 0; c < 12; c++) out[off + c] = c < nm.length ? nm.charCodeAt(c) : 0;
+      dv.setUint16(off + 12, zCursor, true);
+      dv.setUint16(off + 14, inst.zones.length, true);
+      dv.setUint16(off + 16, Math.round(inst.kStart * 65535), true);
+      dv.setUint16(off + 18, Math.round(inst.kLStart * 65535), true);
+      dv.setUint16(off + 20, Math.round(inst.kLEnd * 65535), true);
+      dv.setUint16(off + 22, Math.round(inst.kXfade * 65535), true);
+      zCursor += inst.zones.length;
+    }
+
+    // Zones (28 B each)
+    for (let zi = 0; zi < nZones; zi++) {
+      const { inst, z } = allZones[zi];
+      const off = 16 + nInst * 24 + zi * 28;
+      const pts = resolveLoopPoints(z.samples, inst.kStart, inst.kLStart, inst.kLEnd, inst.kXfade, z.zcSnap);
+      const gainQ12 = Math.max(-32768, Math.min(32767, Math.round(Math.pow(10, z.gainDb / 20) * 4096)));
+      out[off + 0] = z.loNote;
+      out[off + 1] = z.hiNote;
+      out[off + 2] = z.rootNote;
+      out[off + 3] = z.format;
+      dv.setInt16(off + 4, z.fineCents, true);
+      dv.setUint16(off + 6, z.sampleRate, true);
+      dv.setUint32(off + 8, offsets[zi], true);
+      dv.setUint32(off + 12, z.samples.length, true);
+      dv.setUint32(off + 16, pts.ls, true);
+      dv.setUint32(off + 20, pts.le, true);
+      dv.setInt16(off + 24, gainQ12, true);
+      dv.setUint16(off + 26, z.zcSnap ? FLAG_ZC_SNAP : 0, true);
+      out.set(payloads[zi], offsets[zi]);
+    }
+    return out;
+  }
+
+  function parseCRSB(buf) {
+    const u8 = new Uint8Array(buf);
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    if (u8.byteLength < 16 || dv.getUint32(0, true) !== CRSB_MAGIC)
+      throw new Error("Not a valid CRSB bank file");
+    const ver = dv.getUint16(4, true);
+    if (ver !== CRSB_VER) throw new Error("Unsupported CRSB version " + ver);
+    const nInst = dv.getUint16(6, true);
+    const nZones = dv.getUint16(8, true);
+    const zones = [];
+    for (let zi = 0; zi < nZones; zi++) {
+      const off = 16 + nInst * 24 + zi * 28;
+      const loNote = u8[off + 0], hiNote = u8[off + 1], rootNote = u8[off + 2], format = u8[off + 3];
+      const fineCents = dv.getInt16(off + 4, true);
+      const sampleRate = dv.getUint16(off + 6, true);
+      const dataOff = dv.getUint32(off + 8, true);
+      const nFrames = dv.getUint32(off + 12, true);
+      const gainQ12 = dv.getInt16(off + 24, true);
+      const flags = dv.getUint16(off + 26, true);
+      const samples = new Float32Array(nFrames);
+      if (format === FMT_ULAW8) {
+        for (let i = 0; i < nFrames; i++) samples[i] = ulawDecodeByte(u8[dataOff + i]);
+      } else {
+        for (let i = 0; i < nFrames; i++) samples[i] = dv.getInt16(dataOff + i * 2, true) / 32768;
+      }
+      const gainDb = Math.round(20 * Math.log10(Math.max(0.05, gainQ12 / 4096)) * 2) / 2;
+      zones.push({
+        loNote, hiNote, rootNote, fineCents, format, sampleRate, gainDb,
+        zcSnap: (flags & FLAG_ZC_SNAP) !== 0,
+        rawSamples: samples, rawSr: sampleRate, samples
+      });
+    }
+    const insts = [];
+    for (let i = 0; i < nInst; i++) {
+      const off = 16 + i * 24;
+      let name = "";
+      for (let c = 0; c < 12; c++) { if (!u8[off + c]) break; name += String.fromCharCode(u8[off + c]); }
+      const zFirst = dv.getUint16(off + 12, true);
+      const zCount = dv.getUint16(off + 14, true);
+      insts.push({
+        name: name || "SAMPLE",
+        kStart: dv.getUint16(off + 16, true) / 65535,
+        kLStart: dv.getUint16(off + 18, true) / 65535,
+        kLEnd: dv.getUint16(off + 20, true) / 65535,
+        kXfade: dv.getUint16(off + 22, true) / 65535,
+        zones: zones.slice(zFirst, zFirst + zCount)
+      });
+    }
+    return insts;
+  }
+
+  // --------------------------------------------------- Web Audio Real-Time Audition Engine (exact firmware DSP!)
+  let audioCtx = null;
+  let scriptNode = null;
+  const activeVoices = new Map(); // note -> voice state
+  let refToneOn = false;
+  let refPhase = 0;
+
+  function ensureAudio() {
+    if (audioCtx) {
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      return;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    audioCtx = new AC();
+    scriptNode = audioCtx.createScriptProcessor(512, 0, 1);
+    scriptNode.onaudioprocess = (ev) => {
+      const out = ev.outputBuffer.getChannelData(0);
+      const sr = audioCtx.sampleRate;
+      const inst = curInst();
+      const refZone = curZone();
+      const refStep = refZone ? (2 * Math.PI * midiToHz(refZone.rootNote) / sr) : 0;
+
+      for (let i = 0; i < out.length; i++) {
+        let sum = 0;
+        for (const [note, v] of activeVoices) {
+          if (v.releasing) {
+            v.env *= 0.9992;
+            if (v.env < 0.0005) { activeVoices.delete(note); continue; }
+          } else {
+            v.env += (1 - v.env) * 0.02;
+          }
+          const s = v.samples;
+          const ls = v.ls, le = v.le, xf = v.xf, fadeStart = le - xf;
+          let y;
+          if (xf >= 1 && v.pos >= fadeStart && v.pos < le) {
+            const u = v.pos - fadeStart;
+            const t = Math.max(0, Math.min(1, u / xf));
+            const w = t * t * (3 - 2 * t);
+            const a = readCubic(s, v.pos);
+            const b = readCubic(s, ls + u);
+            y = a + (b - a) * w;
+          } else {
+            y = readCubic(s, v.pos);
+          }
+          v.pos += v.step;
+          if (v.pos >= le) {
+            const wrapTo = ls + xf;
+            const eff = le - wrapTo;
+            if (eff < 1) v.pos = ls;
+            else {
+              v.pos = wrapTo + (v.pos - le);
+              while (v.pos >= le) v.pos -= eff;
+            }
+          }
+          sum += y * v.gain * v.env * 0.45;
+        }
+        if (refToneOn && refStep > 0) {
+          sum += Math.sin(refPhase) * 0.22;
+          refPhase = (refPhase + refStep) % (2 * Math.PI);
+        }
+        out[i] = Math.tanh(sum);
+      }
+    };
+    scriptNode.connect(audioCtx.destination);
+  }
+
+  function findZoneForNote(inst, note) {
+    if (!inst || !inst.zones.length) return null;
+    for (const z of inst.zones) if (note >= z.loNote && note <= z.hiNote) return z;
+    let best = inst.zones[0], bestD = 999;
+    for (const z of inst.zones) {
+      const d = Math.abs(note - z.rootNote);
+      if (d < bestD) { bestD = d; best = z; }
+    }
+    return best;
+  }
+
+  function noteOn(note) {
+    const inst = curInst();
+    const z = findZoneForNote(inst, note);
+    if (!z) return;
+    ensureAudio();
+    const pts = resolveLoopPoints(z.samples, inst.kStart, inst.kLStart, inst.kLEnd, inst.kXfade, z.zcSnap);
+    const semi = (note - z.rootNote) + z.fineCents * 0.01;
+    const step = Math.max(0.03125, Math.min(8, (z.sampleRate / audioCtx.sampleRate) * Math.pow(2, semi / 12)));
+    activeVoices.set(note, {
+      zone: z, samples: z.samples,
+      ls: pts.ls, le: pts.le, xf: pts.xfade,
+      pos: pts.sf, step,
+      gain: Math.pow(10, z.gainDb / 20),
+      env: 0, releasing: false
+    });
+    updatePianoActive();
+  }
+
+  function noteOff(note) {
+    const v = activeVoices.get(note);
+    if (v) v.releasing = true;
+    updatePianoActive();
+  }
+
+  function refreshLiveVoices() {
+    const inst = curInst();
+    if (!inst || !audioCtx) return;
+    for (const [note, v] of activeVoices) {
+      const z = v.zone;
+      const pts = resolveLoopPoints(z.samples, inst.kStart, inst.kLStart, inst.kLEnd, inst.kXfade, z.zcSnap);
+      v.ls = pts.ls; v.le = pts.le; v.xf = pts.xfade;
+      if (v.pos >= v.le) v.pos = v.ls;
+      const semi = (note - z.rootNote) + z.fineCents * 0.01;
+      v.step = Math.max(0.03125, Math.min(8, (z.sampleRate / audioCtx.sampleRate) * Math.pow(2, semi / 12)));
+      v.gain = Math.pow(10, z.gainDb / 20);
+    }
+  }
+
+  // --------------------------------------------------- App State
+  let instruments = makeFactoryInstruments();
+  let selInst = 0;
+  let selZone = 0;
+  let draggingHandle = null; // "start" | "lstart" | "lend"
+
+  const curInst = () => instruments[selInst] || null;
+  const curZone = () => { const inst = curInst(); return inst ? (inst.zones[selZone] || inst.zones[0] || null) : null; };
+
+  function calcBankBytes() {
+    let nZones = 0, payload = 0;
+    for (const inst of instruments) {
+      for (const z of inst.zones) {
+        nZones++;
+        payload = (payload + 3) & ~3;
+        payload += z.samples.length * (z.format === FMT_ULAW8 ? 1 : 2);
+      }
+    }
+    return ((16 + instruments.length * 24 + nZones * 28 + payload) + 3) & ~3;
+  }
+
+  function instBytes(inst) {
+    let b = 24;
+    for (const z of inst.zones) b += 28 + z.samples.length * (z.format === FMT_ULAW8 ? 1 : 2);
+    return b;
+  }
+
+  // --------------------------------------------------- DOM refs
+  const $ = (id) => document.getElementById(id);
+  const waveCanvas = $("waveCanvas"), loupeCanvas = $("loupeCanvas"), keymapCanvas = $("keymapCanvas");
+
+  function setStatus(msg) {
+    $("statusMsg").textContent = msg;
+    clearTimeout(setStatus._t);
+    setStatus._t = setTimeout(() => { $("statusMsg").textContent = ""; }, 2800);
+  }
+
+  // Populate note selects
+  for (const id of ["selRoot", "selLo", "selHi"]) {
+    const sel = $(id);
+    for (let n = 0; n <= 127; n++) {
+      const opt = document.createElement("option");
+      opt.value = n;
+      opt.textContent = `${noteName(n)} (${n})`;
+      sel.appendChild(opt);
+    }
+  }
+
+  // Build interactive 5-octave piano (C2..C7)
+  const pianoEl = $("piano");
+  const isBlack = (n) => [1, 3, 6, 8, 10].includes(n % 12);
+  let whiteCount = 0;
+  for (let n = PIANO_LO; n <= PIANO_HI; n++) if (!isBlack(n)) whiteCount++;
+  const whiteW = 100 / whiteCount;
+  let wi = 0;
+  const keyEls = new Map();
+  for (let n = PIANO_LO; n <= PIANO_HI; n++) {
+    const el = document.createElement("div");
+    el.dataset.note = n;
+    if (!isBlack(n)) {
+      el.className = "pkey white";
+      el.style.left = (wi * whiteW) + "%";
+      el.style.width = whiteW + "%";
+      if (n % 12 === 0) {
+        const lbl = document.createElement("span");
+        lbl.className = "note-lbl";
+        lbl.textContent = noteName(n);
+        el.appendChild(lbl);
+      }
+      wi++;
+    } else {
+      el.className = "pkey black";
+      el.style.left = ((wi - 0.34) * whiteW) + "%";
+      el.style.width = (whiteW * 0.66) + "%";
+    }
+    el.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      noteOn(n);
+    });
+    const up = () => noteOff(n);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+    pianoEl.appendChild(el);
+    keyEls.set(n, el);
+  }
+
+  function updatePianoActive() {
+    const z = curZone();
+    for (const [n, el] of keyEls) {
+      const v = activeVoices.get(n);
+      el.classList.toggle("active", Boolean(v && !v.releasing));
+      el.classList.toggle("root", Boolean(z && z.rootNote === n));
+    }
+  }
+
+  // --------------------------------------------------- Render UI
+  function renderAll() {
+    const bytes = calcBankBytes();
+    const pct = Math.min(100, (bytes / MAX_BANK_BYTES) * 100);
+    const over = bytes > MAX_BANK_BYTES;
+    $("budgetText").className = "budget-meta" + (over ? " over" : "");
+    $("budgetText").innerHTML = `<strong>${(bytes / 1024).toFixed(1)} KB</strong> / 184 KB (${pct.toFixed(0)}%)`;
+    $("budgetFill").style.width = pct + "%";
+    $("budgetFill").className = "budget-fill" + (over ? " over" : "");
+    $("btnExportCrsb").disabled = over || instruments.length === 0;
+    $("instCount").textContent = instruments.length;
+
+    // Instrument list
+    const list = $("instList");
+    list.innerHTML = "";
+    instruments.forEach((inst, idx) => {
+      const div = document.createElement("div");
+      div.className = "inst-item" + (idx === selInst ? " selected" : "");
+      div.innerHTML = `
+        <span class="inst-num">${String(idx + 1).padStart(2, "0")}</span>
+        <div>
+          <div class="inst-name">${inst.name}</div>
+          <div class="inst-sub">${inst.zones.length} zone${inst.zones.length > 1 ? "s" : ""}</div>
+        </div>
+        <span class="inst-kb">${(instBytes(inst) / 1024).toFixed(1)}K</span>`;
+      div.onclick = () => { selInst = idx; selZone = 0; renderAll(); };
+      list.appendChild(div);
+    });
+
+    const inst = curInst();
+    const z = curZone();
+    if (!inst || !z) return;
+
+    $("instNameInput").value = inst.name;
+    $("rngStart").value = inst.kStart;
+    $("rngLStart").value = inst.kLStart;
+    $("rngLEnd").value = inst.kLEnd;
+    $("rngXfade").value = inst.kXfade;
+    $("valStart").textContent = Math.round(inst.kStart * 100) + "%";
+    $("valLStart").textContent = (inst.kLStart * 100).toFixed(1) + "%";
+    $("valLEnd").textContent = (inst.kLEnd * 100).toFixed(1) + "%";
+    $("valXfade").textContent = Math.round(inst.kXfade * 100) + "%";
+    $("chkZcSnap").checked = z.zcSnap;
+
+    // Zone tabs
+    const zlist = $("zoneList");
+    zlist.innerHTML = "";
+    inst.zones.forEach((zn, zi) => {
+      const btn = document.createElement("button");
+      btn.className = "zone-tab" + (zi === selZone ? " active" : "");
+      btn.textContent = `Z${zi + 1} ${noteName(zn.loNote)}-${noteName(zn.hiNote)} (Root ${noteName(zn.rootNote)})`;
+      btn.onclick = () => { selZone = zi; renderAll(); };
+      zlist.appendChild(btn);
+    });
+
+    $("selRoot").value = z.rootNote;
+    $("rngFine").value = Math.max(-100, Math.min(100, z.fineCents));
+    $("numFine").value = z.fineCents;
+    $("selLo").value = z.loNote;
+    $("selHi").value = z.hiNote;
+    $("selFormat").value = z.format;
+    $("selRate").value = z.sampleRate;
+    $("numGain").value = z.gainDb;
+    $("btnDelZone").disabled = inst.zones.length <= 1;
+    $("btnDelInst").disabled = instruments.length <= 1;
+
+    const durMs = Math.round((z.samples.length / z.sampleRate) * 1000);
+    const zKb = ((z.samples.length * (z.format === FMT_ULAW8 ? 1 : 2)) / 1024).toFixed(1);
+    $("waveInfo").textContent = `${inst.name} Z${selZone + 1} • ${durMs} ms • ${z.sampleRate} Hz • ${zKb} KB`;
+
+    updatePianoActive();
+    drawKeymap();
+    drawWaveAndLoupe();
+  }
+
+  // --------------------------------------------------- Canvas Renderers
+  function fitCanvas(c) {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = c.getBoundingClientRect();
+    const w = Math.max(100, Math.round(rect.width * dpr));
+    const h = Math.max(30, Math.round(rect.height * dpr));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const ctx = c.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, w: rect.width, h: rect.height };
+  }
+
+  function drawKeymap() {
+    const { ctx, w, h } = fitCanvas(keymapCanvas);
+    const inst = curInst();
+    ctx.fillStyle = "#070709";
+    ctx.fillRect(0, 0, w, h);
+    if (!inst) return;
+    const span = PIANO_HI - PIANO_LO + 1;
+    const xOf = (n) => ((Math.max(PIANO_LO, Math.min(PIANO_HI + 1, n)) - PIANO_LO) / span) * w;
+
+    inst.zones.forEach((zn, zi) => {
+      const x0 = xOf(zn.loNote);
+      const x1 = xOf(zn.hiNote + 1);
+      const active = zi === selZone;
+      ctx.fillStyle = active ? "rgba(255, 184, 0, 0.24)" : "rgba(150, 225, 170, 0.10)";
+      ctx.fillRect(x0 + 1, 8, Math.max(2, x1 - x0 - 2), h - 14);
+      ctx.strokeStyle = active ? "#ffb800" : "#3a3a44";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x0 + 1.5, 8.5, Math.max(1, x1 - x0 - 3), h - 15);
+      // Root marker
+      const xr = xOf(zn.rootNote + 0.5);
+      ctx.fillStyle = active ? "#f0e8d8" : "#96e1aa";
+      ctx.beginPath();
+      ctx.moveTo(xr, h - 6);
+      ctx.lineTo(xr - 4, h - 13);
+      ctx.lineTo(xr + 4, h - 13);
+      ctx.closePath();
+      ctx.fill();
+      if (x1 - x0 > 34) {
+        ctx.fillStyle = active ? "#ffb800" : "#8b8780";
+        ctx.font = "600 10px 'JetBrains Mono', monospace";
+        ctx.fillText(`Z${zi + 1} ${noteName(zn.rootNote)}`, x0 + 5, 20);
+      }
+    });
+  }
+
+  function drawWaveAndLoupe() {
+    const inst = curInst(), z = curZone();
+    const { ctx, w, h } = fitCanvas(waveCanvas);
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, w, h);
+    if (!inst || !z) return;
+
+    const s = z.samples, n = s.length;
+    const pts = resolveLoopPoints(s, inst.kStart, inst.kLStart, inst.kLEnd, inst.kXfade, z.zcSnap);
+    const loopMs = (((pts.le - pts.ls) / z.sampleRate) * 1000).toFixed(1);
+    $("loopInfo").textContent = `LOOP ${pts.ls}..${pts.le} (${loopMs} ms) • XF ${Math.round(pts.xfade)}f`;
+
+    const yTop = 24, yBot = h - 18, cy = (yTop + yBot) / 2, halfH = (yBot - yTop) * 0.45;
+    const xOf = (f) => (f / n) * w;
+    const xSf = xOf(pts.sf), xLs = xOf(pts.ls), xLe = xOf(pts.le), xXf = xOf(pts.xfade);
+
+    // Center line
+    ctx.strokeStyle = "#24242a";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(w, cy); ctx.stroke();
+
+    // Waveform columns
+    const cols = Math.floor(w);
+    for (let px = 0; px < cols; px++) {
+      const f0 = Math.floor((px * n) / cols);
+      const f1 = Math.max(f0 + 1, Math.floor(((px + 1) * n) / cols));
+      const step = Math.max(1, Math.floor((f1 - f0) / 24));
+      let mn = 0, mx = 0;
+      for (let f = f0; f < f1; f += step) {
+        const v = s[f];
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+      }
+      if (px >= xLs && px <= xLe) ctx.strokeStyle = "#ffb800";
+      else if (px >= xSf && px < xLs) ctx.strokeStyle = "#6a4d00";
+      else ctx.strokeStyle = "#404048";
+      ctx.beginPath();
+      ctx.moveTo(px + 0.5, cy - mx * halfH);
+      ctx.lineTo(px + 0.5, cy - mn * halfH);
+      ctx.stroke();
+    }
+
+    // Crossfade overlap bars (matches Crescent's dim-green bars)
+    if (xXf >= 2) {
+      ctx.fillStyle = "rgba(150, 225, 170, 0.14)";
+      ctx.fillRect(xLs, yTop, Math.min(xXf, xLe - xLs), yBot - yTop);
+      ctx.fillRect(Math.max(xLs, xLe - xXf), yTop, Math.min(xXf, xLe - xLs), yBot - yTop);
+      ctx.strokeStyle = "#96e1aa";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(xLs, yTop - 3); ctx.lineTo(Math.min(xLs + xXf, xLe), yTop - 3);
+      ctx.moveTo(Math.max(xLs, xLe - xXf), yTop - 3); ctx.lineTo(xLe, yTop - 3);
+      ctx.stroke();
+    }
+
+    // Loop bracket
+    ctx.strokeStyle = "#ffb800";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(xLs + 0.5, yTop, Math.max(2, xLe - xLs), yBot - yTop);
+    // Draggable handles
+    ctx.fillStyle = "#ffb800";
+    ctx.fillRect(xLs - 3, yTop - 4, 7, 7);
+    ctx.fillRect(xLe - 3, yTop - 4, 7, 7);
+
+    // START handle (white)
+    ctx.strokeStyle = "#f0e8d8";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(xSf, yTop - 4); ctx.lineTo(xSf, yBot + 4); ctx.stroke();
+    ctx.fillStyle = "#f0e8d8";
+    ctx.beginPath(); ctx.moveTo(xSf, yTop + 2); ctx.lineTo(xSf - 5, yTop - 5); ctx.lineTo(xSf + 5, yTop - 5); ctx.closePath(); ctx.fill();
+
+    // Live green playhead(s)
+    for (const v of activeVoices.values()) {
+      if (v.zone === z) {
+        const xp = xOf(v.pos);
+        ctx.strokeStyle = "#96e1aa";
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(xp, yTop - 4); ctx.lineTo(xp, yBot + 4); ctx.stroke();
+      }
+    }
+
+    // Splice Loupe: zoomed-in waveform across the L.END -> L.START wrap seam!
+    const lp = fitCanvas(loupeCanvas);
+    const lctx = lp.ctx, lw = lp.w, lh = lp.h, lcy = lh / 2, lhalf = (lh - 42) * 0.45;
+    lctx.fillStyle = "#000";
+    lctx.fillRect(0, 0, lw, lh);
+    lctx.strokeStyle = "#222228";
+    lctx.beginPath(); lctx.moveTo(0, lcy); lctx.lineTo(lw, lcy); lctx.stroke();
+    lctx.strokeStyle = "#385f44";
+    lctx.setLineDash([3, 3]);
+    lctx.beginPath(); lctx.moveTo(lw / 2, 22); lctx.lineTo(lw / 2, lh - 10); lctx.stroke();
+    lctx.setLineDash([]);
+
+    const halfWin = 64; // +-64 frames around the seam
+    // Left half: approaching L.END; Right half: continuing from L.START (+xfade wrap)
+    lctx.strokeStyle = "#ffb800";
+    lctx.lineWidth = 1.5;
+    lctx.beginPath();
+    for (let px = 0; px < lw; px++) {
+      const k = Math.round(((px / lw) - 0.5) * 2 * halfWin);
+      let y;
+      if (k < 0) {
+        const idx = Math.max(0, Math.min(n - 1, pts.le + k));
+        y = s[idx];
+      } else {
+        const idx = Math.max(0, Math.min(n - 1, pts.ls + k));
+        y = s[idx];
+      }
+      const py = lcy - y * lhalf;
+      if (px === 0) lctx.moveTo(px, py); else lctx.lineTo(px, py);
+    }
+    lctx.stroke();
+
+    // Draw blended crossfade seam curve in green when XFADE > 0
+    if (pts.xfade >= 2) {
+      lctx.strokeStyle = "#96e1aa";
+      lctx.lineWidth = 1.25;
+      lctx.beginPath();
+      for (let px = 0; px < lw; px++) {
+        const k = Math.round(((px / lw) - 0.5) * 2 * halfWin);
+        let y;
+        if (k < 0 && -k <= pts.xfade) {
+          const u = pts.xfade + k;
+          const t = u / pts.xfade;
+          const wFade = t * t * (3 - 2 * t);
+          const a = s[Math.max(0, Math.min(n - 1, pts.le + k))];
+          const b = s[Math.max(0, Math.min(n - 1, Math.round(pts.ls + u)))];
+          y = a + (b - a) * wFade;
+        } else if (k >= 0) {
+          y = s[Math.max(0, Math.min(n - 1, Math.round(pts.ls + pts.xfade + k)))];
+        } else {
+          y = s[Math.max(0, Math.min(n - 1, pts.le + k))];
+        }
+        const py = lcy - y * lhalf;
+        if (px === 0) lctx.moveTo(px, py); else lctx.lineTo(px, py);
+      }
+      lctx.stroke();
+    }
+  }
+
+  // Smooth playhead animation loop while voices sound
+  function animLoop() {
+    if (activeVoices.size > 0) drawWaveAndLoupe();
+    requestAnimationFrame(animLoop);
+  }
+  requestAnimationFrame(animLoop);
+
+  // --------------------------------------------------- Waveform Handle Dragging
+  waveCanvas.addEventListener("pointerdown", (e) => {
+    const inst = curInst(), z = curZone();
+    if (!inst || !z) return;
+    const rect = waveCanvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const u = Math.max(0, Math.min(1, x / rect.width));
+    const pts = resolveLoopPoints(z.samples, inst.kStart, inst.kLStart, inst.kLEnd, inst.kXfade, z.zcSnap);
+    const n = z.samples.length;
+    const dSf = Math.abs(u - pts.sf / n);
+    const dLs = Math.abs(u - pts.ls / n);
+    const dLe = Math.abs(u - pts.le / n);
+    if (dLs <= dLe && dLs <= dSf && dLs < 0.06) draggingHandle = "lstart";
+    else if (dLe <= dSf && dLe < 0.06) draggingHandle = "lend";
+    else if (dSf < 0.06) draggingHandle = "start";
+    else draggingHandle = Math.abs(u - inst.kLStart) < Math.abs(u - inst.kLEnd) ? "lstart" : "lend";
+    waveCanvas.setPointerCapture(e.pointerId);
+    applyDrag(u);
+  });
+  waveCanvas.addEventListener("pointermove", (e) => {
+    if (!draggingHandle) return;
+    const rect = waveCanvas.getBoundingClientRect();
+    applyDrag(Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)));
+  });
+  const endDrag = () => { draggingHandle = null; };
+  waveCanvas.addEventListener("pointerup", endDrag);
+  waveCanvas.addEventListener("pointercancel", endDrag);
+
+  function applyDrag(u) {
+    const inst = curInst();
+    if (!inst) return;
+    if (draggingHandle === "start") inst.kStart = u;
+    else if (draggingHandle === "lstart") inst.kLStart = Math.min(u, inst.kLEnd - 0.02);
+    else if (draggingHandle === "lend") inst.kLEnd = Math.max(u, inst.kLStart + 0.02);
+    refreshLiveVoices();
+    renderAll();
+  }
+
+  // --------------------------------------------------- Audio File Import (WAV / MP3 / OGG / FLAC)
+  async function decodeAudioFile(file) {
+    ensureAudio();
+    const ab = await file.arrayBuffer();
+    const decoded = await audioCtx.decodeAudioData(ab);
+    const len = decoded.length;
+    const mono = new Float32Array(len);
+    for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+      const data = decoded.getChannelData(ch);
+      for (let i = 0; i < len; i++) mono[i] += data[i] / decoded.numberOfChannels;
+    }
+    return { rawSamples: mono, rawSr: decoded.sampleRate, baseName: file.name.replace(/\.[^.]+$/, "") };
+  }
+
+  function makeZoneFromAudio(dec, targetSr = 22050, format = FMT_ULAW8) {
+    const resampled = resampleLinear(dec.rawSamples, dec.rawSr, targetSr);
+    normalizeSamples(resampled, 0.90);
+    // Try to infer root note from filename (e.g. "Piano_C4.wav") or auto-detect pitch
+    let rootNote = 60, fineCents = 0;
+    const m = dec.baseName.match(/([A-G][#b]?)(-?\d)/i);
+    if (m) {
+      const map = { C: 0, "C#": 1, DB: 1, D: 2, "D#": 3, EB: 3, E: 4, F: 5, "F#": 6, GB: 6, G: 7, "G#": 8, AB: 8, A: 9, "A#": 10, BB: 10, B: 11 };
+      const pc = map[m[1].toUpperCase()];
+      if (pc !== undefined) rootNote = Math.max(0, Math.min(127, (parseInt(m[2], 10) + 1) * 12 + pc));
+    } else {
+      const hz = detectPitchHz(resampled, targetSr);
+      if (hz) {
+        const midiF = 69 + 12 * Math.log2(hz / 440);
+        rootNote = Math.max(0, Math.min(127, Math.round(midiF)));
+        fineCents = Math.round((midiF - rootNote) * 100);
+      }
+    }
+    return {
+      loNote: 0, hiNote: 127, rootNote, fineCents, format, sampleRate: targetSr,
+      gainDb: 0, zcSnap: true, rawSamples: dec.rawSamples, rawSr: dec.rawSr, samples: resampled
+    };
+  }
+
+  function autoSplitZones(inst) {
+    if (!inst || inst.zones.length <= 1) {
+      if (inst && inst.zones[0]) { inst.zones[0].loNote = 0; inst.zones[0].hiNote = 127; }
+      return;
+    }
+    inst.zones.sort((a, b) => a.rootNote - b.rootNote);
+    for (let i = 0; i < inst.zones.length; i++) {
+      const prev = inst.zones[i - 1], cur = inst.zones[i], next = inst.zones[i + 1];
+      cur.loNote = prev ? Math.floor((prev.rootNote + cur.rootNote) / 2) + 1 : 0;
+      cur.hiNote = next ? Math.floor((cur.rootNote + next.rootNote) / 2) : 127;
+    }
+    selZone = Math.min(selZone, inst.zones.length - 1);
+  }
+
+  async function addAudioFilesAsZones(files, replaceCurrent = false) {
+    const inst = curInst();
+    if (!inst || !files.length) return;
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const dec = await decodeAudioFile(files[i]);
+        const zCur = curZone();
+        const z = makeZoneFromAudio(dec, zCur ? zCur.sampleRate : 22050, zCur ? zCur.format : FMT_ULAW8);
+        if (replaceCurrent && i === 0 && zCur) {
+          z.loNote = zCur.loNote; z.hiNote = zCur.hiNote;
+          inst.zones[selZone] = z;
+        } else {
+          inst.zones.push(z);
+          selZone = inst.zones.length - 1;
+        }
+      }
+      if (files.length > 1 || !replaceCurrent) autoSplitZones(inst);
+      setStatus(`Loaded ${files.length} sample${files.length > 1 ? "s" : ""}`);
+      renderAll();
+    } catch (err) {
+      setStatus("Decode error: " + err.message);
+    }
+  }
+
+  // Drag & drop onto waveform box
+  const dropBox = $("waveDropBox");
+  dropBox.addEventListener("dragover", (e) => { e.preventDefault(); dropBox.classList.add("dragover"); });
+  dropBox.addEventListener("dragleave", () => dropBox.classList.remove("dragover"));
+  dropBox.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropBox.classList.remove("dragover");
+    if (e.dataTransfer.files.length) addAudioFilesAsZones(e.dataTransfer.files, e.dataTransfer.files.length === 1);
+  });
+
+  // --------------------------------------------------- UI Event Wiring
+  $("instNameInput").addEventListener("input", (e) => {
+    const inst = curInst();
+    if (!inst) return;
+    inst.name = e.target.value.toUpperCase().slice(0, 11) || "SAMPLE";
+    renderAll();
+  });
+
+  for (const [id, key] of [["rngStart", "kStart"], ["rngLStart", "kLStart"], ["rngLEnd", "kLEnd"], ["rngXfade", "kXfade"]]) {
+    $(id).addEventListener("input", (e) => {
+      const inst = curInst();
+      if (!inst) return;
+      inst[key] = parseFloat(e.target.value);
+      if (key === "kLStart" && inst.kLStart > inst.kLEnd - 0.01) inst.kLEnd = Math.min(1, inst.kLStart + 0.01);
+      if (key === "kLEnd" && inst.kLEnd < inst.kLStart + 0.01) inst.kLStart = Math.max(0, inst.kLEnd - 0.01);
+      refreshLiveVoices();
+      renderAll();
+    });
+  }
+
+  $("chkZcSnap").addEventListener("change", (e) => {
+    const z = curZone();
+    if (!z) return;
+    z.zcSnap = e.target.checked;
+    refreshLiveVoices();
+    renderAll();
+  });
+
+  $("selRoot").addEventListener("change", (e) => {
+    const z = curZone(); if (!z) return;
+    z.rootNote = parseInt(e.target.value, 10);
+    refreshLiveVoices(); renderAll();
+  });
+  const setFine = (v) => {
+    const z = curZone(); if (!z) return;
+    z.fineCents = Math.max(-1200, Math.min(1200, Math.round(parseFloat(v) || 0)));
+    refreshLiveVoices(); renderAll();
+  };
+  $("rngFine").addEventListener("input", (e) => setFine(e.target.value));
+  $("numFine").addEventListener("change", (e) => setFine(e.target.value));
+  $("selLo").addEventListener("change", (e) => { const z = curZone(); if (z) { z.loNote = parseInt(e.target.value, 10); renderAll(); } });
+  $("selHi").addEventListener("change", (e) => { const z = curZone(); if (z) { z.hiNote = parseInt(e.target.value, 10); renderAll(); } });
+  $("selFormat").addEventListener("change", (e) => { const z = curZone(); if (z) { z.format = parseInt(e.target.value, 10); renderAll(); } });
+  $("selRate").addEventListener("change", (e) => {
+    const z = curZone(); if (!z) return;
+    const sr = parseInt(e.target.value, 10);
+    z.sampleRate = sr;
+    z.samples = resampleLinear(z.rawSamples, z.rawSr, sr);
+    refreshLiveVoices(); renderAll();
+  });
+  $("numGain").addEventListener("change", (e) => {
+    const z = curZone(); if (!z) return;
+    z.gainDb = Math.max(-18, Math.min(12, parseFloat(e.target.value) || 0));
+    refreshLiveVoices(); renderAll();
+  });
+
+  // Buttons
+  $("btnFactory").onclick = () => {
+    instruments = makeFactoryInstruments();
+    selInst = 0; selZone = 0;
+    setStatus("Loaded 6 built-in factory instruments");
+    renderAll();
+  };
+
+  $("btnAddInst").onclick = () => {
+    if (instruments.length >= 16) { setStatus("Max 16 instruments per bank"); return; }
+    const def = makeFactoryInstruments()[0];
+    instruments.push({
+      name: `INST ${instruments.length + 1}`,
+      kStart: 0, kLStart: 0.28, kLEnd: 0.92, kXfade: 0.35,
+      zones: [def.zones[1]]
+    });
+    selInst = instruments.length - 1; selZone = 0;
+    renderAll();
+  };
+
+  $("btnDupInst").onclick = () => {
+    if (instruments.length >= 16) return;
+    const src = curInst(); if (!src) return;
+    const copy = {
+      ...src, name: (src.name.slice(0, 9) + " 2"),
+      zones: src.zones.map((z) => ({ ...z, samples: new Float32Array(z.samples), rawSamples: new Float32Array(z.rawSamples) }))
+    };
+    instruments.splice(selInst + 1, 0, copy);
+    selInst++; selZone = 0;
+    renderAll();
+  };
+
+  $("btnDelInst").onclick = () => {
+    if (instruments.length <= 1) return;
+    instruments.splice(selInst, 1);
+    selInst = Math.min(selInst, instruments.length - 1); selZone = 0;
+    renderAll();
+  };
+
+  $("btnAddZone").onclick = () => { $("fileWavInput").value = ""; $("fileWavInput").click(); };
+  $("btnLoadWav").onclick = () => { $("fileReplaceInput").value = ""; $("fileReplaceInput").click(); };
+  $("fileWavInput").onchange = (e) => addAudioFilesAsZones(e.target.files, false);
+  $("fileReplaceInput").onchange = (e) => addAudioFilesAsZones(e.target.files, true);
+
+  $("btnAutoSplit").onclick = () => { autoSplitZones(curInst()); setStatus("Keyzone ranges split"); renderAll(); };
+  $("btnDelZone").onclick = () => {
+    const inst = curInst(); if (!inst || inst.zones.length <= 1) return;
+    inst.zones.splice(selZone, 1);
+    selZone = Math.min(selZone, inst.zones.length - 1);
+    renderAll();
+  };
+
+  $("btnNormalize").onclick = () => {
+    const z = curZone(); if (!z) return;
+    normalizeSamples(z.samples, 0.92);
+    setStatus("Normalized peak to -0.7 dBFS");
+    renderAll();
+  };
+
+  $("btnAutoPitch").onclick = () => {
+    const z = curZone(); if (!z) return;
+    const hz = detectPitchHz(z.samples, z.sampleRate);
+    if (!hz) { setStatus("Could not detect clear pitch"); return; }
+    const midiF = 69 + 12 * Math.log2(hz / 440);
+    z.rootNote = Math.max(0, Math.min(127, Math.round(midiF)));
+    z.fineCents = Math.round((midiF - z.rootNote) * 100);
+    refreshLiveVoices();
+    setStatus(`Detected ${hz.toFixed(1)} Hz → ${noteName(z.rootNote)} (${z.fineCents >= 0 ? "+" : ""}${z.fineCents} ct)`);
+    renderAll();
+  };
+
+  const btnAud = $("btnAudition");
+  let audNote = null;
+  btnAud.addEventListener("pointerdown", () => {
+    const z = curZone(); audNote = z ? z.rootNote : 60;
+    noteOn(audNote); btnAud.classList.add("active");
+  });
+  const stopAud = () => { if (audNote !== null) { noteOff(audNote); audNote = null; btnAud.classList.remove("active"); } };
+  btnAud.addEventListener("pointerup", stopAud);
+  btnAud.addEventListener("pointerleave", stopAud);
+
+  $("btnRefTone").onclick = () => {
+    ensureAudio();
+    refToneOn = !refToneOn;
+    $("btnRefTone").classList.toggle("active", refToneOn);
+  };
+
+  // Export / Import CRSB & C header
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  $("btnExportCrsb").onclick = () => {
+    const bin = serializeCRSB(instruments);
+    downloadBlob(new Blob([bin], { type: "application/octet-stream" }), "crescent_samples.crsb");
+    setStatus(`Exported crescent_samples.crsb (${(bin.length / 1024).toFixed(1)} KB)`);
+  };
+
+  $("btnExportH").onclick = () => {
+    const bin = serializeCRSB(instruments);
+    const lines = [
+      "/* SPDX-License-Identifier: MPL-2.0",
+      " * Exported by Crescent Multi-Sample Bank Manager.",
+      ` * CRSB sample bank (${bin.length} bytes, XIP .rodata, 0 B SRAM). */`,
+      "#pragma once",
+      "#include <stdint.h>",
+      "",
+      `#define CRESCENT_FACTORY_BANK_BYTES ${bin.length}u`,
+      "",
+      "static const uint8_t __attribute__((aligned(4))) CRESCENT_FACTORY_BANK[CRESCENT_FACTORY_BANK_BYTES] = {"
+    ];
+    for (let i = 0; i < bin.length; i += 16) {
+      const slice = Array.from(bin.slice(i, i + 16), (b) => "0x" + b.toString(16).toUpperCase().padStart(2, "0"));
+      lines.push("    " + slice.join(",") + ",");
+    }
+    lines.push("};", "");
+    downloadBlob(new Blob([lines.join("\n")], { type: "text/plain" }), "sampler_bank.h");
+    setStatus(`Exported sampler_bank.h (${(bin.length / 1024).toFixed(1)} KB)`);
+  };
+
+  $("btnImportCrsb").onclick = () => { $("fileCrsbInput").value = ""; $("fileCrsbInput").click(); };
+  $("fileCrsbInput").onchange = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    try {
+      instruments = parseCRSB(await file.arrayBuffer());
+      selInst = 0; selZone = 0;
+      setStatus(`Imported ${instruments.length} instruments from ${file.name}`);
+      renderAll();
+    } catch (err) {
+      setStatus("Import failed: " + err.message);
+    }
+  };
+
+  // Computer keyboard & WebMIDI auditioning
+  const KB_MAP = {
+    KeyZ: 48, KeyS: 49, KeyX: 50, KeyD: 51, KeyC: 52, KeyV: 53, KeyG: 54, KeyB: 55, KeyH: 56, KeyN: 57, KeyJ: 58, KeyM: 59,
+    KeyQ: 60, Digit2: 61, KeyW: 62, Digit3: 63, KeyE: 64, KeyR: 65, Digit5: 66, KeyT: 67, Digit6: 68, KeyY: 69, Digit7: 70, KeyU: 71, KeyI: 72
+  };
+  const heldKb = new Set();
+  window.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      if (!heldKb.has("Space")) {
+        heldKb.add("Space");
+        const z = curZone(); audNote = z ? z.rootNote : 60;
+        noteOn(audNote); btnAud.classList.add("active");
+      }
+      return;
+    }
+    const n = KB_MAP[e.code];
+    if (n !== undefined && !heldKb.has(e.code)) { heldKb.add(e.code); noteOn(n); }
+  });
+  window.addEventListener("keyup", (e) => {
+    if (e.code === "Space") { heldKb.delete("Space"); stopAud(); return; }
+    const n = KB_MAP[e.code];
+    if (n !== undefined) { heldKb.delete(e.code); noteOff(n); }
+  });
+
+  if (navigator.requestMIDIAccess) {
+    navigator.requestMIDIAccess().then((midi) => {
+      const bind = () => {
+        for (const inp of midi.inputs.values()) {
+          inp.onmidimessage = (m) => {
+            const [st, d1, d2] = m.data;
+            const cmd = st & 0xF0;
+            if (cmd === 0x90 && d2 > 0) noteOn(d1);
+            else if (cmd === 0x80 || (cmd === 0x90 && d2 === 0)) noteOff(d1);
+          };
+        }
+      };
+      bind();
+      midi.onstatechange = bind;
+    }).catch(() => {});
+  }
+
+  window.addEventListener("resize", () => { drawKeymap(); drawWaveAndLoupe(); });
+  renderAll();
+})();
+</script>
+<script data-goatcounter="https://dr-saff.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
+</body>
+</html>

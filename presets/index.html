@@ -1,0 +1,3612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CRESCENT — Preset Manager</title>
+<meta name="description" content="Manage 64 synthesizer presets on the Crescent FM-1 over WebMIDI, audition live, back up banks, and share compact CR1 preset strings.">
+<style>
+:root {
+  --bg: #09090b;
+  --surface: #121215;
+  --surface-2: #19191d;
+  --surface-3: #222228;
+  --border: #27272e;
+  --border-hi: #3a3a44;
+  --text: #f0e8d8;
+  --muted: #8b8780;
+  --dim: #555350;
+  --yellow: #ffb800;
+  --yellow-dim: #5f4500;
+  --yellow-soft: rgba(255, 184, 0, 0.14);
+  --green: #96e1aa;
+  --green-dim: #385f44;
+  --green-soft: rgba(150, 225, 170, 0.14);
+  --red: #ff5a46;
+  --red-soft: rgba(255, 90, 70, 0.14);
+  --font-ui: "Barlow Semi Condensed", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-height: 100vh;
+}
+
+/* Header */
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.brand {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.brand h1 {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--yellow);
+}
+.brand .sub {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.conn-pill .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+.conn-pill.connected {
+  border-color: var(--green-dim);
+  color: var(--green);
+  background: var(--green-soft);
+}
+.conn-pill.connected .dot { background: var(--green); }
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Buttons */
+button, .btn {
+  appearance: none;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 6px 11px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+}
+button:hover, .btn:hover { background: var(--surface-3); border-color: var(--border-hi); }
+button:active { transform: translateY(0.5px); }
+button.primary {
+  background: var(--yellow);
+  color: #0b0b0d;
+  border-color: var(--yellow);
+}
+button.primary:hover { background: #ffc733; border-color: #ffc733; }
+button.green {
+  background: var(--green-soft);
+  color: var(--green);
+  border-color: var(--green-dim);
+}
+button.green:hover { background: rgba(150, 225, 170, 0.24); }
+button.danger:hover {
+  color: var(--red);
+  border-color: rgba(255, 90, 70, 0.5);
+  background: var(--red-soft);
+}
+button.sm { padding: 4px 8px; font-size: 11px; }
+button:disabled { opacity: 0.38; cursor: not-allowed; transform: none; }
+
+/* Main two-column layout */
+main {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  min-height: 0;
+}
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; }
+}
+
+/* Left Sidebar: 64-Slot Bank */
+aside {
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: calc(100vh - 57px);
+}
+@media (max-width: 900px) {
+  aside { max-height: 46vh; border-right: none; border-bottom: 1px solid var(--border); }
+}
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  gap: 8px;
+}
+.panel-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.count-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--yellow);
+}
+.filter-bar {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.filter-bar input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.filter-bar input:focus { outline: none; border-color: var(--yellow-dim); }
+.filter-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.slot-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.slot-row {
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.1s, border-color 0.1s;
+  user-select: none;
+}
+.slot-row:hover { background: var(--surface-2); }
+.slot-row.selected {
+  background: var(--yellow-soft);
+  border-color: var(--yellow-dim);
+}
+.slot-row.drag-over {
+  border-color: var(--yellow);
+  background: rgba(255, 184, 0, 0.22);
+}
+.slot-row.special {
+  background: var(--surface-2);
+  border-color: var(--border);
+  margin-bottom: 4px;
+}
+.slot-row.special.selected {
+  background: var(--green-soft);
+  border-color: var(--green-dim);
+}
+.slot-num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.slot-row.selected .slot-num { color: var(--yellow); font-weight: 700; }
+.slot-row.special.selected .slot-num { color: var(--green); }
+.slot-name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slot-row.empty .slot-name { color: var(--dim); }
+.slot-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  color: var(--green);
+  background: var(--green-soft);
+}
+.slot-tag.dirty { color: var(--yellow); background: var(--yellow-soft); }
+
+/* Right Workspace */
+.workspace {
+  padding: 18px 22px 28px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-height: calc(100vh - 57px);
+}
+@media (max-width: 900px) { .workspace { max-height: none; } }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+}
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.card-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--yellow);
+}
+.card-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.name-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.slot-badge-lg {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--yellow);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  border-radius: 5px;
+  min-width: 58px;
+  text-align: center;
+}
+.name-input {
+  flex: 1;
+  min-width: 180px;
+  max-width: 280px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 7px 10px;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.name-input:focus { outline: none; border-color: var(--yellow); }
+
+.action-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+/* CR1 Share String Box */
+.cr1-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+.cr1-box {
+  width: 100%;
+  background: var(--bg);
+  color: var(--yellow);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-all;
+  resize: vertical;
+  min-height: 62px;
+}
+.cr1-box:focus { outline: none; border-color: var(--yellow); }
+.cr1-status {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.cr1-status.ok { color: var(--green); }
+.cr1-status.err { color: var(--red); }
+
+/* Patch Inspector Grid */
+.param-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+.param-group {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+.param-group h3 {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--yellow);
+  margin-bottom: 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.param-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+.param-k { color: var(--muted); }
+.param-v {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text);
+  text-align: right;
+}
+.param-v.changed { color: var(--green); }
+
+/* Status Toast & Progress */
+.status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.status-bar.ok { border-color: var(--green-dim); color: var(--green); }
+.status-bar.err { border-color: rgba(255, 90, 70, 0.5); color: var(--red); }
+.status-bar.busy { border-color: var(--yellow-dim); color: var(--yellow); }
+
+.hint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.hint code {
+  font-family: var(--font-mono);
+  color: var(--yellow);
+  font-size: 11px;
+}
+
+/* Performance Capture */
+button.rec-btn {
+  border-color: rgba(255, 90, 70, 0.55);
+  color: var(--red);
+  background: var(--red-soft);
+}
+button.rec-btn:hover { background: rgba(255, 90, 70, 0.24); border-color: var(--red); }
+button.rec-btn.recording {
+  background: var(--red);
+  color: #09090b;
+  border-color: var(--red);
+}
+.rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+}
+button.rec-btn.recording .rec-dot {
+  animation: recPulse 0.9s ease-in-out infinite;
+}
+@keyframes recPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+.perf-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.perf-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.perf-select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  max-width: 240px;
+}
+.perf-audio-note {
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 7px 10px;
+  border-radius: 5px;
+  background: rgba(255, 184, 0, 0.08);
+  border: 1px solid rgba(255, 184, 0, 0.35);
+  color: var(--yellow);
+}
+.perf-audio-note.err {
+  background: rgba(255, 92, 92, 0.09);
+  border-color: rgba(255, 92, 92, 0.45);
+  color: #ff9a9a;
+}
+.perf-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.perf-timer {
+  color: var(--yellow);
+  font-weight: 700;
+  min-width: 64px;
+}
+.perf-timer.recording { color: var(--red); }
+.vu-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+}
+.vu-bar {
+  width: 84px;
+  height: 7px;
+  background: var(--surface-3);
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.vu-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--green), var(--yellow) 75%, var(--red));
+  transition: width 0.06s linear;
+}
+.perf-log {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  max-height: 112px;
+  overflow-y: auto;
+  white-space: pre;
+}
+.perf-notes {
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 7px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  resize: vertical;
+  min-height: 40px;
+}
+.perf-notes:focus { outline: none; border-color: var(--yellow); }
+.perf-audio-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.perf-audio-wrap audio {
+  height: 32px;
+  flex: 1;
+  min-width: 220px;
+}
+.factory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.factory-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.factory-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 180px;
+}
+.factory-name {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text);
+  letter-spacing: 0.04em;
+}
+.factory-name span {
+  color: var(--yellow);
+  margin-right: 6px;
+  font-family: var(--font-mono);
+}
+.factory-desc {
+  font-size: 11px;
+  color: var(--muted);
+}
+.factory-btns {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+  padding: 16px;
+}
+.modal-backdrop.open { display: flex; }
+.modal-box {
+  width: min(760px, 100%);
+  max-height: 86vh;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.modal-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.crash-pre {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text);
+  max-height: 46vh;
+  overflow: auto;
+  white-space: pre;
+  margin: 0;
+}
+
+.hidden-input { display: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <h1>CRESCENT</h1>
+      <span class="sub">Preset Manager</span>
+      <span id="connPill" class="conn-pill"><span class="dot"></span><span id="connText">Offline (No FM-1)</span></span>
+    </div>
+    <div class="header-actions">
+      <button id="btnConnect" class="primary">Connect FM-1</button>
+      <button id="btnRefresh" disabled>Refresh</button>
+      <button id="btnRecHeader" class="rec-btn" disabled><span class="rec-dot"></span><span>Rec Perf</span></button>
+      <button id="btnLiveDiag" class="green" disabled title="One-click 2s USB diagnostic: build ID, Core 1/2 CPU, LATE xruns, live patch + globals, seq/held notes, 2s trace &amp; crash log">Live Diag</button>
+      <button id="btnCrashes" disabled title="Extract saved hardware crash reports from FM-1 flash">Crash Log</button>
+      <button id="btnExportBank">Backup Bank</button>
+      <button id="btnImportBank">Restore Bank</button>
+      <a class="btn" href="../">Crescent Home</a>
+      <input id="fileImportBank" class="hidden-input" type="file" accept=".json,.crescentbank.json">
+      <input id="fileImportOne" class="hidden-input" type="file" accept=".json,.crescent.json">
+      <input id="fileLoadPerf" class="hidden-input" type="file" accept=".json,.crescent-perf.json,.crescent-diag.json">
+    </div>
+  </header>
+
+  <main>
+    <aside>
+      <div class="panel-head">
+        <span class="panel-title">64-Slot Bank</span>
+        <span id="occCount" class="count-badge">0 / 64</span>
+      </div>
+      <div class="filter-bar">
+        <input id="searchBox" type="text" placeholder="Filter name or #...">
+        <label><input id="hideEmpty" type="checkbox"> Used</label>
+      </div>
+      <div id="slotList" class="slot-list"></div>
+    </aside>
+
+    <section class="workspace">
+      <div id="statusBar" class="status-bar">
+        <span id="statusMsg">Ready. Connect a Crescent FM-1 via USB-MIDI (Chrome / Edge), or paste a CR1: preset string offline.</span>
+        <span id="statusRight"></span>
+      </div>
+
+      <!-- Selected Slot / Patch Actions -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title" id="selHeading">Selected Slot</span>
+          <span class="card-sub" id="selMeta">Empty slot</span>
+        </div>
+        <div class="name-row">
+          <div class="slot-badge-lg" id="selBadge">01</div>
+          <input id="nameInput" class="name-input" type="text" maxlength="14" placeholder="PRESET NAME" autocomplete="off">
+          <button id="btnRename" disabled>Rename</button>
+        </div>
+        <div class="action-bar">
+          <button id="btnLoad" class="primary" disabled>Load on FM-1</button>
+          <button id="btnStoreLive" class="green" disabled>Store FM-1 Patch Here</button>
+          <button id="btnExportOne" disabled>Export .json</button>
+          <button id="btnImportOne">Import .json</button>
+          <button id="btnClear" class="danger" disabled>Clear Slot</button>
+        </div>
+      </div>
+
+      <!-- Built-in Factory Bank -->
+      <div class="card" id="factoryCard">
+        <div class="card-head">
+          <span class="card-title">Factory Bank</span>
+          <span class="card-sub">Audition live or load into empty slots without overwriting your custom presets</span>
+        </div>
+        <div id="factoryList" class="factory-list"></div>
+        <div class="action-bar" style="margin-top:10px">
+          <button id="btnLoadFactoryAll" class="primary">Load All 7 into Empty Slots</button>
+          <button id="btnDownloadFactoryBank">Download Factory Bank (.crescentbank.json)</button>
+        </div>
+      </div>
+
+      <!-- Performance Capture (Video & Bug Repro) -->
+      <div class="card" id="perfCard">
+        <div class="card-head">
+          <span class="card-title">Performance Capture (Video &amp; Bug Repro)</span>
+          <span class="card-sub" id="perfSub">Full patch + notes + knobs + buttons + optional FM-1 USB audio</span>
+        </div>
+        <div class="cr1-grid">
+          <div class="perf-row">
+            <button id="btnCapToggle" class="rec-btn" disabled><span class="rec-dot"></span><span id="btnCapLabel">Record Performance</span></button>
+            <button id="btnLiveDiagCard" class="green" disabled title="One-click 2s USB diagnostic bundle (JSON + text report)">Live Diagnostic (2s)</button>
+            <label class="perf-check" title="Also record 44.1 kHz stereo WAV from FM-1 USB Audio (or any selected input)">
+              <input id="chkCapAudio" type="checkbox">
+              <span>Also record USB Audio (.wav)</span>
+            </label>
+            <select id="selAudioDev" class="perf-select" style="display:none" title="Audio input device"></select>
+            <button id="btnLoadPerf" class="sm">Load .crescent-perf.json</button>
+          </div>
+          <div id="perfAudioNote" class="perf-audio-note" style="display:none"></div>
+          <div class="perf-stats">
+            <span><span id="perfTimer" class="perf-timer">00:00.0</span> &middot; <span id="perfCounts">Idle — connect FM-1 and click Record Performance</span></span>
+            <span class="vu-wrap" id="vuWrap" style="display:none"><span>AUDIO</span><span class="vu-bar"><span id="vuFill" class="vu-fill"></span></span></span>
+          </div>
+          <textarea id="perfNotes" class="perf-notes" rows="2" placeholder="Optional take title or bug description (saved inside .crescent-perf.json &amp; bug report summary)..."></textarea>
+          <div id="perfLog" class="perf-log">Live events will appear here while recording (keys, knobs, buttons, external MIDI)...</div>
+          <div id="perfAudioWrap" class="perf-audio-wrap" style="display:none">
+            <audio id="perfAudioPlayer" controls></audio>
+          </div>
+          <div class="action-bar">
+            <button id="btnDownloadPerf" class="primary" disabled>Download .crescent-perf.json</button>
+            <button id="btnDownloadWav" class="green" disabled>Download Audio (.wav)</button>
+            <button id="btnCopyBugRep" disabled>Copy Bug Report</button>
+            <button id="btnAuditionPerfPatch" disabled>Load Start Patch on FM-1</button>
+          </div>
+          <p class="hint">
+            <strong>Emulator replay &amp; bug reports:</strong> Attach the downloaded <code>.crescent-perf.json</code> (and optional <code>.wav</code>) when reporting a bug or sharing a demo take.
+            It captures the exact firmware build, starting patch + globals, step pattern, RNG seeds, and every millisecond-stamped gesture so we can recreate it frame-for-frame with <code>python3 tools/fm1_replay.py &lt;file&gt; --mp4 demo.mp4</code>.
+          </p>
+        </div>
+      </div>
+
+      <!-- Compact Shareable CR1: Preset String -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Shareable Preset String (CR1)</span>
+          <span class="card-sub">Copy-paste for forums &amp; chat — name &amp; globals omitted</span>
+        </div>
+        <div class="cr1-grid">
+          <textarea id="cr1Box" class="cr1-box" spellcheck="false" placeholder="Select a preset to generate its CR1: string, or paste any CR1:... string here to inspect, audition live, or store into a slot."></textarea>
+          <div class="action-bar">
+            <button id="btnCopyCr1" class="primary">Copy CR1 String</button>
+            <button id="btnPasteCr1">Paste from Clipboard</button>
+            <button id="btnDecodeCr1">Decode / Inspect</button>
+            <button id="btnAuditionCr1" class="green" disabled>Audition Live on FM-1</button>
+            <button id="btnStoreCr1" disabled>Store to Selected Slot</button>
+          </div>
+          <div id="cr1Status" class="cr1-status">Format: CR1:&lt;base64url(delta-TLV + CRC-16)&gt; — survives future firmware updates.</div>
+        </div>
+      </div>
+
+      <!-- Human-Readable Patch Breakdown -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Patch Inspector</span>
+          <span class="card-sub" id="inspectorSub">Delta parameters highlighted in green</span>
+        </div>
+        <div id="paramGrid" class="param-grid"></div>
+      </div>
+
+      <p class="hint">
+        <strong>Hardware shortcuts:</strong>
+        Short-tap <code>SAVE</code> = glitch-free Quick-Save Working Patch &bull;
+        <code>HOME + SAVE</code> = Quick-Restore (2nd press = Undo Reload) &bull;
+        Hold <code>SAVE</code> = open <code>PRESETS</code> browser.
+        Drag any occupied slot onto another slot in the sidebar to swap positions.
+        Presets exclude <code>TEMPO</code>, <code>CLOCK</code>, <code>MIDI CH</code>, and <code>SEQ</code> pattern.
+      </p>
+    </section>
+  </main>
+</div>
+
+<div id="crashModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="crashModalTitle">
+  <div class="modal-box">
+    <div class="modal-head">
+      <div>
+        <span id="crashModalTitle" class="panel-title">FM-1 Hardware Crash Log</span>
+        <span id="crashModalSub" class="card-sub" style="margin-left:10px;">Read via SysEx F0 7D 4C 48 F7</span>
+      </div>
+      <button id="btnCloseCrashes">Close</button>
+    </div>
+    <div class="modal-body">
+      <pre id="crashOutput" class="crash-pre">Connect FM-1 and click Read Crash Log...</pre>
+      <div class="action-bar">
+        <button id="btnReadCrashes" class="primary">Re-read from FM-1</button>
+        <button id="btnCopyCrashes">Copy Report</button>
+        <button id="btnDownloadCrashes">Download fm1_crashes.txt</button>
+        <button id="btnClearCrashes" class="danger">Clear Flash Log</button>
+      </div>
+      <div class="cr1-status">Paste the copied report directly into a bug report or chat — includes firmware build ID, PC/RETS, registers, and stack headroom.</div>
+    </div>
+  </div>
+</div>
+
+<div id="diagModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="diagModalTitle">
+  <div class="modal-box">
+    <div class="modal-head">
+      <div>
+        <span id="diagModalTitle" class="panel-title">FM-1 Live USB Diagnostic</span>
+        <span id="diagModalSub" class="card-sub" style="margin-left:10px;">Ready</span>
+      </div>
+      <button id="btnCloseDiag">Close</button>
+    </div>
+    <div class="modal-body">
+      <pre id="diagOutput" class="crash-pre">Connect FM-1 and click Live Diag...</pre>
+      <div class="action-bar">
+        <button id="btnRerunDiag" class="primary">Re-run (2s)</button>
+        <button id="btnCopyDiagText" class="green" disabled>Copy Text Report</button>
+        <button id="btnDownloadDiagJson" disabled>Download .crescent-diag.json</button>
+        <button id="btnDownloadDiagTxt" disabled>Download .txt</button>
+      </div>
+      <div class="cr1-status">Single-file snapshot: firmware build, Core 1 / Core 2 peak CPU, DMA LATE xruns (total &amp; 2s delta), live patch + globals, SEQ/ARP/held notes, 2s live trace, and Flash crash log.</div>
+    </div>
+  </div>
+</div>
+
+<script>
+// =========================================================================
+// Crescent Preset TLV Codec + CR1 Shareable String + WebMIDI SysEx Client
+// Exact wire match with crescent/preset.h
+// =========================================================================
+
+const PRESET_COUNT = 64;
+const PRESET_NAME_MAX = 14;
+const PRESET_ALPHA_RE = /[^A-Z0-9 \-\+\/]/g;
+
+const OSC_NAMES = [
+  "PLAITY VIRT AN","PLAITY WAVSHP","PLAITY FM","PLAITY GRAIN","PLAITY WAVTBL",
+  "PLAITY STRING","PLAITY SWARM","PLAITY MODAL","PLAITY ADDITIVE","PLAITY CHORD",
+  "PLAITY NOISE","PLAITY PARTICLE","PLAITY BASS DR","PLAITY SNARE","PLAITY HI-HAT",
+  "PLAITY SPEECH","PLAITY VA VCF","PLAITY PH DIST","PLAITY TERRAIN","PLAITY STR MCH",
+  "PLAITY CHIPTUNE","PLAITY SIX-OP 1","PLAITY SIX-OP 2","PLAITY SIX-OP 3","SAMPLER","RINGY",
+  "RIFTIA","RAINS","RAINS","DRYADS","TRYADS"
+];
+const RINGS_MODELS = ["MODAL","SYMPATH","STRING","FM VOICE"];
+const VOICE_MODES = ["POLY x4","MONO","UNISON x2","UNISON x3"];
+const ENV_MODES = ["ADSR","GATE"];
+const FILTER_TYPES = ["LP 12","LP 24","BP 12","HP 12","NOTCH","COMB"];
+const LFO_SHAPES = ["TRIANGLE","SQUARE","TURING","MARBLY","ASR","STEPS"];
+const LFO_DIVS = ["1/16","1/8","1/4","1/2","1 BAR","2 BAR","4 BAR"];
+const LFO_DESTS = [
+  "NONE","FLT CUT","OSC K1","OSC K2","OSC K3","OSC K4","OSC SEL","OSC ALG",
+  "FX1 K1","FX1 K2","FX1 K3","FX1 K4","FX1 MIX","FX1 ALG",
+  "FLT RESO","FLT DRV","FLT KEY","FLT ENV",
+  "ENV ATK","ENV DCY","ENV SUS","ENV REL","ENV SHP",
+  "FX2 MIX","FX2 K1","FX2 K2","FX2 K3","FX2 K4",
+  "ARP K1","ARP K2","ARP K3","ARP K4","ARP SEL",
+  "SEQ LEN","SEQ RATE","FX2 ALG",
+  "LFO K1","LFO K2","LFO K3","LFO K4","LFO ALG","FX1 FRZ","FX2 FRZ"
+];
+const FX_NAMES = [
+  "DISTORT","CLOUDY GRAIN","CLOUDY STRETCH","CLOUDY LOOP","CLOUDY SPECTRAL",
+  "BEADY","PINGPONG","CLOUDY REVERB","OFF","TAPE DELAY","RING MOD","RINGY",
+  "DRYADS","TRYADS","SAP"
+];
+const SEQ_MODES = ["KEYS","STEP","PARCH","COSTERIA"];
+const HOLD_MODES = ["OFF","NOTE","CHORD"];
+const DIST_NAMES = ["S-CURVE","HARD","FOLD","TRI","SHRED","CRUSH"];
+const TAPE_MODES = ["FREE","SYNC"];
+const RM_MODES = ["FREE","TRACK"];
+const ARP_MODES = ["DISABLED","ARP","TURING","RAINTREE","MARBLY","DRONE"];
+const ARP_DIRS = ["UP","DOWN","ASPLAYED","RANDOM"];
+const ARP_SUBDIVS = ["1/4","1/8","1/16","1/8T"];
+const RT_TOPOS = ["BROAD OAK","TALL CONIFER","WEEPING WILLOW","DESERT SCRUB","LIGHTNING CORAL","ASYM BONSAI"];
+
+// Exact C tm__rand64(rng=1) default value (little-endian 8 bytes)
+function defaultTmReg64Bytes() {
+  const xs32 = (x) => {
+    x = (x ^ ((x << 13) >>> 0)) >>> 0;
+    x = (x ^ (x >>> 17)) >>> 0;
+    x = (x ^ ((x << 5) >>> 0)) >>> 0;
+    return x >>> 0;
+  };
+  const lo = xs32(1);
+  let hr = (lo ^ 0x9E3779B9) >>> 0;
+  const mid = (hr = xs32(hr));
+  const hi = (hr = xs32(hr));
+  const out = new Uint8Array(8);
+  const low32 = (((mid & 0xFFFF0000) >>> 0) | (lo & 0xFFFF)) >>> 0;
+  out[0] = low32 & 0xFF; out[1] = (low32 >>> 8) & 0xFF;
+  out[2] = (low32 >>> 16) & 0xFF; out[3] = (low32 >>> 24) & 0xFF;
+  out[4] = hi & 0xFF; out[5] = (hi >>> 8) & 0xFF;
+  out[6] = (hi >>> 16) & 0xFF; out[7] = (hi >>> 24) & 0xFF;
+  return out;
+}
+const DEFAULT_TM_REG64 = defaultTmReg64Bytes();
+const DEFAULT_LFO_STEPS = Int8Array.from([100,0,50,-50,75,-25,25,-100,100,0,50,-50,75,-25,25,-100]);
+
+// Tag schema (must match crescent/preset.h PDESC_TABLE bit-for-bit)
+const SCHEMA = [
+  // u8 / i8 preset tags (0x01..0x1E)
+  { tag: 0x01, key: "osc_algo",      type: "u8", def: 7 },  // OSC_PLAITS_MODAL
+  { tag: 0x02, key: "sampler_inst",  type: "u8", def: 0 },
+  { tag: 0x03, key: "rings_model",   type: "u8", def: 0 },
+  { tag: 0x04, key: "voice_mode",    type: "u8", def: 0 },
+  { tag: 0x05, key: "env_mode",      type: "u8", def: 0 },
+  { tag: 0x06, key: "filter_type",   type: "u8", def: 0 },
+  { tag: 0x07, key: "lfo_shape",     type: "u8", def: 0 },
+  { tag: 0x08, key: "lfo_dest",      type: "u8", def: 0 },
+  { tag: 0x09, key: "lfo_div",       type: "u8", def: 2 },  // LFODIV_4TH
+  { tag: 0x0A, key: "lfo_tm_length", type: "u8", def: 8 },
+  { tag: 0x0B, key: "lfo_mb_length", type: "u8", def: 8 },
+  { tag: 0x0C, key: "lfo_st_length", type: "u8", def: 8 },
+  { tag: 0x0D, key: "fx_algo",       type: "u8", def: 1 },  // FX_GRAIN_CLOUD
+  { tag: 0x0E, key: "fx_dist_type",  type: "u8", def: 0 },
+  { tag: 0x0F, key: "fx_pitch",      type: "i8", def: 0 },
+  { tag: 0x10, key: "fx2_algo",      type: "u8", def: 7 },  // FX_REVERB
+  { tag: 0x11, key: "fx2_dist_type", type: "u8", def: 0 },
+  { tag: 0x12, key: "fx2_pitch",     type: "i8", def: 0 },
+  { tag: 0x13, key: "arp_mode",      type: "u8", def: 2 },  // ARP_TURING
+  { tag: 0x14, key: "arp_direction", type: "u8", def: 0 },
+  { tag: 0x15, key: "arp_subdiv",    type: "u8", def: 2 },
+  { tag: 0x16, key: "arp_octaves",   type: "u8", def: 1 },
+  { tag: 0x17, key: "arp_hold",      type: "u8", def: 1 },
+  { tag: 0x18, key: "arp_tm_length", type: "u8", def: 8 },
+  { tag: 0x19, key: "arp_tm_range",  type: "u8", def: 2 },
+  { tag: 0x1A, key: "arp_mb_length", type: "u8", def: 8 },
+  { tag: 0x1B, key: "arp_rt_topo",   type: "u8", def: 0 },
+  { tag: 0x1C, key: "arp_dr_div",    type: "u8", def: 4 },  // LFODIV_1BAR
+  { tag: 0x1D, key: "arp_dr_length", type: "u8", def: 8 },
+  { tag: 0x1E, key: "arp_dr_dest",   type: "u8", def: 1 },  // LFODEST_CUTOFF
+  { tag: 0x1F, key: "lfo_trig",      type: "u8", def: 0 },  // 0=FREE, 1=NOTE, 2=NOTE LEG, 3=FREE RST, 4=FREE LEG
+  { tag: 0x20, key: "arp_mb_nlen",   type: "u8", def: 0 },  // 0=SYNC, 1..64=NOTE LEN
+  { tag: 0x21, key: "fx_route",      type: "u8", def: 0 },  // 0=SERIES, 1=PARALLEL, 2=FX2 WET
+  { tag: 0x22, key: "lfo_sync",      type: "u8", def: 0 },  // 0=HZ, 1=SYNC (TRIANGLE/SQUARE)
+  { tag: 0x23, key: "lfo_sync_div",  type: "u8", def: 7 },  // LFOSYNC_4TH (1/4)
+  { tag: 0x24, key: "arp_pattern",   type: "u8", def: 0 },
+  { tag: 0x25, key: "lfo_mb_rate",   type: "u8", def: 0 },
+  { tag: 0x26, key: "arp_dr_rate",   type: "u8", def: 0 },
+  { tag: 0x27, key: "env_legato",    type: "u8", def: 0 },  // 0=OFF, 1=ON (Mono/Unison legato)
+
+  // f32 preset tags (0x40..0x77)
+  { tag: 0x40, key: "osc_k0",        type: "f32", def: 0.50 },
+  { tag: 0x41, key: "osc_k1",        type: "f32", def: 0.55 },
+  { tag: 0x42, key: "osc_k2",        type: "f32", def: 0.30 },
+  { tag: 0x43, key: "osc_k3",        type: "f32", def: 0.0 },
+  { tag: 0x44, key: "osc_aux_mix",   type: "f32", def: 0.0 },
+  { tag: 0x45, key: "env_a",         type: "f32", def: 0.01 },
+  { tag: 0x46, key: "env_d",         type: "f32", def: 0.30 },
+  { tag: 0x47, key: "env_s",         type: "f32", def: 0.0 },
+  { tag: 0x48, key: "env_r",         type: "f32", def: 0.25 },
+  { tag: 0x49, key: "env_shape",     type: "f32", def: 0.5 },
+  { tag: 0x4A, key: "portamento",    type: "f32", def: 0.0 },
+  { tag: 0x4B, key: "gate_rise",     type: "f32", def: 0.002 },
+  { tag: 0x4C, key: "gate_fall",     type: "f32", def: 0.35 },
+  { tag: 0x4D, key: "gate_hold",     type: "f32", def: 0.0 },
+  { tag: 0x4E, key: "gate_ring",     type: "f32", def: 0.55 },
+  { tag: 0x4F, key: "filter_cutoff", type: "f32", def: 18000.0 },
+  { tag: 0x50, key: "filter_reso",   type: "f32", def: 0.0 },
+  { tag: 0x51, key: "filter_env",    type: "f32", def: 0.0 },
+  { tag: 0x52, key: "filter_key",    type: "f32", def: 0.0 },
+  { tag: 0x53, key: "filter_drive",  type: "f32", def: 0.0 },
+  { tag: 0x54, key: "lfo_rate",      type: "f32", def: 2.0 },
+  { tag: 0x55, key: "lfo_depth",     type: "f32", def: 0.3 },
+  { tag: 0x56, key: "lfo_asr_a",     type: "f32", def: 0.1 },
+  { tag: 0x57, key: "lfo_asr_s",     type: "f32", def: 0.2 },
+  { tag: 0x58, key: "lfo_asr_r",     type: "f32", def: 0.3 },
+  { tag: 0x59, key: "lfo_asr_slope", type: "f32", def: 0.5 },
+  { tag: 0x5A, key: "lfo_tm_prob",   type: "f32", def: 0.2 },
+  { tag: 0x5B, key: "lfo_mb_djv",    type: "f32", def: 0.5 },
+  { tag: 0x5C, key: "fx_k0",         type: "f32", def: 0.30 },
+  { tag: 0x5D, key: "fx_k1",         type: "f32", def: 0.45 },
+  { tag: 0x5E, key: "fx_k2",         type: "f32", def: 0.70 },
+  { tag: 0x5F, key: "fx_k3",         type: "f32", def: 0.60 },
+  { tag: 0x60, key: "fx_mix",        type: "f32", def: 0.40 },
+  { tag: 0x61, key: "fx2_k0",        type: "f32", def: 0.5 },
+  { tag: 0x62, key: "fx2_k1",        type: "f32", def: 0.15 },
+  { tag: 0x63, key: "fx2_k2",        type: "f32", def: 0.35 },
+  { tag: 0x64, key: "fx2_k3",        type: "f32", def: 0.65 },
+  { tag: 0x65, key: "fx2_mix",       type: "f32", def: 0.3 },
+  { tag: 0x66, key: "arp_gate",      type: "f32", def: 0.6 },
+  { tag: 0x67, key: "arp_tm_accent", type: "f32", def: 0.5 },
+  { tag: 0x68, key: "arp_tm_legato", type: "f32", def: 0.0 },
+  { tag: 0x69, key: "arp_tm_prob",   type: "f32", def: 0.5 },
+  { tag: 0x6A, key: "arp_mb_gates",  type: "f32", def: 0.50 },
+  { tag: 0x6B, key: "arp_mb_djv",    type: "f32", def: 0.50 },
+  { tag: 0x6C, key: "arp_mb_spread", type: "f32", def: 0.50 },
+  { tag: 0x6D, key: "arp_mb_bias",   type: "f32", def: 0.50 },
+  { tag: 0x6E, key: "arp_rt_speed",  type: "f32", def: 0.3 },
+  { tag: 0x6F, key: "arp_rt_centre", type: "f32", def: 0.5 },
+  { tag: 0x70, key: "arp_rt_spread", type: "f32", def: 0.3 },
+  { tag: 0x71, key: "arp_rt_bend",   type: "f32", def: 0.2 },
+  { tag: 0x72, key: "arp_dr_djv",    type: "f32", def: 0.5 },
+  { tag: 0x73, key: "arp_dr_depth",  type: "f32", def: 0.3 },
+  { tag: 0x74, key: "lfo_mb_bias",   type: "f32", def: 0.5 },
+  { tag: 0x75, key: "lfo_fade",      type: "f32", def: 0.0 },
+  { tag: 0x76, key: "fx_width",      type: "f32", def: 0.5 },
+  { tag: 0x77, key: "fx2_width",     type: "f32", def: 0.5 },
+  { tag: 0x78, key: "arp_dr_bias",   type: "f32", def: 0.5 },
+];
+const SCHEMA_BY_TAG = new Map(SCHEMA.map(s => [s.tag, s]));
+
+function f32Bits(v) {
+  const b = new ArrayBuffer(4);
+  new DataView(b).setFloat32(0, v, true);
+  return new DataView(b).getUint32(0, true);
+}
+
+function defaultParams() {
+  const p = {};
+  for (const s of SCHEMA) p[s.key] = s.type === "f32" ? Math.fround(s.def) : s.def;
+  p.lfo_st_val = Array.from(DEFAULT_LFO_STEPS);
+  p.arp_tm_reg64 = Array.from(DEFAULT_TM_REG64);
+  return p;
+}
+
+function sanitizeName(s) {
+  return String(s || "").toUpperCase().replace(PRESET_ALPHA_RE, " ").trimEnd().slice(0, PRESET_NAME_MAX);
+}
+
+function encodeTlvFromParams(params) {
+  const def = defaultParams();
+  const out = [];
+  const fbuf = new ArrayBuffer(4);
+  const fdv = new DataView(fbuf);
+  for (const s of SCHEMA) {
+    const val = params[s.key] !== undefined ? params[s.key] : def[s.key];
+    if (s.type === "f32") {
+      if (f32Bits(val) === f32Bits(def[s.key])) continue;
+      fdv.setFloat32(0, val, true);
+      out.push(s.tag, fdv.getUint8(0), fdv.getUint8(1), fdv.getUint8(2), fdv.getUint8(3));
+    } else {
+      const b = s.type === "i8" ? (val & 0xFF) : (val & 0xFF);
+      const db = def[s.key] & 0xFF;
+      if (b === db) continue;
+      out.push(s.tag, b);
+    }
+  }
+  const steps = params.lfo_st_val || def.lfo_st_val;
+  if (steps.length === 16 && steps.some((v, i) => ((v << 24) >> 24) !== DEFAULT_LFO_STEPS[i])) {
+    out.push(0xC0, 16, ...steps.map(v => v & 0xFF));
+  }
+  const reg = params.arp_tm_reg64 || def.arp_tm_reg64;
+  if (reg.length === 8 && reg.some((v, i) => (v & 0xFF) !== DEFAULT_TM_REG64[i])) {
+    out.push(0xC1, 8, ...reg.map(v => v & 0xFF));
+  }
+  return new Uint8Array(out);
+}
+
+// Strip global-only tags (0x38..0x3F, 0xB8..0xBF, 0xF8) while preserving any unknown future preset tags verbatim!
+function stripGlobalTags(tlv) {
+  const out = [];
+  let pos = 0;
+  while (pos < tlv.length) {
+    const tag = tlv[pos++];
+    if (tag === 0x00 || tag === 0xFF) break;
+    if (tag < 0x40) {
+      if (pos + 1 > tlv.length) break;
+      const isGlobal = tag >= 0x38;
+      if (!isGlobal) out.push(tag, tlv[pos]);
+      pos += 1;
+    } else if (tag < 0xC0) {
+      if (pos + 4 > tlv.length) break;
+      const isGlobal = tag >= 0xB8;
+      if (!isGlobal) out.push(tag, tlv[pos], tlv[pos+1], tlv[pos+2], tlv[pos+3]);
+      pos += 4;
+    } else {
+      if (pos + 1 > tlv.length) break;
+      const blen = tlv[pos++];
+      if (pos + blen > tlv.length) break;
+      const isGlobal = tag >= 0xF8;
+      if (!isGlobal) {
+        out.push(tag, blen);
+        for (let i = 0; i < blen; i++) out.push(tlv[pos + i]);
+      }
+      pos += blen;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+function decodeTlv(tlv) {
+  const params = defaultParams();
+  const changed = new Set();
+  const unknown = [];
+  const dv = new DataView(tlv.buffer, tlv.byteOffset, tlv.byteLength);
+  let pos = 0;
+  while (pos < tlv.length) {
+    const tag = tlv[pos++];
+    if (tag === 0x00 || tag === 0xFF) break;
+    if (tag < 0x40) {
+      if (pos + 1 > tlv.length) break;
+      const s = SCHEMA_BY_TAG.get(tag);
+      if (s) {
+        params[s.key] = s.type === "i8" ? dv.getInt8(pos) : tlv[pos];
+        changed.add(s.key);
+      } else if (tag < 0x38) unknown.push(tag);
+      pos += 1;
+    } else if (tag < 0xC0) {
+      if (pos + 4 > tlv.length) break;
+      const s = SCHEMA_BY_TAG.get(tag);
+      if (s) {
+        params[s.key] = dv.getFloat32(pos, true);
+        changed.add(s.key);
+      } else if (tag < 0xB8) unknown.push(tag);
+      pos += 4;
+    } else {
+      if (pos + 1 > tlv.length) break;
+      const blen = tlv[pos++];
+      if (pos + blen > tlv.length) break;
+      if (tag === 0xC0 && blen === 16) {
+        params.lfo_st_val = Array.from({ length: 16 }, (_, i) => (tlv[pos + i] << 24) >> 24);
+        changed.add("lfo_st_val");
+      } else if (tag === 0xC1 && blen === 8) {
+        params.arp_tm_reg64 = Array.from(tlv.slice(pos, pos + 8));
+        changed.add("arp_tm_reg64");
+      } else if (tag < 0xF8) unknown.push(tag);
+      pos += blen;
+    }
+  }
+  return { params, changed, unknown };
+}
+
+// CRC-32 (IEEE, matching save_crc32 in preset.h)
+const CRC32_T = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+  CRC32_T[i] = c >>> 0;
+}
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) c = CRC32_T[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (~c) >>> 0;
+}
+
+// CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF) for compact CR1: share strings
+function crc16ccitt(bytes) {
+  let crc = 0xFFFF;
+  for (let i = 0; i < bytes.length; i++) {
+    crc ^= bytes[i] << 8;
+    for (let k = 0; k < 8; k++) crc = (crc & 0x8000) ? (((crc << 1) ^ 0x1021) & 0xFFFF) : ((crc << 1) & 0xFFFF);
+  }
+  return crc;
+}
+
+function toBase64Url(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function fromBase64Url(str) {
+  let s = str.replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+// CR1:<base64url(preset_tlv_without_globals + crc16_be)>
+function encodeCr1String(tlv) {
+  const clean = stripGlobalTags(tlv);
+  const buf = new Uint8Array(clean.length + 2);
+  buf.set(clean, 0);
+  const c = crc16ccitt(clean);
+  buf[clean.length] = (c >>> 8) & 0xFF;
+  buf[clean.length + 1] = c & 0xFF;
+  return "CR1:" + toBase64Url(buf);
+}
+
+function decodeCr1String(text) {
+  const s = String(text || "").replace(/\s+/g, "");
+  if (!s.startsWith("CR1:")) throw new Error("String must start with CR1:");
+  const raw = fromBase64Url(s.slice(4));
+  if (raw.length < 2 || raw.length > 994) throw new Error("Invalid CR1 payload length");
+  const payload = raw.slice(0, raw.length - 2);
+  const got = (raw[raw.length - 2] << 8) | raw[raw.length - 1];
+  const exp = crc16ccitt(payload);
+  if (got !== exp) throw new Error(`Checksum mismatch (got ${got.toString(16)}, expected ${exp.toString(16)})`);
+  return stripGlobalTags(payload);
+}
+
+// =========================================================================
+// WebMIDI 7-bit SysEx Transport (F0 7D 43 52 <cmd> <seq> <pack7(body)> F7)
+// =========================================================================
+function pack7(src) {
+  const out = [];
+  for (let si = 0; si < src.length; si += 7) {
+    const n = Math.min(7, src.length - si);
+    let hi = 0;
+    const chunk = [];
+    for (let k = 0; k < n; k++) {
+      const b = src[si + k];
+      if (b & 0x80) hi |= (1 << k);
+      chunk.push(b & 0x7F);
+    }
+    out.push(hi, ...chunk);
+  }
+  return out;
+}
+function unpack7(src) {
+  const out = [];
+  let si = 0;
+  while (si < src.length) {
+    const hi = src[si++];
+    const n = Math.min(7, src.length - si);
+    for (let k = 0; k < n; k++) {
+      let b = src[si + k] & 0x7F;
+      if (hi & (1 << k)) b |= 0x80;
+      out.push(b);
+    }
+    si += n;
+  }
+  return new Uint8Array(out);
+}
+function bytesToStr(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length && bytes[i] !== 0; i++) s += String.fromCharCode(bytes[i]);
+  return s;
+}
+function strToFixed16(s) {
+  const out = new Uint8Array(16);
+  const clean = sanitizeName(s);
+  for (let i = 0; i < clean.length && i < 14; i++) out[i] = clean.charCodeAt(i);
+  return out;
+}
+
+class CrescentMidi {
+  constructor() {
+    this.access = null;
+    this.input = null;
+    this.output = null;
+    this.portName = "";
+    this.seq = 1;
+    this.pending = new Map();
+    this.onPerfBatch = null;
+    this._onCrashFrame = null;
+    this._onMsg = this._onMsg.bind(this);
+  }
+  get connected() { return !!(this.input && this.output); }
+
+  _onMsg(ev) {
+    const d = ev.data;
+    if (!d || d.length < 6 || d[0] !== 0xF0 || d[d.length - 1] !== 0xF7) return;
+    // FM-1 platform crash log frames: F0 7D 4C 48 <ASCII text> F7
+    if (d[1] === 0x7D && d[2] === 0x4C && d[3] === 0x48) {
+      if (this._onCrashFrame) {
+        let s = "";
+        for (let i = 4; i < d.length - 1; i++) s += String.fromCharCode(d[i]);
+        this._onCrashFrame(s);
+      }
+      return;
+    }
+    if (d.length < 7 || d[1] !== 0x7D || d[2] !== 0x43 || d[3] !== 0x52) return;
+    const cmd = d[4], seq = d[5];
+    if ((cmd & 0x40) === 0) return; // ignore echoes
+    // Unsolicited batched live performance capture stream (cmd 0x5B, seq 0)
+    if (cmd === 0x5B && seq === 0) {
+      if (this.onPerfBatch) this.onPerfBatch(unpack7(d.slice(6, d.length - 1)));
+      return;
+    }
+    const key = ((cmd & 0x3F) << 8) | seq;
+    const p = this.pending.get(key);
+    if (p) {
+      this.pending.delete(key);
+      clearTimeout(p.timer);
+      p.resolve(unpack7(d.slice(6, d.length - 1)));
+    }
+  }
+
+  async readCrashes(timeoutMs = 3000) {
+    if (!this.connected) throw new Error("Not connected to FM-1");
+    return new Promise((resolve, reject) => {
+      const lines = [];
+      let endCount = null;
+      const done = () => {
+        clearTimeout(timer);
+        this._onCrashFrame = null;
+        resolve({ lines, endCount });
+      };
+      const timer = setTimeout(done, timeoutMs);
+      this._onCrashFrame = (txt) => {
+        if (txt.startsWith("end ")) {
+          endCount = parseInt(txt.slice(4), 10);
+          done();
+        } else {
+          lines.push(txt);
+        }
+      };
+      try {
+        this.output.send([0xF0, 0x7D, 0x4C, 0x48, 0xF7]);
+      } catch (e) {
+        clearTimeout(timer);
+        this._onCrashFrame = null;
+        reject(e);
+      }
+    });
+  }
+
+  async clearCrashes(timeoutMs = 3000) {
+    if (!this.connected) throw new Error("Not connected to FM-1");
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this._onCrashFrame = null;
+        reject(new Error("Timed out waiting for crash log clear reply"));
+      }, timeoutMs);
+      this._onCrashFrame = (txt) => {
+        if (txt === "cleared" || txt === "clear failed") {
+          clearTimeout(timer);
+          this._onCrashFrame = null;
+          resolve(txt);
+        }
+      };
+      try {
+        this.output.send([0xF0, 0x7D, 0x4C, 0x48, 0x43, 0x4C, 0x52, 0xF7]);
+      } catch (e) {
+        clearTimeout(timer);
+        this._onCrashFrame = null;
+        reject(e);
+      }
+    });
+  }
+
+  async sendCmd(cmd, body = new Uint8Array(0), timeoutMs = 2500) {
+    if (!this.connected) throw new Error("Not connected to FM-1");
+    const seq = this.seq;
+    this.seq = (this.seq % 126) + 1;
+    const frame = [0xF0, 0x7D, 0x43, 0x52, cmd & 0x3F, seq, ...pack7(body), 0xF7];
+    const key = ((cmd & 0x3F) << 8) | seq;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(key);
+        reject(new Error(`Timeout waiting for cmd 0x${cmd.toString(16)}`));
+      }, timeoutMs);
+      this.pending.set(key, { resolve, reject, timer });
+      try {
+        this.output.send(frame);
+      } catch (e) {
+        clearTimeout(timer);
+        this.pending.delete(key);
+        reject(e);
+      }
+    });
+  }
+
+  disconnect() {
+    if (this.input) this.input.removeEventListener("midimessage", this._onMsg);
+    for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error("Disconnected")); }
+    this.pending.clear();
+    this.input = null;
+    this.output = null;
+    this.portName = "";
+  }
+
+  async connect() {
+    if (!navigator.requestMIDIAccess) {
+      throw new Error("WebMIDI is not supported in this browser (use Chrome or Edge).");
+    }
+    this.disconnect();
+    this.access = await navigator.requestMIDIAccess({ sysex: true });
+    const inputs = [...this.access.inputs.values()].filter(p => p.state !== "disconnected");
+    const outputs = [...this.access.outputs.values()].filter(p => p.state !== "disconnected");
+    const bare = s => (s || "").replace(/\s+\d+$/, "");
+    const pairs = inputs.map(inp => {
+      const exact = outputs.find(o => o.name === inp.name);
+      const same = outputs.filter(o => bare(o.name) === bare(inp.name));
+      const out = exact || (same.length === 1 ? same[0] : (outputs.length === 1 ? outputs[0] : null));
+      return { name: inp.name || "USB MIDI", input: inp, output: out };
+    }).filter(p => p.output);
+
+    if (!pairs.length) throw new Error("No MIDI ports found. Plug in your Crescent FM-1 via USB.");
+
+    // Probe each pair with CMD 0x01 INFO
+    for (const pair of pairs) {
+      try {
+        await pair.input.open();
+        await pair.output.open();
+        this.input = pair.input;
+        this.output = pair.output;
+        this.input.addEventListener("midimessage", this._onMsg);
+        const info = await this.sendCmd(0x01, new Uint8Array(0), 700);
+        if (info.length >= 20 && info[1] === PRESET_COUNT) {
+          this.portName = pair.name;
+          return {
+            ver: info[0], count: info[1], activeSlot: info[2], dirty: info[3],
+            activeName: bytesToStr(info.slice(4, 20))
+          };
+        }
+      } catch (_) {
+        // try next port
+      }
+      this.disconnect();
+    }
+    throw new Error("No Crescent FM-1 with Preset System responded. Update firmware to latest first.");
+  }
+
+  async getInfo() {
+    const d = await this.sendCmd(0x01);
+    return { ver: d[0], count: d[1], activeSlot: d[2], dirty: d[3], activeName: bytesToStr(d.slice(4, 20)) };
+  }
+
+  async listAll() {
+    const slots = [];
+    for (let start = 0; start < PRESET_COUNT; start += 16) {
+      const d = await this.sendCmd(0x02, Uint8Array.from([start, 16]));
+      const cnt = d[1];
+      let pos = 2;
+      for (let i = 0; i < cnt; i++) {
+        const occ = d[pos++] !== 0;
+        const name = bytesToStr(d.slice(pos, pos + 15));
+        pos += 15;
+        slots.push({ idx: start + i, occupied: occ, name: occ ? name : "", tlv: null });
+      }
+    }
+    return slots;
+  }
+
+  async getSlot(idx) {
+    let total = 0, name = "", chunks = [], chunk = 0;
+    while (true) {
+      const d = await this.sendCmd(0x03, Uint8Array.from([idx & 0xFF, chunk]));
+      total = d[2] | (d[3] << 8);
+      let off = 4;
+      if (chunk === 0) {
+        name = bytesToStr(d.slice(4, 20));
+        off = 20;
+      }
+      const part = d.slice(off);
+      chunks.push(part);
+      const got = chunks.reduce((a, b) => a + b.length, 0);
+      if (got >= total || part.length === 0) break;
+      chunk++;
+    }
+    const tlv = new Uint8Array(total);
+    let pos = 0;
+    for (const c of chunks) {
+      const n = Math.min(c.length, total - pos);
+      tlv.set(c.subarray(0, n), pos);
+      pos += n;
+    }
+    return { idx, name, tlv };
+  }
+
+  async putSlot(idx, name, tlv, stripGlobals = true) {
+    const clean = stripGlobals ? stripGlobalTags(tlv) : tlv;
+    const begin = new Uint8Array(19);
+    begin[0] = idx & 0xFF;
+    begin[1] = clean.length & 0xFF;
+    begin[2] = (clean.length >>> 8) & 0xFF;
+    begin.set(strToFixed16(name), 3);
+    const r0 = await this.sendCmd(0x04, begin);
+    if (r0[0] !== 0) throw new Error("Device rejected PUT_BEGIN");
+    const CHUNK = 160;
+    for (let off = 0; off < clean.length; off += CHUNK) {
+      const slice = clean.subarray(off, Math.min(clean.length, off + CHUNK));
+      const body = new Uint8Array(2 + slice.length);
+      body[0] = off & 0xFF;
+      body[1] = (off >>> 8) & 0xFF;
+      body.set(slice, 2);
+      const rc = await this.sendCmd(0x05, body);
+      if (rc[0] !== 0) throw new Error("Device rejected PUT_CHUNK");
+    }
+    const c = crc32(clean);
+    const commit = Uint8Array.from([c & 0xFF, (c >>> 8) & 0xFF, (c >>> 16) & 0xFF, (c >>> 24) & 0xFF]);
+    const r2 = await this.sendCmd(0x06, commit, 4000);
+    if (r2[0] !== 0) throw new Error("Device rejected PUT_COMMIT (CRC/Flash error)");
+  }
+
+  async loadSlot(idx) {
+    const r = await this.sendCmd(0x07, Uint8Array.from([idx & 0xFF]));
+    if (r[0] !== 0) throw new Error("Failed to load slot");
+  }
+  async renameSlot(idx, name) {
+    const body = new Uint8Array(17);
+    body[0] = idx & 0xFF;
+    body.set(strToFixed16(name), 1);
+    const r = await this.sendCmd(0x08, body, 4000);
+    if (r[0] !== 0) throw new Error("Failed to rename slot");
+  }
+  async clearSlot(idx) {
+    const r = await this.sendCmd(0x09, Uint8Array.from([idx & 0xFF]), 4000);
+    if (r[0] !== 0) throw new Error("Failed to clear slot");
+  }
+
+  async capStart() {
+    const d = await this.sendCmd(0x0A, new Uint8Array(0), 2500);
+    if (d.length < 47) throw new Error("FM-1 firmware does not support Performance Capture yet — update firmware first.");
+    const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+    const buildId = dv.getUint32(1, true);
+    const flags = d[8];
+    const seeds = [];
+    for (let i = 0; i < 6; i++) seeds.push(dv.getUint32(22 + i * 4, true));
+    const hn = d[46];
+    const heldNotes = [];
+    for (let i = 0; i < hn && 47 + i < d.length; i++) heldNotes.push(dv.getInt8(47 + i));
+    return {
+      ver: d[0],
+      build_id: buildId,
+      build_id_hex: buildId.toString(16).toUpperCase().padStart(8, "0"),
+      screen: d[5],
+      octave: dv.getInt8(6),
+      glo_item: d[7],
+      fx_freeze: !!(flags & 0x01),
+      fx2_freeze: !!(flags & 0x02),
+      seq_running: !!(flags & 0x04),
+      seq_recording: !!(flags & 0x08),
+      seq_chord_hold: !!(flags & 0x10),
+      seq_hold_mode: (flags >> 4) & 3,
+      seq_mode: d[9],
+      seq_length: d[10],
+      seq_rate: d[11],
+      seq_edit_step: d[12],
+      seq_playhead: d[13],
+      master: dv.getUint16(14, true),
+      keys_mask: dv.getUint32(16, true),
+      btn_mask: dv.getUint16(20, true),
+      rng_seeds: seeds,
+      held_notes: heldNotes,
+    };
+  }
+
+  async capStop() {
+    const d = await this.sendCmd(0x0B, new Uint8Array(0), 2500);
+    if (d.length < 17) return { duration_ms: 0, events_sent: 0, events_dropped: 0, build_id: 0, peak_cpu: 0, c1_peak_cpu: null, c2_peak_cpu: null, xruns: null };
+    const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+    return {
+      duration_ms: dv.getUint32(0, true),
+      events_sent: dv.getUint32(4, true),
+      events_dropped: dv.getUint32(8, true),
+      build_id: dv.getUint32(12, true),
+      peak_cpu: d[16],
+      c1_peak_cpu: d.length >= 18 ? d[17] : null,
+      c2_peak_cpu: d.length >= 19 ? d[18] : null,
+      xruns: d.length >= 21 ? dv.getUint16(19, true) : null,
+    };
+  }
+
+  async capGetSeq() {
+    let total = 0, chunks = [], chunk = 0;
+    while (true) {
+      const d = await this.sendCmd(0x0C, Uint8Array.from([chunk]));
+      total = d[1] | (d[2] << 8);
+      const part = d.slice(3);
+      chunks.push(part);
+      const got = chunks.reduce((a, b) => a + b.length, 0);
+      if (got >= total || part.length === 0) break;
+      chunk++;
+    }
+    const raw = new Uint8Array(total);
+    let pos = 0;
+    for (const c of chunks) {
+      const n = Math.min(c.length, total - pos);
+      raw.set(c.subarray(0, n), pos);
+      pos += n;
+    }
+    const steps = [];
+    let p = 0;
+    while (p + 2 <= raw.length) {
+      const step = raw[p++];
+      const cnt = raw[p++];
+      if (p + cnt > raw.length) break;
+      const notes = [];
+      for (let i = 0; i < cnt; i++) notes.push((raw[p + i] << 24) >> 24);
+      steps.push({ step, notes });
+      p += cnt;
+    }
+    return steps;
+  }
+}
+
+// =========================================================================
+// App State & UI Controller
+// =========================================================================
+const midi = new CrescentMidi();
+const state = {
+  slots: Array.from({ length: PRESET_COUNT }, (_, i) => ({ idx: i, occupied: false, name: "", tlv: null })),
+  live: { name: "WORKING PATCH", tlv: new Uint8Array(0), dirty: false, activeSlot: 0 },
+  selected: 0, // -1 = LIVE WORKING PATCH, -2 = INIT PATCH, 0..63 = slot index
+  inspectTlv: new Uint8Array(0),
+  inspectTitle: "INIT PATCH",
+  busy: false,
+  dragIdx: null,
+};
+
+const perfCap = {
+  recording: false,
+  startedAtMs: 0,
+  accMs: 0,
+  timerId: null,
+  events: [],
+  counts: { keys: 0, btn: 0, enc: 0, master: 0, midi: 0 },
+  logLines: [],
+  initialTlv: null,
+  initialName: "",
+  initialCtx: null,
+  initialSeq: [],
+  lastCapture: null,
+  audioRec: null,
+  audioBlob: null,
+  audioUrl: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function setStatus(msg, kind = "", right = "") {
+  const bar = $("statusBar");
+  bar.className = "status-bar" + (kind ? " " + kind : "");
+  $("statusMsg").textContent = msg;
+  $("statusRight").textContent = right;
+}
+
+function fmt2(n) { return String(n).padStart(2, "0"); }
+function fmtPct(v) { return Math.round(v * 100) + "%"; }
+function fmtMs(v) { return v < 0.1 ? Math.round(v * 1000) + " ms" : v.toFixed(2) + " s"; }
+function fmtHz(v) { return v >= 1000 ? (v / 1000).toFixed(2) + " kHz" : Math.round(v) + " Hz"; }
+
+function fxSubName(algo, distType, pitch) {
+  if (algo === 0) return DIST_NAMES[distType] || String(distType);
+  if (algo === 9) return TAPE_MODES[distType] || String(distType);
+  if (algo === 10) return RM_MODES[distType] || String(distType);
+  if (algo === 11) return RINGS_MODELS[distType] || String(distType);
+  if (algo >= 1 && algo <= 5) {
+    const fine = [5, 12, 25, 50];
+    if (pitch >= 101 && pitch <= 104) return "+" + fine[pitch - 101] + "c";
+    if (pitch <= -101 && pitch >= -104) return "-" + fine[-pitch - 101] + "c";
+    return (pitch >= 0 ? "+" : "") + pitch + " st";
+  }
+  return "—";
+}
+
+function renderInspector(tlv, title) {
+  state.inspectTlv = tlv;
+  state.inspectTitle = title;
+  const { params: p, changed, unknown } = decodeTlv(tlv);
+  const row = (label, val, keys) => {
+    const ch = (Array.isArray(keys) ? keys : [keys]).some(k => changed.has(k));
+    return `<div class="param-row"><span class="param-k">${label}</span><span class="param-v${ch ? " changed" : ""}">${val}</span></div>`;
+  };
+  const oscExtra = p.osc_algo === 24
+    ? row("Sample", "#" + (p.sampler_inst + 1), "sampler_inst")
+    : (p.osc_algo === 25 ? row("Ringy Model", RINGS_MODELS[p.rings_model] || p.rings_model, "rings_model")
+                         : row("Aux Mix", fmtPct(p.osc_aux_mix), "osc_aux_mix"));
+  const envRows = p.env_mode === 1
+    ? row("Mode", "GATE (Vactrol)", "env_mode")
+      + row("Rise / Fall", `${fmtMs(p.gate_rise)} / ${fmtMs(p.gate_fall)}`, ["gate_rise","gate_fall"])
+      + row("Hold / Ring", `${fmtPct(p.gate_hold)} / ${fmtPct(p.gate_ring)}`, ["gate_hold","gate_ring"])
+    : row("Mode", "ADSR", "env_mode")
+      + row("A / D", `${fmtMs(p.env_a)} / ${fmtMs(p.env_d)}`, ["env_a","env_d"])
+      + row("S / R", `${fmtPct(p.env_s)} / ${fmtMs(p.env_r)}`, ["env_s","env_r"])
+      + row("Shape", fmtPct(p.env_shape), "env_shape");
+
+  const LFO_MODES = ["FREE", "NOTE", "NOTE LEG", "FREE RST", "FREE LEG"];
+  const fmtFade = (v) => Math.abs(v) <= 0.005 ? "OFF" : (v > 0 ? "+" : "-") + fmtMs(0.01 * Math.pow(2, Math.abs(v) * 8.643856));
+  const lfoExtra = p.lfo_shape <= 1
+    ? row("Rate / Mode", `${p.lfo_rate.toFixed(2)} Hz / ${LFO_MODES[p.lfo_trig] || "FREE"}`, ["lfo_rate","lfo_trig"])
+      + row("Fade", fmtFade(p.lfo_fade), "lfo_fade")
+    : (p.lfo_shape === 4
+      ? row("ASR A/S/R", `${fmtMs(p.lfo_asr_a)}/${fmtMs(p.lfo_asr_s)}/${fmtMs(p.lfo_asr_r)}`, ["lfo_asr_a","lfo_asr_s","lfo_asr_r"])
+        + row("Mode", LFO_MODES[p.lfo_trig] || "FREE", "lfo_trig")
+      : ((p.lfo_shape === 3 || p.lfo_shape === 2)
+        ? row("Rate / Len", `${LFO_DIVS[p.lfo_div] || p.lfo_div} / ${p.lfo_mb_length}`, ["lfo_div","lfo_mb_length"])
+          + row("DJV / Bias", `${fmtPct(p.lfo_mb_djv)} / ${fmtPct(p.lfo_mb_bias)}`, ["lfo_mb_djv","lfo_mb_bias"])
+        : row("Clock Div", LFO_DIVS[p.lfo_div] || p.lfo_div, "lfo_div")));
+
+  let arpRows = row("Mode", ARP_MODES[p.arp_mode] || p.arp_mode, "arp_mode");
+  if (p.arp_mode === 1) {
+    arpRows += row("Dir / Subdiv", `${ARP_DIRS[p.arp_direction]} / ${ARP_SUBDIVS[p.arp_subdiv]}`, ["arp_direction","arp_subdiv"])
+            + row("Oct / Gate", `${p.arp_octaves} / ${fmtPct(p.arp_gate)}`, ["arp_octaves","arp_gate"])
+            + row("Hold", p.arp_hold ? "ON" : "OFF", "arp_hold");
+  } else if (p.arp_mode === 2) {
+    arpRows += row("Len / Range", `${p.arp_tm_length} / ${p.arp_tm_range} oct`, ["arp_tm_length","arp_tm_range"])
+            + row("Prob / Acc", `${fmtPct(p.arp_tm_prob)} / ${fmtPct(p.arp_tm_accent)}`, ["arp_tm_prob","arp_tm_accent"])
+            + row("Legato", fmtPct(p.arp_tm_legato), "arp_tm_legato");
+  } else if (p.arp_mode === 3) {
+    arpRows += row("Tree", RT_TOPOS[p.arp_rt_topo] || p.arp_rt_topo, "arp_rt_topo")
+            + row("Spd / Ctr", `${fmtPct(p.arp_rt_speed)} / ${fmtPct(p.arp_rt_centre)}`, ["arp_rt_speed","arp_rt_centre"])
+            + row("Spr / Bnd", `${fmtPct(p.arp_rt_spread)} / ${fmtPct(p.arp_rt_bend)}`, ["arp_rt_spread","arp_rt_bend"]);
+  } else if (p.arp_mode === 4) {
+    arpRows += row("Len / Notes", `${p.arp_mb_length} / ${p.arp_mb_nlen ? p.arp_mb_nlen : "SYNC"}`, ["arp_mb_length","arp_mb_nlen"])
+            + row("Gates / DJV", `${fmtPct(p.arp_mb_gates)} / ${fmtPct(p.arp_mb_djv)}`, ["arp_mb_gates","arp_mb_djv"])
+            + row("Bias / Sprd", `${fmtPct(p.arp_mb_bias)} / ${fmtPct(p.arp_mb_spread)}`, ["arp_mb_bias","arp_mb_spread"]);
+  } else if (p.arp_mode === 5) {
+    arpRows += row("Rate / Len", `${LFO_DIVS[p.arp_dr_div]} / ${p.arp_dr_length}`, ["arp_dr_div","arp_dr_length"])
+            + row("Dest", LFO_DESTS[p.arp_dr_dest] || p.arp_dr_dest, "arp_dr_dest")
+            + row("DJV / Depth", `${fmtPct(p.arp_dr_djv)} / ${fmtPct(p.arp_dr_depth)}`, ["arp_dr_djv","arp_dr_depth"]);
+  }
+
+  $("paramGrid").innerHTML = `
+    <div class="param-group">
+      <h3>Oscillator (SEL)</h3>
+      ${row("Engine", OSC_NAMES[p.osc_algo] || ("#" + p.osc_algo), "osc_algo")}
+      ${row("K1 / K2", `${fmtPct(p.osc_k0)} / ${fmtPct(p.osc_k1)}`, ["osc_k0","osc_k1"])}
+      ${row("K3 / K4", `${fmtPct(p.osc_k2)} / ${fmtPct(p.osc_k3)}`, ["osc_k2","osc_k3"])}
+      ${oscExtra}
+      ${row("Voices", VOICE_MODES[p.voice_mode] || p.voice_mode, "voice_mode")}
+    </div>
+    <div class="param-group">
+      <h3>Envelope (ENV)</h3>
+      ${envRows}
+      ${row("Portamento", fmtPct(p.portamento), "portamento")}
+    </div>
+    <div class="param-group">
+      <h3>Filter (EDIT)</h3>
+      ${row("Type", FILTER_TYPES[p.filter_type] || p.filter_type, "filter_type")}
+      ${row("Cutoff", fmtHz(p.filter_cutoff), "filter_cutoff")}
+      ${row("Reso / Drive", `${fmtPct(p.filter_reso)} / ${fmtPct(p.filter_drive)}`, ["filter_reso","filter_drive"])}
+      ${row("Env / Keytrk", `${fmtPct(p.filter_env)} / ${fmtPct(p.filter_key)}`, ["filter_env","filter_key"])}
+    </div>
+    <div class="param-group">
+      <h3>LFO</h3>
+      ${row("Shape", LFO_SHAPES[p.lfo_shape] || p.lfo_shape, "lfo_shape")}
+      ${row("Dest", LFO_DESTS[p.lfo_dest] || p.lfo_dest, "lfo_dest")}
+      ${lfoExtra}
+      ${row("Depth", fmtPct(p.lfo_depth), "lfo_depth")}
+    </div>
+    <div class="param-group">
+      <h3>FX1 &amp; FX2</h3>
+      ${row("FX1", FX_NAMES[p.fx_algo] || p.fx_algo, "fx_algo")}
+      ${row("FX1 Mix / Sub", `${fmtPct(p.fx_mix)} / ${fxSubName(p.fx_algo, p.fx_dist_type, p.fx_pitch)}`, ["fx_mix","fx_dist_type","fx_pitch"])}
+      ${row("FX2 (HOME)", FX_NAMES[p.fx2_algo] || p.fx2_algo, "fx2_algo")}
+      ${row("FX2 Mix / Sub", `${fmtPct(p.fx2_mix)} / ${fxSubName(p.fx2_algo, p.fx2_dist_type, p.fx2_pitch)}`, ["fx2_mix","fx2_dist_type","fx2_pitch"])}
+    </div>
+    <div class="param-group">
+      <h3>Arpeggiator (ARP)</h3>
+      ${arpRows}
+    </div>
+  `;
+  const unkMsg = unknown.length ? ` · +${unknown.length} newer-FW tag(s) preserved` : "";
+  $("inspectorSub").textContent = `${title} · ${tlv.length} B TLV (${changed.size} non-default params)${unkMsg}`;
+}
+
+function renderSidebar() {
+  const q = $("searchBox").value.trim().toUpperCase();
+  const hideEmpty = $("hideEmpty").checked;
+  const used = state.slots.filter(s => s.occupied).length;
+  $("occCount").textContent = `${used} / ${PRESET_COUNT}`;
+  const list = $("slotList");
+  list.innerHTML = "";
+
+  // Special row: LIVE WORKING PATCH
+  const liveRow = document.createElement("div");
+  liveRow.className = "slot-row special" + (state.selected === -1 ? " selected" : "");
+  const liveTag = state.live.dirty ? `<span class="slot-tag dirty">MOD</span>` : `<span class="slot-tag">RAM</span>`;
+  const liveLabel = state.live.activeSlot ? `#${fmt2(state.live.activeSlot)} ${state.live.name || "WORKING"}` : "LIVE WORKING PATCH";
+  liveRow.innerHTML = `<span class="slot-num">LIVE</span><span class="slot-name">${liveLabel}</span>${liveTag}`;
+  liveRow.onclick = () => selectSlot(-1);
+  list.appendChild(liveRow);
+
+  // Special row: 00 INIT PATCH
+  const initRow = document.createElement("div");
+  initRow.className = "slot-row" + (state.selected === -2 ? " selected" : "");
+  initRow.innerHTML = `<span class="slot-num" style="color:var(--green)">00</span><span class="slot-name" style="color:var(--green)">INIT PATCH</span><span></span>`;
+  initRow.onclick = () => selectSlot(-2);
+  list.appendChild(initRow);
+
+  for (const s of state.slots) {
+    if (hideEmpty && !s.occupied) continue;
+    const numStr = fmt2(s.idx + 1);
+    if (q && !numStr.includes(q) && !s.name.toUpperCase().includes(q)) continue;
+    const row = document.createElement("div");
+    row.className = "slot-row" + (s.occupied ? "" : " empty") + (state.selected === s.idx ? " selected" : "");
+    row.draggable = midi.connected && s.occupied;
+    const isAct = state.live.activeSlot === (s.idx + 1);
+    row.innerHTML = `<span class="slot-num">${numStr}</span><span class="slot-name">${s.occupied ? s.name : "---"}</span>${isAct ? '<span class="slot-tag">ACTIVE</span>' : '<span></span>'}`;
+    row.onclick = () => selectSlot(s.idx);
+    row.ondragstart = (e) => {
+      state.dragIdx = s.idx;
+      e.dataTransfer.effectAllowed = "move";
+    };
+    row.ondragover = (e) => {
+      if (state.dragIdx === null || state.dragIdx === s.idx) return;
+      e.preventDefault();
+      row.classList.add("drag-over");
+    };
+    row.ondragleave = () => row.classList.remove("drag-over");
+    row.ondrop = async (e) => {
+      e.preventDefault();
+      row.classList.remove("drag-over");
+      const from = state.dragIdx;
+      state.dragIdx = null;
+      if (from !== null && from !== s.idx) await swapSlots(from, s.idx);
+    };
+    list.appendChild(row);
+  }
+}
+
+function updateControls() {
+  const conn = midi.connected;
+  const busy = state.busy;
+  $("connPill").className = "conn-pill" + (conn ? " connected" : "");
+  $("connText").textContent = conn
+    ? `${midi.portName}${state.live.activeSlot ? " · #" + fmt2(state.live.activeSlot) : ""}`
+    : "Offline (No FM-1)";
+  $("btnConnect").textContent = conn ? "Reconnect" : "Connect FM-1";
+  $("btnRefresh").disabled = !conn || busy;
+  $("btnLiveDiag").disabled = !conn || busy || perfCap.recording;
+  $("btnCrashes").disabled = !conn || busy || perfCap.recording;
+
+  const sel = state.selected;
+  const isSlot = sel >= 0 && sel < PRESET_COUNT;
+  const slot = isSlot ? state.slots[sel] : null;
+  const occ = isSlot && slot.occupied;
+
+  if (sel === -1) {
+    $("selBadge").textContent = "LIVE";
+    $("selHeading").textContent = "Live Working Patch (RAM)";
+    $("selMeta").textContent = conn ? (state.live.dirty ? "Modified in RAM" : "Matches last Quick-Save") : "Connect FM-1 to read live patch";
+    $("nameInput").value = state.live.name || "WORKING PATCH";
+    $("nameInput").disabled = true;
+    $("btnRename").disabled = true;
+    $("btnLoad").disabled = true;
+    $("btnStoreLive").disabled = true;
+    $("btnExportOne").disabled = !conn && state.live.tlv.length === 0;
+    $("btnClear").disabled = true;
+  } else if (sel === -2) {
+    $("selBadge").textContent = "00";
+    $("selHeading").textContent = "00 INIT PATCH";
+    $("selMeta").textContent = "Factory default synth + arp state";
+    $("nameInput").value = "INIT PATCH";
+    $("nameInput").disabled = true;
+    $("btnRename").disabled = true;
+    $("btnLoad").disabled = !conn || busy;
+    $("btnStoreLive").disabled = true;
+    $("btnExportOne").disabled = false;
+    $("btnClear").disabled = true;
+  } else {
+    $("selBadge").textContent = fmt2(sel + 1);
+    $("selHeading").textContent = occ ? `Slot ${fmt2(sel + 1)} — ${slot.name}` : `Slot ${fmt2(sel + 1)} (Empty)`;
+    $("selMeta").textContent = occ ? (slot.tlv ? `${slot.tlv.length} B TLV` : "Stored on FM-1") : "Empty slot — ready to store or import";
+    $("nameInput").value = occ ? slot.name : `PRESET ${fmt2(sel + 1)}`;
+    $("nameInput").disabled = !isSlot || busy;
+    $("btnRename").disabled = !conn || !occ || busy;
+    $("btnLoad").disabled = !conn || !occ || busy;
+    $("btnStoreLive").disabled = !conn || busy;
+    $("btnExportOne").disabled = !occ || !slot.tlv;
+    $("btnClear").disabled = !conn || !occ || busy;
+  }
+
+  $("btnAuditionCr1").disabled = !conn || busy || perfCap.recording;
+  $("btnStoreCr1").disabled = !isSlot || busy || perfCap.recording;
+
+  const rec = perfCap.recording;
+  const hasCap = !!perfCap.lastCapture;
+  $("btnRecHeader").disabled = (!conn && !rec) || busy;
+  $("btnRecHeader").classList.toggle("recording", rec);
+  $("btnRecHeader").lastElementChild.textContent = rec ? "Stop Rec" : "Rec Perf";
+  $("btnCapToggle").disabled = (!conn && !rec) || busy;
+  $("btnCapToggle").classList.toggle("recording", rec);
+  $("btnCapLabel").textContent = rec ? "Stop Capture" : "Record Performance";
+  if ($("btnLiveDiagCard")) $("btnLiveDiagCard").disabled = !conn || busy || rec;
+  $("chkCapAudio").disabled = rec;
+  $("selAudioDev").disabled = rec;
+  $("btnDownloadPerf").disabled = rec || !hasCap;
+  $("btnDownloadWav").disabled = rec || !perfCap.audioBlob;
+  $("btnCopyBugRep").disabled = rec || !hasCap;
+  $("btnAuditionPerfPatch").disabled = rec || !hasCap || !conn || busy;
+  if (typeof updateFactoryButtons === "function") updateFactoryButtons();
+}
+
+function updateCr1Box(tlv) {
+  const s = encodeCr1String(tlv);
+  $("cr1Box").value = s;
+  $("cr1Status").className = "cr1-status ok";
+  $("cr1Status").textContent = `${s.length} chars (${tlv.length} B TLV + 2 B CRC-16) — ready to copy & share.`;
+}
+
+async function selectSlot(sel) {
+  state.selected = sel;
+  renderSidebar();
+  updateControls();
+  if (sel === -2) {
+    const empty = new Uint8Array(0);
+    renderInspector(empty, "00 INIT PATCH");
+    updateCr1Box(empty);
+    return;
+  }
+  if (sel === -1) {
+    if (midi.connected) {
+      try {
+        state.busy = true; updateControls();
+        const res = await midi.getSlot(0xFF);
+        state.live.tlv = res.tlv;
+        state.live.name = res.name || "WORKING PATCH";
+        renderInspector(res.tlv, "LIVE WORKING PATCH");
+        updateCr1Box(res.tlv);
+      } catch (e) {
+        setStatus("Read live patch failed: " + e.message, "err");
+      } finally {
+        state.busy = false; updateControls();
+      }
+    } else {
+      renderInspector(state.live.tlv, "LIVE WORKING PATCH");
+      updateCr1Box(state.live.tlv);
+    }
+    return;
+  }
+  const slot = state.slots[sel];
+  if (slot.occupied) {
+    if (!slot.tlv && midi.connected) {
+      try {
+        state.busy = true; updateControls();
+        const res = await midi.getSlot(sel);
+        slot.tlv = res.tlv;
+        slot.name = res.name || slot.name;
+      } catch (e) {
+        setStatus(`Read slot ${fmt2(sel + 1)} failed: ${e.message}`, "err");
+      } finally {
+        state.busy = false;
+      }
+    }
+    if (slot.tlv) {
+      renderInspector(slot.tlv, `${fmt2(sel + 1)} ${slot.name}`);
+      updateCr1Box(slot.tlv);
+    }
+  } else {
+    renderInspector(new Uint8Array(0), `Slot ${fmt2(sel + 1)} (Empty)`);
+  }
+  renderSidebar();
+  updateControls();
+}
+
+async function refreshAll() {
+  if (!midi.connected) return;
+  try {
+    state.busy = true; updateControls();
+    setStatus("Syncing 64-slot preset bank from Crescent FM-1...", "busy");
+    const info = await midi.getInfo();
+    state.live.activeSlot = info.activeSlot;
+    state.live.dirty = !!info.dirty;
+    state.live.name = info.activeName || "WORKING PATCH";
+    const list = await midi.listAll();
+    state.slots = list;
+    const live = await midi.getSlot(0xFF);
+    state.live.tlv = live.tlv;
+    const used = list.filter(s => s.occupied).length;
+    setStatus(`Connected to ${midi.portName}. ${used} / 64 presets stored.`, "ok");
+  } catch (e) {
+    setStatus("Sync error: " + e.message, "err");
+  } finally {
+    state.busy = false;
+    await selectSlot(state.selected);
+  }
+}
+
+async function swapSlots(a, b) {
+  if (!midi.connected) {
+    const tmp = state.slots[a];
+    state.slots[a] = { ...state.slots[b], idx: a };
+    state.slots[b] = { ...tmp, idx: b };
+    renderSidebar();
+    return;
+  }
+  try {
+    state.busy = true; updateControls();
+    setStatus(`Swapping slot ${fmt2(a + 1)} and slot ${fmt2(b + 1)}...`, "busy");
+    const sa = state.slots[a].occupied ? await midi.getSlot(a) : null;
+    const sb = state.slots[b].occupied ? await midi.getSlot(b) : null;
+    if (sa) await midi.putSlot(b, sa.name, sa.tlv); else await midi.clearSlot(b);
+    if (sb) await midi.putSlot(a, sb.name, sb.tlv); else await midi.clearSlot(a);
+    setStatus(`Swapped slot ${fmt2(a + 1)} <-> slot ${fmt2(b + 1)}.`, "ok");
+    state.selected = b;
+    await refreshAll();
+  } catch (e) {
+    setStatus("Swap failed: " + e.message, "err");
+    state.busy = false; updateControls();
+  }
+}
+
+// Button Handlers
+$("btnConnect").onclick = async () => {
+  try {
+    setStatus("Searching WebMIDI ports for Crescent FM-1...", "busy");
+    await midi.connect();
+    await refreshAll();
+  } catch (e) {
+    setStatus(e.message, "err");
+    updateControls();
+  }
+};
+$("btnRefresh").onclick = refreshAll;
+$("searchBox").oninput = renderSidebar;
+$("hideEmpty").onchange = renderSidebar;
+
+$("btnLoad").onclick = async () => {
+  if (!midi.connected) return;
+  try {
+    state.busy = true; updateControls();
+    const target = state.selected === -2 ? 0xFE : state.selected;
+    await midi.loadSlot(target);
+    const info = await midi.getInfo();
+    state.live.activeSlot = info.activeSlot;
+    state.live.dirty = !!info.dirty;
+    state.live.name = info.activeName;
+    setStatus(target === 0xFE ? "Loaded 00 INIT PATCH on FM-1." : `Loaded slot ${fmt2(target + 1)} (${state.slots[target].name}) on FM-1.`, "ok");
+  } catch (e) {
+    setStatus("Load failed: " + e.message, "err");
+  } finally {
+    state.busy = false; renderSidebar(); updateControls();
+  }
+};
+
+$("btnStoreLive").onclick = async () => {
+  if (!midi.connected || state.selected < 0) return;
+  const idx = state.selected;
+  const name = sanitizeName($("nameInput").value) || `PRESET ${fmt2(idx + 1)}`;
+  try {
+    state.busy = true; updateControls();
+    setStatus(`Storing live FM-1 patch into slot ${fmt2(idx + 1)}...`, "busy");
+    const live = await midi.getSlot(0xFF);
+    await midi.putSlot(idx, name, live.tlv);
+    state.slots[idx] = { idx, occupied: true, name, tlv: live.tlv };
+    setStatus(`Stored "${name}" into slot ${fmt2(idx + 1)}.`, "ok");
+    renderInspector(live.tlv, `${fmt2(idx + 1)} ${name}`);
+    updateCr1Box(live.tlv);
+  } catch (e) {
+    setStatus("Store failed: " + e.message, "err");
+  } finally {
+    state.busy = false; renderSidebar(); updateControls();
+  }
+};
+
+$("btnRename").onclick = async () => {
+  if (!midi.connected || state.selected < 0) return;
+  const idx = state.selected;
+  const name = sanitizeName($("nameInput").value) || `PRESET ${fmt2(idx + 1)}`;
+  try {
+    state.busy = true; updateControls();
+    await midi.renameSlot(idx, name);
+    state.slots[idx].name = name;
+    if (state.live.activeSlot === idx + 1) state.live.name = name;
+    setStatus(`Renamed slot ${fmt2(idx + 1)} to "${name}".`, "ok");
+  } catch (e) {
+    setStatus("Rename failed: " + e.message, "err");
+  } finally {
+    state.busy = false; renderSidebar(); updateControls();
+  }
+};
+
+$("btnClear").onclick = async () => {
+  if (!midi.connected || state.selected < 0) return;
+  const idx = state.selected;
+  if (!confirm(`Clear slot ${fmt2(idx + 1)} ("${state.slots[idx].name}")?`)) return;
+  try {
+    state.busy = true; updateControls();
+    await midi.clearSlot(idx);
+    state.slots[idx] = { idx, occupied: false, name: "", tlv: null };
+    if (state.live.activeSlot === idx + 1) { state.live.activeSlot = 0; state.live.name = ""; }
+    setStatus(`Cleared slot ${fmt2(idx + 1)}.`, "ok");
+    renderInspector(new Uint8Array(0), `Slot ${fmt2(idx + 1)} (Empty)`);
+  } catch (e) {
+    setStatus("Clear failed: " + e.message, "err");
+  } finally {
+    state.busy = false; renderSidebar(); updateControls();
+  }
+};
+
+// CR1 String Actions
+$("btnCopyCr1").onclick = async () => {
+  const txt = $("cr1Box").value.trim();
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    $("cr1Status").className = "cr1-status ok";
+    $("cr1Status").textContent = `Copied ${txt.length}-char CR1 string to clipboard!`;
+  } catch (_) {
+    $("cr1Box").select();
+    document.execCommand("copy");
+    $("cr1Status").className = "cr1-status ok";
+    $("cr1Status").textContent = "Copied CR1 string to clipboard.";
+  }
+};
+
+$("btnPasteCr1").onclick = async () => {
+  try {
+    const txt = await navigator.clipboard.readText();
+    $("cr1Box").value = txt.trim();
+    $("btnDecodeCr1").click();
+  } catch (e) {
+    $("cr1Status").className = "cr1-status err";
+    $("cr1Status").textContent = "Clipboard read blocked — paste directly into the box above and click Decode.";
+  }
+};
+
+$("btnDecodeCr1").onclick = () => {
+  try {
+    const tlv = decodeCr1String($("cr1Box").value);
+    renderInspector(tlv, "PASTED CR1 PRESET");
+    $("cr1Status").className = "cr1-status ok";
+    $("cr1Status").textContent = `Valid CR1 string! Decoded ${tlv.length} B TLV (CRC-16 OK).`;
+    setStatus("Decoded CR1 preset string. Audition live or store to a slot.", "ok");
+  } catch (e) {
+    $("cr1Status").className = "cr1-status err";
+    $("cr1Status").textContent = "Invalid CR1 string: " + e.message;
+  }
+};
+
+$("btnAuditionCr1").onclick = async () => {
+  if (!midi.connected) return;
+  try {
+    const tlv = decodeCr1String($("cr1Box").value);
+    state.busy = true; updateControls();
+    await midi.putSlot(0xFF, "WEB AUDITION", tlv);
+    state.live.tlv = tlv;
+    state.live.dirty = true;
+    state.live.activeSlot = 0;
+    renderInspector(tlv, "LIVE AUDITION (CR1)");
+    setStatus("Auditioning CR1 preset live on FM-1 (RAM only — nothing overwritten).", "ok");
+  } catch (e) {
+    setStatus("Audition failed: " + e.message, "err");
+  } finally {
+    state.busy = false; renderSidebar(); updateControls();
+  }
+};
+
+$("btnStoreCr1").onclick = async () => {
+  if (state.selected < 0) return;
+  const idx = state.selected;
+  try {
+    const tlv = decodeCr1String($("cr1Box").value);
+    const name = sanitizeName($("nameInput").value) || `PRESET ${fmt2(idx + 1)}`;
+    if (midi.connected) {
+      state.busy = true; updateControls();
+      await midi.putSlot(idx, name, tlv);
+    }
+    state.slots[idx] = { idx, occupied: true, name, tlv };
+    renderInspector(tlv, `${fmt2(idx + 1)} ${name}`);
+    setStatus(`Stored CR1 preset into slot ${fmt2(idx + 1)} ("${name}")${midi.connected ? " on FM-1" : " (offline staging)"}.`, "ok");
+  } catch (e) {
+    setStatus("Store CR1 failed: " + e.message, "err");
+  } finally {
+    state.busy = false; renderSidebar(); updateControls();
+  }
+};
+
+// JSON Export / Import (Single Preset & Full 64-Slot Bank)
+function downloadJson(filename, obj) {
+  const blob = new Blob([JSON.stringify(obj, null, 2) + "\n"], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+$("btnExportOne").onclick = () => {
+  let name = "PRESET", tlv = state.inspectTlv;
+  if (state.selected >= 0 && state.slots[state.selected].occupied) {
+    name = state.slots[state.selected].name;
+    tlv = state.slots[state.selected].tlv || tlv;
+  } else if (state.selected === -1) {
+    name = state.live.name || "WORKING";
+    tlv = state.live.tlv;
+  } else if (state.selected === -2) {
+    name = "INIT PATCH";
+    tlv = new Uint8Array(0);
+  }
+  const obj = {
+    format: "crescent-preset",
+    version: 1,
+    name,
+    cr1: encodeCr1String(tlv),
+    tlv_b64: toBase64Url(stripGlobalTags(tlv)),
+    params: decodeTlv(tlv).params,
+  };
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "preset";
+  downloadJson(`${slug}.crescent.json`, obj);
+  setStatus(`Exported "${name}" (.crescent.json).`, "ok");
+};
+
+$("btnImportOne").onclick = () => $("fileImportOne").click();
+$("fileImportOne").onchange = async (ev) => {
+  const f = ev.target.files[0];
+  ev.target.value = "";
+  if (!f) return;
+  try {
+    const obj = JSON.parse(await f.text());
+    let tlv;
+    if (obj.cr1) tlv = decodeCr1String(obj.cr1);
+    else if (obj.tlv_b64) tlv = stripGlobalTags(fromBase64Url(obj.tlv_b64));
+    else if (obj.params) tlv = encodeTlvFromParams(obj.params);
+    else throw new Error("Unrecognized preset JSON");
+    const name = sanitizeName(obj.name || f.name.replace(/\.crescent\.json$|\.json$/i, "")) || "IMPORTED";
+    const idx = state.selected >= 0 ? state.selected : 0;
+    state.selected = idx;
+    if (midi.connected) {
+      state.busy = true; updateControls();
+      await midi.putSlot(idx, name, tlv);
+    }
+    state.slots[idx] = { idx, occupied: true, name, tlv };
+    renderInspector(tlv, `${fmt2(idx + 1)} ${name}`);
+    updateCr1Box(tlv);
+    setStatus(`Imported "${name}" into slot ${fmt2(idx + 1)}.`, "ok");
+  } catch (e) {
+    setStatus("Import failed: " + e.message, "err");
+  } finally {
+    state.busy = false; renderSidebar(); updateControls();
+  }
+};
+
+$("btnExportBank").onclick = async () => {
+  try {
+    state.busy = true; updateControls();
+    const out = [];
+    for (let i = 0; i < PRESET_COUNT; i++) {
+      const s = state.slots[i];
+      if (!s.occupied) continue;
+      let tlv = s.tlv;
+      if (!tlv && midi.connected) {
+        setStatus(`Reading slot ${fmt2(i + 1)} for bank backup...`, "busy");
+        const res = await midi.getSlot(i);
+        tlv = res.tlv;
+        s.tlv = tlv;
+      }
+      if (tlv) {
+        out.push({ slot: i + 1, name: s.name, cr1: encodeCr1String(tlv), tlv_b64: toBase64Url(stripGlobalTags(tlv)) });
+      }
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadJson(`crescent-bank-${stamp}.crescentbank.json`, {
+      format: "crescent-bank",
+      version: 1,
+      exported_at: new Date().toISOString(),
+      presets: out,
+    });
+    setStatus(`Backed up ${out.length} preset(s) to crescent-bank-${stamp}.crescentbank.json.`, "ok");
+  } catch (e) {
+    setStatus("Bank backup failed: " + e.message, "err");
+  } finally {
+    state.busy = false; updateControls();
+  }
+};
+
+$("btnImportBank").onclick = () => $("fileImportBank").click();
+$("fileImportBank").onchange = async (ev) => {
+  const f = ev.target.files[0];
+  ev.target.value = "";
+  if (!f) return;
+  try {
+    const obj = JSON.parse(await f.text());
+    if (!Array.isArray(obj.presets)) throw new Error("Not a valid crescent-bank JSON file");
+    if (midi.connected && !confirm(`Restore ${obj.presets.length} preset(s) from "${f.name}" onto your Crescent FM-1?`)) return;
+    state.busy = true; updateControls();
+    let count = 0;
+    for (const item of obj.presets) {
+      const idx = (Number(item.slot) || 1) - 1;
+      if (idx < 0 || idx >= PRESET_COUNT) continue;
+      const tlv = item.cr1 ? decodeCr1String(item.cr1) : stripGlobalTags(fromBase64Url(item.tlv_b64));
+      const name = sanitizeName(item.name) || `PRESET ${fmt2(idx + 1)}`;
+      if (midi.connected) {
+        setStatus(`Writing slot ${fmt2(idx + 1)} (${count + 1}/${obj.presets.length})...`, "busy");
+        await midi.putSlot(idx, name, tlv);
+      }
+      state.slots[idx] = { idx, occupied: true, name, tlv };
+      count++;
+    }
+    setStatus(`Restored ${count} preset(s)${midi.connected ? " to FM-1" : " (offline staging)"}.`, "ok");
+    if (midi.connected) await refreshAll();
+    else { renderSidebar(); await selectSlot(state.selected); }
+  } catch (e) {
+    setStatus("Restore bank failed: " + e.message, "err");
+  } finally {
+    state.busy = false; renderSidebar(); updateControls();
+  }
+};
+
+// =========================================================================
+// Performance Capture (Live SysEx Stream + Optional FM-1 USB Audio WAV)
+// =========================================================================
+const CAP_BTN_NAMES = ["FX","SEL","ENV","LFO","EDIT","GLO","HOME","SAVE","ARP","SEQ","PLAY","REC","OCT-","OCT+"];
+const CAP_ENC_NAMES = ["SELECT","ALGO","PRESET","K1","K2","K3","K4"];
+const CAP_SCREEN_NAMES = ["HOME","SEQ","ARP","SEL","ENV","EDIT","LFO","FX","GLO","PRESET"];
+const NOTE_NAMES = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+
+function toBase64Std(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+function fromBase64Std(str) {
+  const bin = atob(str);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function midiNoteName(n) {
+  return NOTE_NAMES[((n % 12) + 12) % 12] + (Math.floor(n / 12) - 1);
+}
+function fmtClock(ms) {
+  const s = Math.max(0, ms) / 1000;
+  const m = Math.floor(s / 60);
+  const r = (s - m * 60).toFixed(1).padStart(4, "0");
+  return `${fmt2(m)}:${r}`;
+}
+function fmtKeyMask(mask, oct = 0) {
+  const out = [];
+  for (let k = 0; k < 27; k++) {
+    if ((mask >>> k) & 1) out.push(midiNoteName(53 + k + oct * 12));
+  }
+  return out.length ? out.join(" ") : "(release all)";
+}
+function fmtBtnMask(mask) {
+  const out = [];
+  for (let b = 0; b < CAP_BTN_NAMES.length; b++) {
+    if ((mask >>> b) & 1) out.push(CAP_BTN_NAMES[b]);
+  }
+  return out.length ? out.join("+") : "(release)";
+}
+function fmtPerfEvent(ev, oct = 0) {
+  const ts = ((ev.t || 0) / 1000).toFixed(2).padStart(6, " ") + "s";
+  if (ev.type === "keys") return `${ts}  KEYS   ${fmtKeyMask(ev.mask, oct)}`;
+  if (ev.type === "btn") return `${ts}  BTN    ${fmtBtnMask(ev.mask)}`;
+  if (ev.type === "enc") {
+    const nm = CAP_ENC_NAMES[ev.role] || ("E" + ev.role);
+    return `${ts}  ENC    ${nm} ${ev.delta > 0 ? "+" + ev.delta : ev.delta}`;
+  }
+  if (ev.type === "master") return `${ts}  MSTR   ${Math.round((ev.val / 4096) * 100)}%`;
+  if (ev.type === "midi") {
+    const hi = ev.st & 0xF0;
+    if (hi === 0x90 && ev.d2 > 0) return `${ts}  MIDI   NoteOn  ${midiNoteName(ev.d1)} vel=${ev.d2}`;
+    if (hi === 0x80 || (hi === 0x90 && ev.d2 === 0)) return `${ts}  MIDI   NoteOff ${midiNoteName(ev.d1)}`;
+    if (hi === 0xB0) return `${ts}  MIDI   CC${ev.d1} = ${ev.d2}`;
+    if (hi === 0xC0) return `${ts}  MIDI   ProgChg ${ev.d1}`;
+    if (ev.st === 0xFA) return `${ts}  MIDI   START`;
+    if (ev.st === 0xFC) return `${ts}  MIDI   STOP`;
+    return `${ts}  MIDI   ${ev.st.toString(16).toUpperCase()} ${ev.d1} ${ev.d2}`;
+  }
+  return `${ts}  ${ev.type}`;
+}
+
+function encodeStereoWav(leftChunks, rightChunks, sampleRate) {
+  const total = leftChunks.reduce((a, b) => a + b.length, 0);
+  const buf = new ArrayBuffer(44 + total * 4);
+  const dv = new DataView(buf);
+  const ws = (off, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i)); };
+  ws(0, "RIFF");
+  dv.setUint32(4, 36 + total * 4, true);
+  ws(8, "WAVE");
+  ws(12, "fmt ");
+  dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true); // PCM
+  dv.setUint16(22, 2, true); // stereo
+  dv.setUint32(24, sampleRate, true);
+  dv.setUint32(28, sampleRate * 4, true);
+  dv.setUint16(32, 4, true);
+  dv.setUint16(34, 16, true);
+  ws(36, "data");
+  dv.setUint32(40, total * 4, true);
+  let off = 44;
+  for (let c = 0; c < leftChunks.length; c++) {
+    const L = leftChunks[c], R = rightChunks[c];
+    for (let i = 0; i < L.length; i++) {
+      const sl = Math.max(-1, Math.min(1, L[i]));
+      const sr = Math.max(-1, Math.min(1, R[i]));
+      dv.setInt16(off, sl < 0 ? sl * 0x8000 : sl * 0x7FFF, true);
+      dv.setInt16(off + 2, sr < 0 ? sr * 0x8000 : sr * 0x7FFF, true);
+      off += 4;
+    }
+  }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+class UsbAudioRecorder {
+  constructor(onLevel) {
+    this.onLevel = onLevel;
+    this.stream = null;
+    this.ctx = null;
+    this.src = null;
+    this.proc = null;
+    this.gain = null;
+    this.left = [];
+    this.right = [];
+    this.sampleRate = 44100;
+    this.armed = false;
+  }
+  async start(deviceId) {
+    const rawBase = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    };
+    const attempts = [];
+    if (deviceId) {
+      attempts.push({ audio: { ...rawBase, deviceId: { exact: deviceId }, channelCount: { ideal: 2 }, sampleRate: { ideal: 44100 } } });
+      attempts.push({ audio: { ...rawBase, deviceId: { ideal: deviceId } } });
+    }
+    attempts.push({ audio: { ...rawBase, channelCount: { ideal: 2 }, sampleRate: { ideal: 44100 } } });
+    attempts.push({ audio: rawBase });
+    attempts.push({ audio: true });
+
+    let lastErr = null;
+    for (const c of attempts) {
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia(c);
+        break;
+      } catch (e) {
+        lastErr = e;
+        if (e && (e.name === "NotAllowedError" || e.name === "PermissionDeniedError" || e.name === "SecurityError")) {
+          throw e;
+        }
+      }
+    }
+    if (!this.stream) throw lastErr || new Error("Could not open audio input");
+
+    const AC = window.AudioContext || window.webkitAudioContext;
+    try {
+      this.ctx = new AC({ sampleRate: 44100 });
+    } catch (_) {
+      this.ctx = new AC();
+    }
+    if (this.ctx.state === "suspended") {
+      try { await this.ctx.resume(); } catch (_) {}
+    }
+    this.sampleRate = this.ctx.sampleRate;
+    this.src = this.ctx.createMediaStreamSource(this.stream);
+    this.proc = this.ctx.createScriptProcessor(4096, 2, 2);
+    this.gain = this.ctx.createGain();
+    this.gain.gain.value = 0; // silent monitor so browser doesn't double-echo FM-1 audio
+    this.left = [];
+    this.right = [];
+    this.armed = false;
+    this.proc.onaudioprocess = (e) => {
+      const ch0 = e.inputBuffer.getChannelData(0);
+      const ch1 = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : ch0;
+      if (this.armed) {
+        this.left.push(new Float32Array(ch0));
+        this.right.push(new Float32Array(ch1));
+      }
+      if (this.onLevel) {
+        let pk = 0;
+        for (let i = 0; i < ch0.length; i += 8) {
+          const v = Math.max(Math.abs(ch0[i]), Math.abs(ch1[i]));
+          if (v > pk) pk = v;
+        }
+        this.onLevel(pk);
+      }
+    };
+    this.src.connect(this.proc);
+    this.proc.connect(this.gain);
+    this.gain.connect(this.ctx.destination);
+  }
+  arm() {
+    this.left = [];
+    this.right = [];
+    this.armed = true;
+  }
+  async stop() {
+    this.armed = false;
+    if (this.proc) { this.proc.onaudioprocess = null; this.proc.disconnect(); }
+    if (this.src) this.src.disconnect();
+    if (this.gain) this.gain.disconnect();
+    if (this.stream) this.stream.getTracks().forEach(t => t.stop());
+    if (this.ctx) { try { await this.ctx.close(); } catch (_) {} }
+    if (this.onLevel) this.onLevel(0);
+    return encodeStereoWav(this.left, this.right, this.sampleRate);
+  }
+}
+
+let audioPermUnlocked = false;
+
+function setPerfAudioNote(msg, isErr = false) {
+  const el = $("perfAudioNote");
+  if (!el) return;
+  if (!msg) {
+    el.style.display = "none";
+    el.textContent = "";
+    el.classList.remove("err");
+    return;
+  }
+  el.textContent = msg;
+  el.classList.toggle("err", !!isErr);
+  el.style.display = "";
+}
+
+function describeAudioError(e) {
+  const name = (e && e.name) ? e.name : "Error";
+  const detail = (e && e.message) ? `: ${e.message}` : "";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+    return `Microphone / USB audio permission blocked (${name}). Allow Microphone access in your browser's site settings (lock/tune icon in the address bar) and OS privacy settings, then tick again.`;
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return `No audio input device detected (${name}). Plug in Crescent FM-1 over USB (or connect a mic/interface) and try again.`;
+  }
+  if (name === "NotReadableError" || name === "TrackStartError" || name === "AbortError") {
+    return `Default audio input could not be opened (${name}${detail}) — it may be busy in another app or need a different device selected below.`;
+  }
+  return `Audio input error (${name}${detail}).`;
+}
+
+async function fillAudioDeviceSelect() {
+  const sel = $("selAudioDev");
+  const prevVal = sel.value;
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audioinput");
+  sel.innerHTML = "";
+  let pickId = "";
+  let hasPrev = false;
+  for (let i = 0; i < devs.length; i++) {
+    const d = devs[i];
+    const opt = document.createElement("option");
+    opt.value = d.deviceId;
+    opt.textContent = d.label || `Audio Input ${i + 1}${d.deviceId ? ` (${d.deviceId.slice(0, 6)})` : ""}`;
+    if (d.deviceId && d.deviceId === prevVal) hasPrev = true;
+    if (/crescent|fm-1|fm1/i.test(opt.textContent)) pickId = d.deviceId;
+    sel.appendChild(opt);
+  }
+  if (pickId && !hasPrev) sel.value = pickId;
+  else if (hasPrev) sel.value = prevVal;
+  return devs;
+}
+
+async function populateAudioDevices(requestPermission = true) {
+  const sel = $("selAudioDev");
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    const msg = window.isSecureContext
+      ? "This browser does not support Web Audio input recording (navigator.mediaDevices.getUserMedia unavailable)."
+      : "USB Audio recording requires HTTPS (or localhost). Open the Preset Manager over HTTPS to record audio.";
+    setPerfAudioNote(msg, true);
+    setStatus(msg, "err");
+    $("chkCapAudio").checked = false;
+    sel.style.display = "none";
+    return;
+  }
+
+  let probeErr = null;
+  if (requestPermission && !audioPermUnlocked) {
+    // Request permission immediately inside the click gesture using raw (non-APM) audio first so
+    // UAC1 44.1 kHz stereo interfaces like CRESCENT FM-1 don't trip WebRTC echo-cancellation errors.
+    const probeAttempts = [
+      { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } },
+      { audio: true },
+    ];
+    let tmp = null;
+    for (const c of probeAttempts) {
+      try {
+        tmp = await navigator.mediaDevices.getUserMedia(c);
+        probeErr = null;
+        break;
+      } catch (e) {
+        probeErr = e;
+        if (e && (e.name === "NotAllowedError" || e.name === "PermissionDeniedError" || e.name === "SecurityError")) {
+          break;
+        }
+      }
+    }
+    if (tmp) {
+      tmp.getTracks().forEach(t => t.stop());
+      audioPermUnlocked = true;
+    }
+  }
+
+  // Always enumerate devices (even if the default input threw NotReadableError/AbortError)
+  let devs = [];
+  try {
+    if (navigator.mediaDevices.enumerateDevices) {
+      devs = await fillAudioDeviceSelect();
+    }
+  } catch (e) {
+    if (!probeErr) probeErr = e;
+  }
+
+  if (probeErr) {
+    const msg = describeAudioError(probeErr);
+    setPerfAudioNote(msg, true);
+    setStatus(msg, "err");
+    // Only uncheck on hard permission/not-found failures; on NotReadableError keep checked if devices exist so user can pick CRESCENT FM-1
+    const recoverable = (probeErr.name === "NotReadableError" || probeErr.name === "TrackStartError" || probeErr.name === "AbortError") && devs.length > 0;
+    if (!recoverable) {
+      $("chkCapAudio").checked = false;
+      sel.style.display = "none";
+      return;
+    }
+    sel.style.display = "";
+    return;
+  }
+
+  if (devs.length === 0) {
+    const msg = "No audio input devices reported by the browser. Plug in Crescent FM-1 via USB and toggle again.";
+    setPerfAudioNote(msg, false);
+    sel.style.display = "none";
+  } else {
+    sel.style.display = "";
+    const chosen = sel.options[sel.selectedIndex]?.textContent || "Default input";
+    const foundFm1 = /crescent|fm-1|fm1/i.test(chosen);
+    setPerfAudioNote(foundFm1 ? `USB Audio ready: ${chosen}` : `Audio input: ${chosen} (pick CRESCENT FM-1 if listed)`, false);
+  }
+}
+
+$("chkCapAudio").onchange = async () => {
+  const on = $("chkCapAudio").checked;
+  if (!on) {
+    $("selAudioDev").style.display = "none";
+    setPerfAudioNote("");
+    return;
+  }
+  await populateAudioDevices(true);
+};
+
+$("selAudioDev").onchange = () => {
+  const sel = $("selAudioDev");
+  const chosen = sel.options[sel.selectedIndex]?.textContent || "Default input";
+  const foundFm1 = /crescent|fm-1|fm1/i.test(chosen);
+  setPerfAudioNote(foundFm1 ? `USB Audio ready: ${chosen}` : `Audio input: ${chosen}`, false);
+};
+
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+  navigator.mediaDevices.addEventListener("devicechange", () => {
+    if ($("chkCapAudio").checked && !perfCap.recording) {
+      populateAudioDevices(false);
+    }
+  });
+}
+
+function updatePerfStatsUI() {
+  const c = perfCap.counts;
+  const total = perfCap.events.length;
+  const dur = perfCap.recording ? (performance.now() - perfCap.startedAtMs) : (perfCap.lastCapture ? perfCap.lastCapture.duration_ms : 0);
+  $("perfTimer").textContent = fmtClock(dur);
+  $("perfTimer").classList.toggle("recording", perfCap.recording);
+  if (perfCap.recording) {
+    $("perfCounts").textContent = `REC · ${total} events (${c.keys} keys · ${c.enc} knobs · ${c.btn} btns · ${c.midi} MIDI)`;
+  } else if (perfCap.lastCapture) {
+    const cap = perfCap.lastCapture;
+    const dropStr = cap.events_dropped ? ` · ${cap.events_dropped} DROPPED` : "";
+    const cpuStr = cap.peak_cpu ? ` · peak CPU ${cap.peak_cpu}%` : "";
+    $("perfCounts").textContent = `Captured ${total} events (${c.keys} keys · ${c.enc} knobs · ${c.btn} btns · ${c.midi} MIDI)${dropStr}${cpuStr} · FW ${cap.build_id_hex}`;
+  } else {
+    $("perfCounts").textContent = "Idle — connect FM-1 and click Record Performance";
+  }
+}
+
+function appendPerfLog(line) {
+  perfCap.logLines.push(line);
+  if (perfCap.logLines.length > 120) perfCap.logLines.shift();
+  const el = $("perfLog");
+  el.textContent = perfCap.logLines.join("\n");
+  el.scrollTop = el.scrollHeight;
+}
+
+midi.onPerfBatch = (buf) => {
+  if (!perfCap.recording) return;
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let pos = 0;
+  const oct = perfCap.initialCtx ? perfCap.initialCtx.octave : 0;
+  while (pos + 3 <= buf.length) {
+    const dt = dv.getUint16(pos, true);
+    const type = buf[pos + 2];
+    pos += 3;
+    perfCap.accMs += dt;
+    if (type === 0x00) continue; // NOP time extension
+    let ev = null;
+    if (type === 0x01 && pos + 4 <= buf.length) {
+      ev = { t: perfCap.accMs, type: "keys", mask: dv.getUint32(pos, true) };
+      pos += 4;
+      perfCap.counts.keys++;
+    } else if (type === 0x02 && pos + 2 <= buf.length) {
+      ev = { t: perfCap.accMs, type: "btn", mask: dv.getUint16(pos, true) };
+      pos += 2;
+      perfCap.counts.btn++;
+    } else if (type === 0x03 && pos + 2 <= buf.length) {
+      ev = { t: perfCap.accMs, type: "enc", role: buf[pos], delta: dv.getInt8(pos + 1) };
+      pos += 2;
+      perfCap.counts.enc++;
+    } else if (type === 0x04 && pos + 2 <= buf.length) {
+      ev = { t: perfCap.accMs, type: "master", val: dv.getUint16(pos, true) };
+      pos += 2;
+      perfCap.counts.master++;
+    } else if (type === 0x05 && pos + 4 <= buf.length) {
+      ev = { t: perfCap.accMs, type: "midi", port: buf[pos], st: buf[pos + 1], d1: buf[pos + 2], d2: buf[pos + 3] };
+      pos += 4;
+      perfCap.counts.midi++;
+    } else {
+      break;
+    }
+    if (ev) {
+      perfCap.events.push(ev);
+      appendPerfLog(fmtPerfEvent(ev, oct));
+    }
+  }
+  updatePerfStatsUI();
+};
+
+async function startPerformanceCapture() {
+  if (!midi.connected || perfCap.recording) return;
+  let audioRec = null;
+  try {
+    state.busy = true; updateControls();
+    setStatus("Snapshotting FM-1 full patch, globals & sequencer pattern...", "busy");
+
+    // Clean previous audio preview
+    if (perfCap.audioUrl) { URL.revokeObjectURL(perfCap.audioUrl); perfCap.audioUrl = null; }
+    perfCap.audioBlob = null;
+    $("perfAudioWrap").style.display = "none";
+
+    // 1. Open USB Audio input immediately inside the click gesture (avoids mobile/desktop AudioContext
+    //    auto-suspend), but keep it unarmed until CAP_START resolves so t=0 aligns cleanly.
+    if ($("chkCapAudio").checked) {
+      $("vuWrap").style.display = "inline-flex";
+      audioRec = new UsbAudioRecorder((pk) => {
+        $("vuFill").style.width = Math.min(100, Math.round(Math.pow(pk, 0.55) * 100)) + "%";
+      });
+      await audioRec.start($("selAudioDev").value || undefined);
+      perfCap.audioRec = audioRec;
+    } else {
+      $("vuWrap").style.display = "none";
+    }
+
+    // 2. Read full live TLV WITH globals (0xFD) + sparse step sequencer pattern
+    const full = await midi.getSlot(0xFD);
+    const seqSteps = await midi.capGetSeq();
+
+    // 3. Arm firmware capture stream & snapshot context (screen, octave, RNG seeds, held notes)
+    const ctx = await midi.capStart();
+    if (audioRec) audioRec.arm();
+
+    perfCap.recording = true;
+    perfCap.startedAtMs = performance.now();
+    perfCap.accMs = 0;
+    perfCap.events = [];
+    perfCap.counts = { keys: 0, btn: 0, enc: 0, master: 0, midi: 0 };
+    perfCap.logLines = [`  0.00s  START  FW ${ctx.build_id_hex} · ${CAP_SCREEN_NAMES[ctx.screen] || ctx.screen} · OCT ${ctx.octave >= 0 ? "+" + ctx.octave : ctx.octave} · "${full.name || "WORKING"}"`];
+    perfCap.initialTlv = full.tlv;
+    perfCap.initialName = full.name || "WORKING PATCH";
+    perfCap.initialCtx = ctx;
+    perfCap.initialSeq = seqSteps;
+    perfCap.audioRec = audioRec;
+    $("perfLog").textContent = perfCap.logLines[0];
+
+    renderInspector(full.tlv, `CAPTURE START — ${perfCap.initialName}`);
+    updateCr1Box(full.tlv);
+
+    perfCap.timerId = setInterval(updatePerfStatsUI, 100);
+    setStatus(`Recording performance from ${midi.portName}${audioRec ? " + USB Audio" : ""}... Play FM-1 and click Stop Capture when done.`, "busy");
+  } catch (e) {
+    if (audioRec) { try { await audioRec.stop(); } catch (_) {} }
+    perfCap.audioRec = null;
+    $("vuWrap").style.display = "none";
+    const msg = "Capture start failed: " + (e && e.name ? describeAudioError(e) : e.message);
+    setPerfAudioNote(msg, true);
+    setStatus(msg, "err");
+  } finally {
+    state.busy = false;
+    updatePerfStatsUI();
+    updateControls();
+  }
+}
+
+async function stopPerformanceCapture() {
+  if (!perfCap.recording) return;
+  try {
+    state.busy = true; updateControls();
+    clearInterval(perfCap.timerId);
+    perfCap.timerId = null;
+
+    const foot = midi.connected ? await midi.capStop() : { duration_ms: Math.round(performance.now() - perfCap.startedAtMs), events_sent: perfCap.events.length, events_dropped: 0, build_id: perfCap.initialCtx.build_id, peak_cpu: 0, c1_peak_cpu: null, c2_peak_cpu: null, xruns: null };
+    perfCap.recording = false;
+
+    if (perfCap.audioRec) {
+      perfCap.audioBlob = await perfCap.audioRec.stop();
+      perfCap.audioRec = null;
+      perfCap.audioUrl = URL.createObjectURL(perfCap.audioBlob);
+      $("perfAudioPlayer").src = perfCap.audioUrl;
+      $("perfAudioWrap").style.display = "flex";
+    }
+    $("vuWrap").style.display = "none";
+
+    const durationMs = Math.max(foot.duration_ms || 0, perfCap.accMs);
+    const decoded = decodeTlv(perfCap.initialTlv);
+    perfCap.lastCapture = {
+      format: "crescent-perf-v1",
+      captured_at: new Date().toISOString(),
+      device_port: midi.portName,
+      build_id: perfCap.initialCtx.build_id,
+      build_id_hex: perfCap.initialCtx.build_id_hex,
+      patch_name: perfCap.initialName,
+      duration_ms: durationMs,
+      events_sent: foot.events_sent,
+      events_dropped: foot.events_dropped,
+      peak_cpu: foot.peak_cpu,
+      c1_peak_cpu: foot.c1_peak_cpu,
+      c2_peak_cpu: foot.c2_peak_cpu,
+      xruns: foot.xruns,
+      has_audio_wav: !!perfCap.audioBlob,
+      notes: $("perfNotes").value.trim(),
+      initial_cr1: encodeCr1String(perfCap.initialTlv),
+      initial_tlv_b64: toBase64Std(perfCap.initialTlv),
+      initial_params: decoded.params,
+      initial_ctx: perfCap.initialCtx,
+      initial_seq: perfCap.initialSeq,
+      events: perfCap.events,
+    };
+
+    appendPerfLog(`${(durationMs / 1000).toFixed(2).padStart(6, " ")}s  STOP   ${perfCap.events.length} events captured (${foot.events_dropped} dropped)`);
+    setStatus(`Captured ${(durationMs / 1000).toFixed(1)}s performance (${perfCap.events.length} events${perfCap.audioBlob ? " + stereo WAV" : ""}). Ready to download or copy bug report.`, "ok");
+  } catch (e) {
+    perfCap.recording = false;
+    setStatus("Capture stop error: " + e.message, "err");
+  } finally {
+    state.busy = false;
+    updatePerfStatsUI();
+    updateControls();
+  }
+}
+
+function togglePerfCapture() {
+  if (perfCap.recording) stopPerformanceCapture();
+  else startPerformanceCapture();
+}
+$("btnCapToggle").onclick = togglePerfCapture;
+$("btnRecHeader").onclick = () => {
+  $("perfCard").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  togglePerfCapture();
+};
+
+$("perfNotes").oninput = () => {
+  if (perfCap.lastCapture) perfCap.lastCapture.notes = $("perfNotes").value.trim();
+};
+
+function perfFileBase() {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const slug = (perfCap.lastCapture?.patch_name || "take").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "take";
+  return `crescent-perf-${slug}-${stamp}`;
+}
+
+$("btnDownloadPerf").onclick = () => {
+  if (!perfCap.lastCapture) return;
+  perfCap.lastCapture.notes = $("perfNotes").value.trim();
+  const fname = `${perfFileBase()}.crescent-perf.json`;
+  downloadJson(fname, perfCap.lastCapture);
+  setStatus(`Downloaded ${fname} (${perfCap.lastCapture.events.length} events).`, "ok");
+};
+
+$("btnDownloadWav").onclick = () => {
+  if (!perfCap.audioBlob) return;
+  const fname = `${perfFileBase()}.wav`;
+  const a = document.createElement("a");
+  a.href = perfCap.audioUrl || URL.createObjectURL(perfCap.audioBlob);
+  a.download = fname;
+  a.click();
+  setStatus(`Downloaded ${fname}.`, "ok");
+};
+
+function fmtMidiNote(n) {
+  const names = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+  if (typeof n !== "number" || n < 0 || n > 127) return String(n);
+  return `${names[n % 12]}${Math.floor(n / 12) - 1}(${n})`;
+}
+
+function fmtOscLabel(p) {
+  if (!p) return "?";
+  const base = OSC_NAMES[p.osc_algo] || ("#" + p.osc_algo);
+  if (p.osc_algo === 25) return `${base} (${RINGS_MODELS[p.rings_model] || p.rings_model})`;
+  return base;
+}
+
+$("btnCopyBugRep").onclick = async () => {
+  const cap = perfCap.lastCapture;
+  if (!cap) return;
+  cap.notes = $("perfNotes").value.trim();
+  const p = cap.initial_params || {};
+  const ctx = cap.initial_ctx || {};
+  const osc = fmtOscLabel(p);
+  const fx1 = FX_NAMES[p.fx_algo] || p.fx_algo;
+  const fx2 = FX_NAMES[p.fx2_algo] || p.fx2_algo;
+  const scr = CAP_SCREEN_NAMES[ctx.screen] || ctx.screen;
+  const seqNm = SEQ_MODES[ctx.seq_mode] || ("#" + ctx.seq_mode);
+  const arpNm = ARP_MODES[p.arp_mode] || ("#" + p.arp_mode);
+  const cpuDetail = [
+    cap.peak_cpu ? `peak ${cap.peak_cpu}%` : null,
+    cap.c1_peak_cpu !== null && cap.c1_peak_cpu !== undefined ? `C1 ${cap.c1_peak_cpu}%` : null,
+    cap.c2_peak_cpu !== null && cap.c2_peak_cpu !== undefined ? `C2 ${cap.c2_peak_cpu}%` : null,
+    cap.xruns !== null && cap.xruns !== undefined ? `LATE xruns ${cap.xruns}` : null,
+  ].filter(Boolean).join(", ");
+  const heldStr = Array.isArray(ctx.held_notes) && ctx.held_notes.length
+    ? ctx.held_notes.map(fmtMidiNote).join(", ") : "none";
+  const md = [
+    `### Crescent FM-1 Performance / Bug Capture`,
+    `- **Firmware build:** \`${cap.build_id_hex}\``,
+    `- **Duration:** ${(cap.duration_ms / 1000).toFixed(2)}s (${cap.events.length} events, ${cap.events_dropped || 0} dropped${cpuDetail ? `, ${cpuDetail}` : ""})`,
+    `- **Start screen / patch:** \`${scr}\` · \`${cap.patch_name}\` (${osc} → ${fx1} → ${fx2})`,
+    `- **SEQ / ARP / Held notes:** \`${seqNm}\` (${ctx.seq_running ? "PLAY" : "STOP"}) · \`${arpNm}\` · held: ${heldStr}`,
+    `- **Audio WAV attached:** ${cap.has_audio_wav ? "Yes (44.1 kHz stereo)" : "No"}`,
+    `- **Start patch CR1:** \`${cap.initial_cr1}\``,
+    cap.notes ? `- **Notes:** ${cap.notes}` : null,
+    `- **Emulator replay:** \`python3 tools/fm1_replay.py <attached.crescent-perf.json> --mp4 repro.mp4\``,
+  ].filter(Boolean).join("\n");
+  try {
+    await navigator.clipboard.writeText(md);
+    setStatus("Copied Markdown bug report summary to clipboard! Attach the .crescent-perf.json file to your issue.", "ok");
+  } catch (_) {
+    setStatus("Clipboard copy blocked — download the .crescent-perf.json file directly.", "err");
+  }
+};
+
+$("btnAuditionPerfPatch").onclick = async () => {
+  const cap = perfCap.lastCapture;
+  if (!cap || !midi.connected) return;
+  try {
+    state.busy = true; updateControls();
+    const tlv = fromBase64Std(cap.initial_tlv_b64);
+    await midi.putSlot(0xFD, cap.patch_name || "PERF START", tlv, false);
+    renderInspector(tlv, `LOADED PERF START — ${cap.patch_name}`);
+    setStatus(`Loaded start patch "${cap.patch_name}" (with globals) onto FM-1.`, "ok");
+  } catch (e) {
+    setStatus("Load start patch failed: " + e.message, "err");
+  } finally {
+    state.busy = false; updateControls();
+  }
+};
+
+$("btnLoadPerf").onclick = () => $("fileLoadPerf").click();
+$("fileLoadPerf").onchange = async (ev) => {
+  const f = ev.target.files[0];
+  ev.target.value = "";
+  if (!f) return;
+  try {
+    const cap = JSON.parse(await f.text());
+    if (cap.format !== "crescent-perf-v1" && cap.format !== "crescent-diag-v1") throw new Error("Not a crescent-perf-v1 or crescent-diag-v1 file");
+    const tlv = cap.initial_tlv_b64 ? fromBase64Std(cap.initial_tlv_b64) : new Uint8Array(0);
+    perfCap.lastCapture = cap;
+    perfCap.events = cap.events || [];
+    perfCap.counts = { keys: 0, btn: 0, enc: 0, master: 0, midi: 0 };
+    const oct = cap.initial_ctx?.octave || 0;
+    const lines = [`  0.00s  LOADED ${f.name} · FW ${cap.build_id_hex || "????????"} · "${cap.patch_name || "WORKING"}"`];
+    for (const e of perfCap.events) {
+      if (perfCap.counts[e.type] !== undefined) perfCap.counts[e.type]++;
+      if (lines.length < 120) lines.push(fmtPerfEvent(e, oct));
+    }
+    perfCap.logLines = lines;
+    $("perfLog").textContent = lines.join("\n");
+    $("perfNotes").value = cap.notes || "";
+    perfCap.audioBlob = null;
+    $("perfAudioWrap").style.display = "none";
+    renderInspector(tlv, `CAPTURE — ${cap.patch_name || f.name}`);
+    updateCr1Box(tlv);
+    updatePerfStatsUI();
+    updateControls();
+    setStatus(`Loaded ${f.name} (${(cap.duration_ms / 1000).toFixed(1)}s, ${perfCap.events.length} events).`, "ok");
+  } catch (e) {
+    setStatus("Load performance failed: " + e.message, "err");
+  }
+};
+
+// =========================================================================
+// One-Button Live USB Diagnostic Bundle (JSON + Text/Markdown Report)
+// =========================================================================
+let lastDiagBundle = null;
+let lastDiagText = "";
+let lastDiagBase = "crescent-diag";
+
+function parsePerfBatchInto(buf, acc) {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let pos = 0;
+  while (pos + 3 <= buf.length) {
+    const dt = dv.getUint16(pos, true);
+    const type = buf[pos + 2];
+    pos += 3;
+    acc.accMs += dt;
+    if (type === 0x00) continue;
+    let ev = null;
+    if (type === 0x01 && pos + 4 <= buf.length) {
+      ev = { t: acc.accMs, type: "keys", mask: dv.getUint32(pos, true) };
+      pos += 4;
+    } else if (type === 0x02 && pos + 2 <= buf.length) {
+      ev = { t: acc.accMs, type: "btn", mask: dv.getUint16(pos, true) };
+      pos += 2;
+    } else if (type === 0x03 && pos + 2 <= buf.length) {
+      ev = { t: acc.accMs, type: "enc", role: buf[pos], delta: dv.getInt8(pos + 1) };
+      pos += 2;
+    } else if (type === 0x04 && pos + 2 <= buf.length) {
+      ev = { t: acc.accMs, type: "master", val: dv.getUint16(pos, true) };
+      pos += 2;
+    } else if (type === 0x05 && pos + 4 <= buf.length) {
+      ev = { t: acc.accMs, type: "midi", port: buf[pos], st: buf[pos + 1], d1: buf[pos + 2], d2: buf[pos + 3] };
+      pos += 4;
+    } else {
+      break;
+    }
+    if (ev) acc.events.push(ev);
+  }
+}
+
+function buildDiagnosticText(b) {
+  const p = b.initial_params || {};
+  const ctx = b.initial_ctx || {};
+  const d = b.diagnostics || {};
+  const osc = fmtOscLabel(p);
+  const fx1 = `${FX_NAMES[p.fx_algo] || p.fx_algo} (mix ${Math.round((p.fx_mix || 0) * 100)}%${ctx.fx_freeze ? ", FRZ" : ""})`;
+  const fx2 = `${FX_NAMES[p.fx2_algo] || p.fx2_algo} (mix ${Math.round((p.fx2_mix || 0) * 100)}%${ctx.fx2_freeze ? ", FRZ" : ""})`;
+  const vmode = VOICE_MODES[p.voice_mode] || ("#" + p.voice_mode);
+  const envMode = ENV_MODES[p.env_mode] || ("#" + p.env_mode);
+  const envDetail = p.env_mode === 1
+    ? `GATE (rise ${(p.gate_rise || 0).toFixed(3)}s, fall ${(p.gate_fall || 0).toFixed(2)}s, hold ${Math.round((p.gate_hold || 0) * 100)}%, ring ${Math.round((p.gate_ring || 0) * 100)}%)`
+    : `ADSR (A ${(p.env_a || 0).toFixed(3)}s, D ${(p.env_d || 0).toFixed(2)}s, S ${Math.round((p.env_s || 0) * 100)}%, R ${(p.env_r || 0).toFixed(2)}s${p.env_legato ? ", LEGATO" : ""})`;
+  const flt = `${FILTER_TYPES[p.filter_type] || p.filter_type} (cut ${Math.round(p.filter_cutoff || 0)} Hz, reso ${Math.round((p.filter_reso || 0) * 100)}%, env ${Math.round((p.filter_env || 0) * 100)}%, drv ${Math.round((p.filter_drive || 0) * 100)}%)`;
+  const lfo = `${LFO_SHAPES[p.lfo_shape] || p.lfo_shape} -> ${LFO_DESTS[p.lfo_dest] || ("#" + p.lfo_dest)} (depth ${Math.round((p.lfo_depth || 0) * 100)}%)`;
+  const arp = ARP_MODES[p.arp_mode] || ("#" + p.arp_mode);
+  const seqNm = SEQ_MODES[ctx.seq_mode] || ("#" + ctx.seq_mode);
+  const holdNm = HOLD_MODES[ctx.seq_hold_mode ?? (ctx.seq_chord_hold ? 1 : 0)] || "?";
+  const scr = CAP_SCREEN_NAMES[ctx.screen] || ctx.screen;
+  const held = Array.isArray(ctx.held_notes) && ctx.held_notes.length
+    ? ctx.held_notes.map(fmtMidiNote).join(", ") : "none";
+  const cpuStr = (d.cpu?.c1_peak_cpu !== null && d.cpu?.c1_peak_cpu !== undefined)
+    ? `Peak ${d.cpu.peak_cpu}% (Core 1: ${d.cpu.c1_peak_cpu}%, Core 2: ${d.cpu.c2_peak_cpu}%)`
+    : `Peak ${d.cpu?.peak_cpu ?? 0}% (older FW without per-core split)`;
+  const xrunStr = (d.xruns?.after !== null && d.xruns?.after !== undefined)
+    ? `${d.xruns.after} total since boot (+${d.xruns.delta ?? 0} during 2s sample${(d.xruns.delta || 0) > 0 ? "  <-- ACTIVE XRUNS!" : ""})`
+    : "n/a (older FW)";
+  const slotInfo = d.info
+    ? `Slot ${d.info.activeSlot ? fmt2(d.info.activeSlot) : "RAM"} "${b.patch_name}"${d.info.dirty ? " (modified)" : ""}`
+    : `"${b.patch_name}"`;
+  const crashSummary = d.crash_log?.error
+    ? `Read error: ${d.crash_log.error}`
+    : d.crash_log?.count > 0
+      ? `${d.crash_log.count} saved crash record(s):\n${(d.crash_log.lines || []).join("\n")}`
+      : "0 crashes saved in Flash";
+
+  return [
+    `### Crescent FM-1 Live USB Diagnostic`,
+    `- Captured: ${b.captured_at} (${b.device_port || "USB-MIDI"})`,
+    `- Firmware: FM1B_BUILD ${b.build_id_hex} · Screen: ${scr} · Oct: ${ctx.octave >= 0 ? "+" + ctx.octave : ctx.octave} · Master: ${ctx.master ?? "?"}`,
+    `- Patch:    ${slotInfo}`,
+    `- CPU:      ${cpuStr}`,
+    `- XRUNs:    ${xrunStr}`,
+    `- Signal:   ${vmode} · ${osc} -> ${fx1} -> ${fx2}`,
+    `- Env:      ${envDetail}`,
+    `- Filter:   ${flt}`,
+    `- Mod:      LFO ${lfo} · ARP ${arp}`,
+    `- Seq:      ${seqNm} (${ctx.seq_running ? "PLAYING" : "STOPPED"}${ctx.seq_recording ? ", REC" : ""}, Hold ${holdNm}, len ${ctx.seq_length})`,
+    `- Held:     ${held} (keys_mask=0x${(ctx.keys_mask >>> 0).toString(16)}, btn_mask=0x${(ctx.btn_mask >>> 0).toString(16)})`,
+    `- 2s Trace: ${(b.events || []).length} events captured (${b.events_dropped || 0} dropped, ${(b.duration_ms / 1000).toFixed(2)}s)`,
+    `- CrashLog: ${crashSummary}`,
+    `- CR1:      ${b.initial_cr1}`,
+    b.notes ? `- Notes:    ${b.notes}` : null,
+  ].filter(Boolean).join("\n");
+}
+
+async function runLiveDiagnostic() {
+  if (!midi.connected || state.busy || perfCap.recording) return;
+  const origBatch = midi.onPerfBatch;
+  const diagAcc = { accMs: 0, events: [] };
+  let capArmed = false;
+
+  $("diagModal").classList.add("open");
+  $("diagModalSub").textContent = "Step 1/4: Reading firmware info & baseline CPU / XRUNs...";
+  $("diagOutput").textContent = "Running one-click FM-1 Live USB Diagnostic (~2s)...\nPlease keep the synth running as-is so live CPU and XRUNs are captured accurately.";
+  $("btnCopyDiagText").disabled = true;
+  $("btnDownloadDiagJson").disabled = true;
+  $("btnDownloadDiagTxt").disabled = true;
+  $("btnRerunDiag").disabled = true;
+
+  try {
+    state.busy = true;
+    updateControls();
+    setStatus("Running 2s Live USB Diagnostic on FM-1...", "busy");
+
+    // 1. Firmware info + baseline CPU/xrun counters (non-invasive CAP_STOP read)
+    const info = await midi.getInfo();
+    const before = await midi.capStop();
+
+    // 2. Full live working patch + globals (0xFD) + live sequencer / Costeria state
+    $("diagModalSub").textContent = "Step 2/4: Reading live patch, globals & sequencer state...";
+    const full = await midi.getSlot(0xFD);
+    const seqSteps = await midi.capGetSeq();
+
+    // 3. Arm 2.0s live telemetry & gesture window
+    $("diagModalSub").textContent = "Step 3/4: Sampling live CPU, XRUNs & events (2.0s)...";
+    midi.onPerfBatch = (buf) => parsePerfBatchInto(buf, diagAcc);
+    const ctx = await midi.capStart();
+    capArmed = true;
+
+    const sampleMs = 2000;
+    const t0 = performance.now();
+    while (performance.now() - t0 < sampleMs) {
+      const rem = Math.max(0, (sampleMs - (performance.now() - t0)) / 1000);
+      $("diagModalSub").textContent = `Step 3/4: Sampling live CPU, XRUNs & events (${rem.toFixed(1)}s)...`;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+
+    const after = await midi.capStop();
+    capArmed = false;
+    midi.onPerfBatch = origBatch;
+
+    // 4. Non-destructive Flash crash log read
+    $("diagModalSub").textContent = "Step 4/4: Reading Flash crash log...";
+    let crashLog = { count: 0, lines: [], error: null };
+    try {
+      const cr = await midi.readCrashes(2500);
+      crashLog = { count: cr.endCount ?? cr.lines.length, lines: cr.lines, error: (cr.endCount === null && cr.lines.length === 0) ? "no response" : null };
+    } catch (ce) {
+      crashLog = { count: 0, lines: [], error: ce.message };
+    }
+
+    const xDelta = (before.xruns !== null && after.xruns !== null)
+      ? ((after.xruns - before.xruns) & 0xFFFF) : null;
+    const decoded = decodeTlv(full.tlv);
+    const patchName = full.name || info.activeName || "WORKING PATCH";
+    const cr1 = encodeCr1String(full.tlv);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const slug = patchName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "live";
+    lastDiagBase = `crescent-diag-${ctx.build_id_hex}-${slug}-${stamp}`;
+
+    const bundle = {
+      format: "crescent-diag-v1",
+      captured_at: new Date().toISOString(),
+      device_port: midi.portName,
+      build_id: ctx.build_id,
+      build_id_hex: ctx.build_id_hex,
+      patch_name: patchName,
+      duration_ms: Math.max(after.duration_ms || 0, diagAcc.accMs, sampleMs),
+      events_sent: after.events_sent,
+      events_dropped: after.events_dropped,
+      peak_cpu: after.peak_cpu,
+      c1_peak_cpu: after.c1_peak_cpu,
+      c2_peak_cpu: after.c2_peak_cpu,
+      xruns_before: before.xruns,
+      xruns_after: after.xruns,
+      xruns_delta: xDelta,
+      has_audio_wav: false,
+      notes: $("perfNotes").value.trim(),
+      initial_cr1: cr1,
+      initial_tlv_b64: toBase64Std(full.tlv),
+      initial_params: decoded.params,
+      initial_ctx: ctx,
+      initial_seq: seqSteps,
+      events: diagAcc.events,
+      diagnostics: {
+        info,
+        cpu: {
+          peak_cpu: after.peak_cpu,
+          c1_peak_cpu: after.c1_peak_cpu,
+          c2_peak_cpu: after.c2_peak_cpu,
+          peak_cpu_before: before.peak_cpu,
+        },
+        xruns: {
+          before: before.xruns,
+          after: after.xruns,
+          delta: xDelta,
+          window_ms: sampleMs,
+        },
+        crash_log: crashLog,
+      },
+    };
+    const summaryText = buildDiagnosticText(bundle);
+    bundle.summary_text = summaryText;
+
+    lastDiagBundle = bundle;
+    lastDiagText = summaryText;
+
+    // Update inspector + CR1 box so the user also sees the live snapshot
+    renderInspector(full.tlv, `LIVE DIAGNOSTIC — ${patchName}`);
+    updateCr1Box(full.tlv);
+
+    const subCpu = after.c1_peak_cpu !== null
+      ? `Peak ${after.peak_cpu}% (C1 ${after.c1_peak_cpu}% / C2 ${after.c2_peak_cpu}%)`
+      : `Peak ${after.peak_cpu}%`;
+    const subXr = after.xruns !== null ? ` · XRUNs ${after.xruns} (+${xDelta})` : "";
+    $("diagModalSub").textContent = `FW ${ctx.build_id_hex} · ${subCpu}${subXr}`;
+    $("diagOutput").textContent = summaryText;
+    $("btnCopyDiagText").disabled = false;
+    $("btnDownloadDiagJson").disabled = false;
+    $("btnDownloadDiagTxt").disabled = false;
+
+    // Auto-download single JSON bundle right away (and best-effort clipboard copy)
+    downloadJson(`${lastDiagBase}.crescent-diag.json`, bundle);
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      copied = true;
+    } catch (_) {}
+    setStatus(`Live diagnostic complete! Downloaded ${lastDiagBase}.crescent-diag.json${copied ? " & copied text summary to clipboard" : ""}.`, "ok");
+  } catch (e) {
+    if (capArmed && midi.connected) {
+      try { await midi.capStop(); } catch (_) {}
+    }
+    $("diagModalSub").textContent = "Error";
+    $("diagOutput").textContent = "Live diagnostic failed: " + e.message;
+    setStatus("Live diagnostic failed: " + e.message, "err");
+  } finally {
+    midi.onPerfBatch = origBatch;
+    state.busy = false;
+    $("btnRerunDiag").disabled = !midi.connected;
+    updateControls();
+  }
+}
+
+$("btnLiveDiag").onclick = runLiveDiagnostic;
+$("btnLiveDiagCard").onclick = runLiveDiagnostic;
+$("btnRerunDiag").onclick = runLiveDiagnostic;
+$("btnCloseDiag").onclick = () => $("diagModal").classList.remove("open");
+$("diagModal").onclick = (ev) => {
+  if (ev.target === $("diagModal")) $("diagModal").classList.remove("open");
+};
+$("btnCopyDiagText").onclick = async () => {
+  if (!lastDiagText) return;
+  try {
+    await navigator.clipboard.writeText(lastDiagText);
+    setStatus("Copied Live USB Diagnostic report to clipboard!", "ok");
+  } catch (_) {
+    setStatus("Clipboard copy blocked — click Download .txt or .crescent-diag.json.", "err");
+  }
+};
+$("btnDownloadDiagJson").onclick = () => {
+  if (!lastDiagBundle) return;
+  downloadJson(`${lastDiagBase}.crescent-diag.json`, lastDiagBundle);
+  setStatus(`Downloaded ${lastDiagBase}.crescent-diag.json.`, "ok");
+};
+$("btnDownloadDiagTxt").onclick = () => {
+  if (!lastDiagText) return;
+  const blob = new Blob([lastDiagText + "\n"], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${lastDiagBase}.txt`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setStatus(`Downloaded ${lastDiagBase}.txt.`, "ok");
+};
+
+// =========================================================================
+// FM-1 Hardware Crash Log Extractor (SysEx F0 7D 4C 48 F7)
+// =========================================================================
+let lastCrashText = "";
+
+async function fetchAndShowCrashLog() {
+  if (!midi.connected) return;
+  $("crashModal").classList.add("open");
+  $("crashOutput").textContent = "Reading crash log from FM-1 flash...";
+  $("crashModalSub").textContent = "Querying F0 7D 4C 48 F7...";
+  try {
+    state.busy = true; updateControls();
+    const { lines, endCount } = await midi.readCrashes(3000);
+    const stamp = new Date().toISOString();
+    if (endCount === null && lines.length === 0) {
+      lastCrashText = "";
+      $("crashModalSub").textContent = "No response";
+      $("crashOutput").textContent = "No crash log response from FM-1 (older firmware or MIDI frame lost).";
+    } else if (endCount === 0 && lines.length === 0) {
+      lastCrashText = `# Crescent FM-1 Crash Log (${stamp})\nNo crash reports saved on this FM-1.\n`;
+      $("crashModalSub").textContent = "0 crashes saved";
+      $("crashOutput").textContent = "No crash reports saved on this FM-1.";
+    } else {
+      const header = `# Crescent FM-1 Hardware Crash Log (${stamp})\n# Port: ${midi.portName} · Records: ${endCount ?? "?"}\n`;
+      lastCrashText = header + lines.join("\n") + "\n";
+      $("crashModalSub").textContent = `${endCount ?? lines.length} crash record(s)`;
+      $("crashOutput").textContent = lastCrashText;
+    }
+  } catch (e) {
+    lastCrashText = "";
+    $("crashModalSub").textContent = "Error";
+    $("crashOutput").textContent = "Failed to read crash log: " + e.message;
+  } finally {
+    state.busy = false; updateControls();
+  }
+}
+
+$("btnCrashes").onclick = fetchAndShowCrashLog;
+$("btnReadCrashes").onclick = fetchAndShowCrashLog;
+$("btnCloseCrashes").onclick = () => $("crashModal").classList.remove("open");
+$("crashModal").onclick = (ev) => {
+  if (ev.target === $("crashModal")) $("crashModal").classList.remove("open");
+};
+
+$("btnCopyCrashes").onclick = async () => {
+  const txt = lastCrashText || $("crashOutput").textContent;
+  try {
+    await navigator.clipboard.writeText(txt);
+    setStatus("Copied FM-1 crash log to clipboard!", "ok");
+  } catch (_) {
+    setStatus("Clipboard copy blocked — click Download fm1_crashes.txt instead.", "err");
+  }
+};
+
+$("btnDownloadCrashes").onclick = () => {
+  const txt = lastCrashText || $("crashOutput").textContent;
+  const blob = new Blob([txt], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  a.href = url;
+  a.download = `fm1_crashes_${stamp}.txt`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setStatus("Downloaded FM-1 crash report.", "ok");
+};
+
+$("btnClearCrashes").onclick = async () => {
+  if (!midi.connected) return;
+  if (!confirm("Clear all saved crash reports from FM-1 flash?")) return;
+  try {
+    state.busy = true; updateControls();
+    const res = await midi.clearCrashes(3000);
+    $("crashModalSub").textContent = res;
+    $("crashOutput").textContent = res === "cleared" ? "Crash log cleared from FM-1 flash." : "FM-1 reported: " + res;
+    lastCrashText = "";
+    setStatus("FM-1 crash log: " + res, res === "cleared" ? "ok" : "err");
+  } catch (e) {
+    setStatus("Clear crash log failed: " + e.message, "err");
+  } finally {
+    state.busy = false; updateControls();
+  }
+};
+
+// Built-in Crescent Factory Bank (never overwrites user slots unless explicitly chosen)
+const FACTORY_BANK = [
+  {
+    slot: 1,
+    name: "ORGANIC ARP",
+    desc: "Ringy Modal \u00b7 Vactrol Gate \u00b7 Marbly 32-step \u00b7 Beady \u00b7 Reverb (default boot patch)",
+    cr1: "CR1:ARkCBAQBBQEHAwgCCQALBQ0FEQIWAhgQGiAbBRwBHgNAJFwPPkGUwvU-Qu1RuD5DCtejPUQK16M9RW8SgzpG3HqUP0jFzEw_SeRROD5Kth6FPktvEoM6TDQzUz9OqkdhP08gJTxFUQAAgD9SAACAP1S7JKM9VetRuD5b16PwPlzdelQ_XVhcjz1eoUdhP1_wUXg_YAAAAD9hlMI1P2I2Clc_Y68eBT5kgOtRP2W4HgU-ZyJcjz5oqEdhPmkK16M8agEAAD9rjML1PmzpUbg-bb71KD9ucT0KP29Vj8I-cNejcD9xfRSuPnOlcD0_dP___z7FFAAQAPAAAAAASB4yAAAZMgAAGQAAwQjylgAAAAAAAHS4",
+  },
+  {
+    slot: 2,
+    name: "AETHERIC CALLS",
+    desc: "Plaity Speech \u00b7 Raintree \u00b7 Tape Delay \u00b7 Reverb",
+    cr1: "CR1:AQ8CAgMDBAEHAwgDCQELAg0JDgERAxMDFgIYEBkBGwUcAR4DQMD1KD9B6HoUP0IOrkc_Qx_Xoz1EH9ejPUVvEoM6RuxROD1HAACAP0iG69E-SeRROD5KycxMPkzNzCw_TQAAgD9OAACAP0-w_rFEUJyZmT5S53oUP1S7JKM9VQAAAABb16PwPly-9Wg_XU24Hj9eEq4HP1_ER-E9YOtRuD5hwB4FP2IAAAAAYwAAAABkAACAP2WZmZk-Z_rWozxo6FE4P2kAAAAAal2PQj9ruB4FP20BAAA_bncUrj5vVLgeP3CawvU9ca5HYT9zpXA9P3YBAAA_d1C4Hj_BCIv6AKDKBAAAbjk",
+  },
+  {
+    slot: 3,
+    name: "FUNGAL GROWTHS",
+    desc: "Plaity Particle \u00b7 Bandpass \u00b7 Raintree \u00b7 Dual Distort",
+    cr1: "CR1:AQsCBAQBBgIHAwgWCQALBg0ADgUQABMDFgIYEBogGwIcAEAP1yM_QQnXoz5CpHA9P0NUj0I_RFSPQj9FbxKDOkYVroc-R-F6FD9IkML1PkmYmRk_SovCdT5LbxKDOkzNzKw_TkAKVz9PDqZJQ1EK1yM-UkAKVz9UuySjPVUAAAAAVgrXozxXAAAAAFgK16M8W9ej8D5crkdhPl3oehQ_XjEzsz5fXuH6PmB7FK4-YQAAgD9iAACAP2OvHgU-ZBPXIz5l61E4P2ciXI8-aKhHYT5pCtejPGpzPQo_a4zC9T5s6VG4Pm2-9Sg_bnE9Cj9vuR4FP3CYmRk_cdDMzD5zpXA9P8EIs5YAAAAAAAB8Dw",
+  },
+  {
+    slot: 4,
+    name: "CHTHONIC BASS",
+    desc: "Plaity Virt An \u00b7 LP 24 Acid Filter \u00b7 Turing \u00b7 Hard Distort",
+    cr1: "CR1:AQACBAQBBgEIAgkACwYNAA4BEAgTAhYCGBAZARogGwEcACUOQI_CdT5BCdcjPkIIAAA_Q-B6FD9E4HoUP0VvEoM6RpqZ-T9I7FE4PkngehQ_SnoUrj5LbxKDOkzNzKw_TkAKVz9PAACgQVAxMzM_UQrXozxSAACAP1MTrkc_VA5nOz1Vj8J1PlYK1yM8VwAAAABYCtejPFvXo_A-XOtRuD5d2aNwP14mXA8_X6jC9T5gXI_CPmHIHoU-YvjMTD5jyMwMP2RsPUo_Za5HYT1n-9YjPmiGwvU-aQAAAABqcz0KP2uMwvU-bOlRuD5tvvUoP24L16M-b3kULj9wuB4FP3HQzMw-c6VwPT90Wo_CPsEIT98AAAAAAACgjQ",
+  },
+  {
+    slot: 5,
+    name: "SPECTRANCE",
+    desc: "Ringy Sympath \u00b7 Turing \u00b7 Cloudy Spectral \u00b7 Reverb",
+    cr1: "CR1:ARkCBAMBBAEGAQcDCAkJAAsGDQQOARMCFgIYEBkBGiAbARwAJRpAAAAAAEEwXI8-QvYoXD9Dr0dhP0SvR2E_RW8SgzpGKVyPPkcAAIA_SM3MTD9J4HoUP0p6FK4-S28SgzpMzcysP05AClc_Tw8e00VRCtejPFQOZzs9VZmZmT5WCtcjPFcAAAAAWArXozxb16PwPlyJ61E_XYUULj9em3A9P19XuF4_YAAAAD9hHK4HP2IAAAAAYwAAAABkmZkZPmXMzMw9Z-pROD5ozMzMPmkAAAAAanM9Cj9rjML1PmzpUbg-bb71KD9uC9ejPm95FC4_cLgeBT9x0MzMPnOlcD0_dK1H4T53Fq5HP8EI8oUAAAAAAADoHg",
+  },
+  {
+    slot: 6,
+    name: "SHIMMERY WAVES",
+    desc: "Plaity Wavetable \u00b7 Poly \u00b7 Bandpass \u00b7 Cloudy Spectral \u00b7 Reverb",
+    cr1: "CR1:AQQCBAYCCAIJAAsGDQQOAQ8YEwAWAhgQGQEaIBsBHAAjBiUOQJmZmT5BrkdhP0IAAAg1RbkeBT5GzcxMPUcAAIA_SBWuxz5J4HoUP0tvEoM6TM3MrD9OQApXP08RWkZEUsAeBT9UsCQjPVUpXI8-VgrXIzxXAAAAAFi4HgU-W9ej8D5cEdejPV1f4fo-XnE9ij5fSOH6PmCZmZk-Ycj1KD9iAAAAAGPqUbg-ZLz1aD9lHoXrPmf71iM-aIbC9T5pAAAAAGpzPQo_a4zC9T5s6VG4Pm2-9Sg_bgvXoz5veRQuP3C4HgU_cdDMzD5zpXA9P3Raj8I-d9ijcD_BCH0_AAAAAAAAsBs",
+  },
+  {
+    slot: 7,
+    name: "WAVERING SHIMS",
+    desc: "Plaity Additive \u00b7 Poly \u00b7 Bandpass \u00b7 Cloudy Spectral \u00b7 Reverb",
+    cr1: "CR1:AQgCBAYCCAIJAAsGDQQOAQ8YEwAWAhgQGQEaIBsBHAAjBiUOQKpHYT5BSArXPkLbzMw-QxqFaz9EGoVrP0W5HgU-Rs3MTD1HAACAP0gVrsc-SeB6FD9LbxKDOkzNzKw_TkAKVz9PEVpGRFLAHgU_VLAkIz1VKVyPPlYK1yM8VwAAAABYuB4FPlvXo_A-XBHXoz1dY1wPPl60HkU_X996VD9gmZmZPmHI9Sg_YgAAAABj6lG4PmS89Wg_ZR6F6z5n-9YjPmiGwvU-aQAAAABqcz0KP2uMwvU-bOlRuD5tvvUoP24L16M-b3kULj9wuB4FP3HQzMw-c6VwPT90Wo_CPnfYo3A_wQh9PwAAAAAAAJHa",
+  },
+  {
+    slot: 8,
+    name: "DRIFTING IN",
+    desc: "Riftia \u00b7 Drone \u00b7 Tryads FX \u00b7 Reverb",
+    cr1: "CR1:ARoCBAgDCQALBg0NDgEPGBMFFgIYEBkBGiAbARwAHQceAiMGJQ4mGygAQAAAAABBBAAAP0IAAAAAQ69H4T5EQApXP0W5HgU-Rs3MTD1HAACAP0gVrsc-SZiZGT9Kj8J1PUtvEoM6TM3MrD9OQApXP1HzzEw9UsAeBT9UsCQjPVWuR-E-VgrXIzxXAAAAAFi4HgU-W9ej8D5c_P__Pl1gUrg9XrQeRT9fZ2YmP2AAAAAAYcj1KD9iAAAAAGPqUbg-ZLz1aD9lCtcjPmf71iM-aIbC9T5pAAAAAGpzPQo_a4zC9T5s6VG4Pm2-9Sg_bgvXoz5veRQuP3C4HgU_cdDMzD5zCtejPnRaj8I-djkK1z532KNwP3goXA8_wQh9PwAAAAAAAEPv",
+  },
+  {
+    slot: 9,
+    name: "RAINING DOWN",
+    desc: "Rains (full 5-material LFO morph) \u00b7 Drone \u00b7 Ping Pong",
+    cr1: "CR1:ARsCBAgHCQMLBg0GDgEPaBAIEwUWAhgQGQEaIBsBHAAeBiMGJQ4mDCgAKTRAtEfhPkEK1yM9QgzXIz9DlcxMPkQvMzM_RbkeBT5GzcxMPUcAAIA_SBWuxz5JmJkZP0qPwnU9S28SgzpMzcysP05AClc_UQrXIz5SwB4FP1QGZ7s8VY_C9T5WCtcjPFcAAAAAWLgeBT5b16PwPlzAzEw-XQQpHD9eUriePl8AAIA_YFyPwj5hyPUoP2IAAAAAY-pRuD5kvPVoP2UK1yM-Z_vWIz5ohsL1PmkAAAAAanM9Cj9rjML1PmzpUbg-bb71KD9uexQuP28BAAA_cAfXoz5x1MzMPnPrUbg-dFqPwj52____PnfYo3A_eChcDz_AEGQAEC4DzZ8AZAAyzkvnGZzBCO-nAAAAAAAAyWk",
+  },
+  {
+    slot: 10,
+    name: "LIMPING DIPLO",
+    desc: "Riftia \u00b7 Drone \u00b7 Ringy Sympath FX \u00b7 Reverb",
+    cr1: "CR1:ARoCBAcECAMJAAsGDQsOAQ9oEwUWAhgQGQEaIBsBHAAdBR4EHwMjBiUOJhEoBCkAQHkUrj5B8FE4P0LA9Sg_RAAAgD9FuR4FPkbNzEw9RwAAgD9IFa7HPklQuB4_SgrXoz1LbxKDOkzNzKw_TkAKVz9PikJ4RlEK1yM-UsAeBT9Uj-UoPlXrUTg-VgrXIzxXAAAAAFiamRk-W9ej8D5c8CgcP11YCtc-XjEKVz5fW48CP2Bcj8I-Ycj1KD9izMxMPWO0HkU_ZLz1aD9lj8L1PWf71iM-aIbC9T5pAAAAAGpzPQo_a4zC9T5s6VG4Pm2-9Sg_bgvXoz5veRQuP3C4HgU_cdDMzD5zKVyPPnRaj8I-d_goXD_BCE_fAAAAAAAAp3g",
+  },
+  {
+    slot: 11,
+    name: "GROVE DUEL",
+    desc: "Dryads \u00b7 Drone \u00b7 Reverb",
+    cr1: "CR1:AR0CBAgCCQALBg0IDgEPaBMFFgIYEBkBGiAbARwAHQceBCMGJQ4mGygAKV4rTEAK1yM_QRDXIz5CDNcjP0P-Ww8-RL7MzD1FuR4FPkbNzEw9RwAAgD9IFa7HPkmYmRk_So_CdT1LbxKDOkzNzKw_TkAKVz9RCtcjPlLAHgU_VI_lKD5VAAAAAFYK1yM8VwAAAABYuB4FPlvXo_A-XAPXoz5d2MxMP167HoU-X07h-j5gXI_CPmHI9Sg_YgAAAABj6lG4PmS89Wg_ZczMzD1n-9YjPmiGwvU-aQAAAABqcz0KP2uMwvU-bOlRuD5tvvUoP257FC4_bwEAAD9w8tYjPXHUzMw-c3sUrj50Wo_CPnfYo3A_eJiZGT_BCOn7AAAAAAAA4DQ",
+  },
+  {
+    slot: 12,
+    name: "TRYADIC DANCE",
+    desc: "Tryads \u00b7 Vactrol Gate \u00b7 Turing \u00b7 Reverb",
+    cr1: "CR1:AR4CBAQBBQEIBwkACwYNCA4BD2gTAhYCGBAZARogGwEcAB0JHgQjBiUOJigoACleKxYsNECRwvU-QS1cjz5CgBSuPkNwPQo_RF2PQj9FC9cjPEbsUTg-R-5ROD9IzcxMP0kI1yM_SiCF6z5L5KWbPEwBAHBATT4KVz9OP9cjPVEpXA8_UsAeBT9UHNvuPFXMzMw-VgrXIzxXAAAAAFi4HgU-W9ej8D5cA9ejPl3YzEw_XrsehT5fTuH6PmBcj8I-Yb9H4T5iAAAAAGPmUbg9ZKgeBT5lKVyPPWfG1iM9aCpcDz9pAAAAAGpzPQo_a4zC9T5s6VG4Pm2-9Sg_bnsULj9vAQAAP3Dy1iM9cdTMzD5zmZmZPnRaj8I-d6VwPT94lZkZP8EI--kAAAAAAAAUaQ",
+  },
+  {
+    slot: 13,
+    name: "COSTERS DRYADS",
+    desc: "Dryads \u00b7 Vactrol Gate \u00b7 Costeria \u00b7 Ring Mod \u00b7 Reverb",
+    cr1: "CR1:AR0FAQ0KEwBAKVyPPkQ0MzM_TQAAgD9RAABAP1zSo_A-XZeZGT9eFK4HP1-2R-E-YB6F6z4tA6nO",
+  },
+  {
+    slot: 14,
+    name: "BANSHEES",
+    desc: "Dryads \u00b7 Vactrol Gate \u00b7 Costeria \u00b7 Cloudy Spectral \u00b7 Reverb",
+    cr1: "CR1:AR0CBAMDBQEHAwgGCQALBQ0ED2cRAhJnEwAWAhgQGgwbAhwBHgMlNygMKQArIixKQLJH4T5BCtejPUIsXA8_Q3A9Cj9ECQAAP0VvEoM6Rtx6lD9IxcxMP0nkUTg-SrYehT5LbxKDOkwAACBATQAAgD9OqHA9P1GPwnU_UkAKVz9UuySjPVXMzEw-W9ej8D5cAgAAP13SzAw_XkjhOj9fXo8CP2CPwvU-YXQ9Sj9iAAAAAGMAAAAAZAAAgD9lPQrXPmciXI8-aKhHYT5pCtejPGqYmRk_a4_C9T5suB4FP212FC4_brkehT5v-___PnAwXI8-cTUzMz9zpXA9P3QDAAA_d71H4T7BCLaUAAAAAAAALQNYJw",
+  },
+  {
+    slot: 15,
+    name: "RINGING SHRUTI",
+    desc: "Plaity Particle \u00b7 Ringy Sympath FX \u00b7 Reverb",
+    cr1: "CR1:AQsCBAMCCAgJAAtADQsOAQ8MEQQSZhMAFgIYQBkEGkAbBBwAHQEeCiUBJmAoDClgKzgsSkDNzEw-QYLC9T1CpXA9P0OSwvU9RJLC9T1F09j7OkYaBsY9R4jrUT9IN4zWPEkEAgE_S7_A-zpMo3AhP03I4_E-TgaDQT9SCdcjP1QK16M8VT0K1z5bhUKhPlxIlAc_XTpceD9epHB9P19KBP0-YMzMTD9hxCwjP2LvUTg_Y4jrUT9kz8xMP2WPwvU-ZwaDQT9ohUIhP2kEAgE_ap_PZz9rBoPBPmwmk0k_bQQCAT9ut9ttP28EAgE_cCaTST9xXS4XP3IAAAAAc8zMTD10____PnbGYjE_d61WKz94l8b3PsEI2hfnoD_LWwDECAIJAgACAAIAEjE",
+  },
+  {
+    slot: 16,
+    name: "ABYSSAL TRYTON",
+    desc: "Riftia \u00b7 Drone \u00b7 Tryads FX \u00b7 Tape Delay",
+    cr1: "CR1:ARoCBAQBBwMICgkACwUNDQ4BEAkRARJlEwUWAhcCGBAaIBsFHAEdBB4CJRsmGigQQI_CdT1BJoXrPkLLzEw-RIAULj9FbxKDOkYL16M-RwAAgD9ImpkZPkkAAAAASilcjz5LpptEO0yamXlATQAAgD9OAACAP09qUc9CUQAAgD9SAACAP1S7JKM9VbgeBT9bR-H6PlwI1yM_XfB6lD5e5dajPV9EChc_YI_CdT5hUrheP2LuKBw_Y-tRuD5kblyPPWW4HoU-ZyJcjz5oqEdhPmkK16M8agnXIz9rjML1PmzpUbg-bb71KD9ucT0KP29Vj8I-cNejcD9xfRSuPnKPwvU-c65HYT50wPUoP3a5HgU_d8fMTD94mJkZP8EI8pYAAAAAAADECAIHAgACAAIAxbo",
+  },
+];
+
+function renderFactoryBank() {
+  const wrap = $("factoryList");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  FACTORY_BANK.forEach((fp) => {
+    const row = document.createElement("div");
+    row.className = "factory-row";
+    row.innerHTML = `
+      <div class="factory-info">
+        <div class="factory-name"><span>${fmt2(fp.slot)}</span>${fp.name}</div>
+        <div class="factory-desc">${fp.desc}</div>
+      </div>
+      <div class="factory-btns">
+        <button class="sm" data-fa="inspect">Inspect</button>
+        <button class="sm green" data-fa="audition">Audition</button>
+        <button class="sm" data-fa="store">Store to Slot</button>
+      </div>`;
+    const btnInspect = row.querySelector('[data-fa="inspect"]');
+    const btnAudition = row.querySelector('[data-fa="audition"]');
+    const btnStore = row.querySelector('[data-fa="store"]');
+    btnInspect.onclick = () => {
+      const tlv = decodeCr1String(fp.cr1);
+      renderInspector(tlv, `FACTORY ${fmt2(fp.slot)} — ${fp.name}`);
+      updateCr1Box(tlv);
+      setStatus(`Inspecting factory preset "${fp.name}".`, "ok");
+    };
+    btnAudition.onclick = async () => {
+      if (!midi.connected) return;
+      try {
+        const tlv = decodeCr1String(fp.cr1);
+        state.busy = true; updateControls();
+        await midi.putSlot(0xFF, fp.name, tlv);
+        state.live.tlv = tlv;
+        state.live.dirty = true;
+        state.live.activeSlot = 0;
+        renderInspector(tlv, `LIVE AUDITION — ${fp.name}`);
+        updateCr1Box(tlv);
+        setStatus(`Auditioning factory preset "${fp.name}" live on FM-1 (RAM only — nothing overwritten).`, "ok");
+      } catch (e) {
+        setStatus("Audition failed: " + e.message, "err");
+      } finally {
+        state.busy = false; renderSidebar(); updateControls();
+      }
+    };
+    btnStore.onclick = async () => {
+      const idx = state.selected >= 0 ? state.selected : 0;
+      if (state.slots[idx].occupied && !confirm(`Overwrite slot ${fmt2(idx + 1)} ("${state.slots[idx].name}") with "${fp.name}"?`)) return;
+      try {
+        const tlv = decodeCr1String(fp.cr1);
+        state.selected = idx;
+        if (midi.connected) {
+          state.busy = true; updateControls();
+          await midi.putSlot(idx, fp.name, tlv);
+        }
+        state.slots[idx] = { idx, occupied: true, name: fp.name, tlv };
+        renderInspector(tlv, `${fmt2(idx + 1)} ${fp.name}`);
+        updateCr1Box(tlv);
+        setStatus(`Stored "${fp.name}" into slot ${fmt2(idx + 1)}${midi.connected ? " on FM-1" : " (offline staging)"}.`, "ok");
+      } catch (e) {
+        setStatus("Store failed: " + e.message, "err");
+      } finally {
+        state.busy = false; renderSidebar(); updateControls();
+      }
+    };
+    wrap.appendChild(row);
+  });
+}
+
+function updateFactoryButtons() {
+  const conn = midi.connected;
+  const busy = state.busy;
+  const rec = perfCap.recording;
+  const isSlot = state.selected >= 0 && state.selected < PRESET_COUNT;
+  document.querySelectorAll('#factoryList [data-fa="audition"]').forEach((b) => { b.disabled = !conn || busy || rec; });
+  document.querySelectorAll('#factoryList [data-fa="store"]').forEach((b) => {
+    b.disabled = busy || rec;
+    b.textContent = isSlot ? `Store -> ${fmt2(state.selected + 1)}` : "Store -> 01";
+  });
+  if ($("btnLoadFactoryAll")) $("btnLoadFactoryAll").disabled = busy || rec;
+}
+
+$("btnLoadFactoryAll").onclick = async () => {
+  const targets = [];
+  for (let i = 0; i < PRESET_COUNT && targets.length < FACTORY_BANK.length; i++) {
+    if (!state.slots[i].occupied) targets.push(i);
+  }
+  if (targets.length < FACTORY_BANK.length) {
+    setStatus(`Need ${FACTORY_BANK.length} empty slots (only ${targets.length} free). Clear some slots or store individually.`, "err");
+    return;
+  }
+  const slotList = targets.map((i) => fmt2(i + 1)).join(", ");
+  if (midi.connected && !confirm(`Load all ${FACTORY_BANK.length} factory presets into empty slots ${slotList} on your FM-1?`)) return;
+  try {
+    state.busy = true; updateControls();
+    for (let k = 0; k < FACTORY_BANK.length; k++) {
+      const fp = FACTORY_BANK[k];
+      const idx = targets[k];
+      const tlv = decodeCr1String(fp.cr1);
+      if (midi.connected) {
+        setStatus(`Writing "${fp.name}" to slot ${fmt2(idx + 1)} (${k + 1}/${FACTORY_BANK.length})...`, "busy");
+        await midi.putSlot(idx, fp.name, tlv);
+      }
+      state.slots[idx] = { idx, occupied: true, name: fp.name, tlv };
+    }
+    selectSlot(targets[0]);
+    setStatus(`Loaded ${FACTORY_BANK.length} factory presets into slots ${slotList}${midi.connected ? " on FM-1" : " (offline staging)"}.`, "ok");
+  } catch (e) {
+    setStatus("Factory bank load failed: " + e.message, "err");
+  } finally {
+    state.busy = false; renderSidebar(); updateControls();
+  }
+};
+
+$("btnDownloadFactoryBank").onclick = () => {
+  const presets = FACTORY_BANK.map((fp) => {
+    const tlv = decodeCr1String(fp.cr1);
+    return { slot: fp.slot, name: fp.name, cr1: fp.cr1, tlv_b64: toBase64Url(stripGlobalTags(tlv)) };
+  });
+  downloadJson("crescent-factory-bank.crescentbank.json", {
+    format: "crescent-bank",
+    version: 1,
+    exported_at: "2026-12-11T02:48:30.046Z",
+    presets,
+  });
+  setStatus(`Downloaded Crescent Factory Bank (${FACTORY_BANK.length} presets, .crescentbank.json).`, "ok");
+};
+
+// Boot UI
+renderFactoryBank();
+renderSidebar();
+selectSlot(0);
+renderInspector(new Uint8Array(0), "00 INIT PATCH");
+updateCr1Box(new Uint8Array(0));
+updateControls();
+</script>
+<script data-goatcounter="https://dr-saff.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
+</body>
+</html>

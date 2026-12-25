@@ -8,8 +8,10 @@ wait 100
 shot flare_boot.png
 wait 1600
 
-# Verify sample bank, alphabetical menus, and initial state (REC OFF, PLAY mode, KB OFF)
+# Verify sample bank, all 24 Plaits engines, alphabetical menus, and initial state (REC OFF, PLAY mode, KB OFF)
 expect samples 12
+expect plaits_count 24
+expect plaits_all24_ok 1
 expect menus_alpha 1
 expect screen 0
 expect step_rec 0
@@ -148,7 +150,27 @@ turn ALGO 1
 wait 40
 expect hot_list 3
 shot flare_hotlist_plaity.png
-turn ALGO -1
+turn ALGO 1
+wait 1050
+expect hot_list 0
+expect nan_cnt 0
+shot flare_pl_wavtbl.png
+turn ALGO -12
+wait 1050
+expect hot_list 0
+expect nan_cnt 0
+shot flare_pl_sixop.png
+turn ALGO 4
+wait 1050
+expect hot_list 0
+expect nan_cnt 0
+shot flare_pl_speech.png
+turn ALGO -12
+wait 1050
+expect hot_list 0
+expect nan_cnt 0
+shot flare_pl_chord.png
+turn ALGO 18
 wait 40
 turn PRESET -1
 wait 1050

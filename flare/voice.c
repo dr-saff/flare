@@ -50,7 +50,10 @@ static uint8_t  cur_scale_root  = 0u;
 
 void voice_set_step_samples(float step_samps)
 {
-    if (step_samps >= 400.0f && step_samps <= 180000.0f) g_step_samples = step_samps;
+    if (step_samps >= 400.0f && step_samps <= 180000.0f) {
+        g_step_samples = step_samps;
+        plaits_voice_set_tempo((44100.0f * 15.0f) / g_step_samples);
+    }
 }
 
 void voice_set_seq_clock(uint32_t tick, float tick_frac, uint8_t running)
@@ -252,36 +255,23 @@ static uint32_t mch_need_bytes(uint8_t mch)
     case MCH_LXR_DRUM:
     case MCH_LXR_SNARE:
     case MCH_LXR_FM:
-    case MCH_LXR_CYM:   return align16((uint32_t)sizeof(lxr_voice_t));
-    case MCH_SAMPLE:    return align16((uint32_t)sizeof(sample_voice_t));
-    case MCH_RIFTIA:    return align16((uint32_t)sizeof(osc_riftia_t));
-    case MCH_SWARMZ:    return align16((uint32_t)sizeof(osc_swarmz_t));
-    case MCH_RAINS:     return align16((uint32_t)sizeof(osc_rains_t));
-    case MCH_DRYAD:     return align16((uint32_t)sizeof(dryad_t));
-    case MCH_TRYAD:     return align16((uint32_t)sizeof(tryad_t));
-    case MCH_RINGY:     return align16((uint32_t)PLAITS_VOICE_BYTES);
-    default:            return 3072u; /* curated 7 Plaits engines each verified <= 3072 B by static_assert */
+    case MCH_LXR_CYM:     return align16((uint32_t)sizeof(lxr_voice_t));
+    case MCH_SAMPLE:      return align16((uint32_t)sizeof(sample_voice_t));
+    case MCH_RIFTIA:      return align16((uint32_t)sizeof(osc_riftia_t));
+    case MCH_SWARMZ:      return align16((uint32_t)sizeof(osc_swarmz_t));
+    case MCH_RAINS:       return align16((uint32_t)sizeof(osc_rains_t));
+    case MCH_DRYAD:       return align16((uint32_t)sizeof(dryad_t));
+    case MCH_TRYAD:       return align16((uint32_t)sizeof(tryad_t));
+    case MCH_RINGY:       return align16((uint32_t)PLAITS_VOICE_BYTES);
+    case MCH_PL_PARTICLE: return align16((uint32_t)PLAITS_VOICE_BYTES);
+    case MCH_PL_STRING:   return 16128u;
+    case MCH_PL_SPEECH:   return 15360u;
+    case MCH_PL_SIXOP1:
+    case MCH_PL_SIXOP2:
+    case MCH_PL_SIXOP3:   return 11776u;
+    case MCH_PL_STRMCH:   return 5120u;
+    default:              return 3072u; /* remaining 17 Plaits engines each <= 3072 B */
     }
-}
-
-static int mch_to_plaits(uint8_t mch)
-{
-    switch (mch) {
-    case MCH_PL_BD:    return PLAITS_BASS_DRUM;
-    case MCH_PL_SD:    return PLAITS_SNARE_DRUM;
-    case MCH_PL_HH:    return PLAITS_HI_HAT;
-    case MCH_PL_FM:    return PLAITS_FM;
-    case MCH_PL_NOISE: return PLAITS_NOISE;
-    case MCH_PL_MODAL: return PLAITS_MODAL;
-    default:           return PLAITS_VIRTUAL_ANALOG;
-    }
-}
-
-static int mch_is_plaits(uint8_t mch)
-{
-    return mch == MCH_PL_BD || mch == MCH_PL_SD || mch == MCH_PL_HH ||
-           mch == MCH_PL_FM || mch == MCH_PL_NOISE || mch == MCH_PL_MODAL ||
-           mch == MCH_PL_VA;
 }
 
 static int mch_is_lxr(uint8_t mch)
@@ -323,7 +313,7 @@ static void init_track_engine(int t, uint8_t mch, uint8_t sub)
         rings_voice_init(r->eng, (int)(sub % N_RINGS_MODEL));
     } else if (mch_is_plaits(mch)) {
         plaits_voice_init(r->eng, r->eng_bytes);
-        plaits_voice_set_engine(r->eng, mch_to_plaits(mch));
+        plaits_voice_set_engine(r->eng, mch_to_plaits_eng(mch));
     }
 }
 

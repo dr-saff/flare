@@ -2854,13 +2854,30 @@ static void draw_plaity_viz(int mch)
     p.k1 = k[0]; p.k2 = k[1]; p.k3 = k[2]; p.k4 = k[3];
     p.t = pv_anim_t; p.hit = pv_hit_env; p.age = pv_note_age; p.note = pv_last_note; p.atk = pv_last_attacks;
     switch (mch) {
-    case MCH_PL_VA:    pv_virt_an(&p); break;
-    case MCH_PL_FM:    pv_fm(&p);      break;
-    case MCH_PL_MODAL: pv_modal(&p);   break;
-    case MCH_PL_NOISE: pv_noise(&p);   break;
-    case MCH_PL_BD:    pv_bass_dr(&p); break;
-    case MCH_PL_SD:    pv_snare(&p);   break;
-    case MCH_PL_HH:    pv_hihat(&p);   break;
+    case MCH_PL_VA:       pv_virt_an(&p);   break;
+    case MCH_PL_WAVSHP:   pv_wavshp(&p);    break;
+    case MCH_PL_FM:       pv_fm(&p);        break;
+    case MCH_PL_GRAIN:    pv_grain(&p);     break;
+    case MCH_PL_WAVTBL:   pv_wavtbl(&p);    break;
+    case MCH_PL_STRING:   pv_string(&p);    break;
+    case MCH_PL_SWARM:    pv_swarm(&p);     break;
+    case MCH_PL_MODAL:    pv_modal(&p);     break;
+    case MCH_PL_ADDITIVE: pv_additive(&p);  break;
+    case MCH_PL_CHORD:    pv_chord(&p);     break;
+    case MCH_PL_NOISE:    pv_noise(&p);     break;
+    case MCH_PL_PARTICLE: pv_particle(&p);  break;
+    case MCH_PL_BD:       pv_bass_dr(&p);   break;
+    case MCH_PL_SD:       pv_snare(&p);     break;
+    case MCH_PL_HH:       pv_hihat(&p);     break;
+    case MCH_PL_SPEECH:   pv_speech(&p);    break;
+    case MCH_PL_VAVCF:    pv_va_vcf(&p);    break;
+    case MCH_PL_PHDIST:   pv_ph_dist(&p);   break;
+    case MCH_PL_TERRAIN:  pv_terrain(&p);   break;
+    case MCH_PL_STRMCH:   pv_str_mch(&p);   break;
+    case MCH_PL_CHIPTUNE: pv_chiptune(&p);  break;
+    case MCH_PL_SIXOP1:   pv_six_op_1(&p);  break;
+    case MCH_PL_SIXOP2:   pv_six_op_2(&p);  break;
+    case MCH_PL_SIXOP3:   pv_six_op_3(&p);  break;
     default: break;
     }
 }

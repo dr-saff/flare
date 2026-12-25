@@ -62,7 +62,7 @@ Shows live peak and level bars for all 8 tracks (`T1`–`T8`) with 2-letter mach
 
 ---
 
-### EDIT — Track Machines (18 Engines)
+### EDIT — Track Machines (35 Engines)
 ![Plaits Snare Drum](img/edit_snare.png)
 ![Rains droplet synthesizer](img/edit_rains.png)
 ![Swarmz oscillator](img/edit_swarmz.png)
@@ -95,14 +95,29 @@ Shows live peak and level bars for all 8 tracks (`T1`–`T8`) with 2-letter mach
   - **`SWARMZ`:** Detuned swarm oscillator across the same 18 tuning worlds (`SHAPE`, `SPREAD` with fine 1% low-end resolution below 24%, `TUNING`, `XMOD`; `ALGORITHM` `MOD` cross-mod/topology, P-lockable).
   - **`TRYADS`:** Three coupled resonators in an equilateral feedback triangle with asymmetric analogue overdrive (`COUPLE` `SOLO..STORM`, `DRIVE` `CLEAN..BLAZE`, `RATIO` across 11 voicings `SUB5..2OCT`, `FILTER` `DEEP..GLASS`; `ALGORITHM` `MORPH` across 17 3-body material triples, P-lockable).
 - **`RINGY` (Mutable Instruments Rings):** Physical-modeling resonator synth (`ALGORITHM` picks `FM VOICE`, `MODAL`, `STRING`, or `SYMPATH` alphabetically; `K1`–`K4` control `STRUCT` / `CHORD` / `RATIO`, `BRIGHT`, `DAMP` up to `INF`, and `POS` / `FDBK`, following MI Rings `DAMP` polarity `0%` short/damped → `100%` long/open ring).
-- **`PLAITY` (Curated Plaits — `ALGORITHM` picks `BASS DR`, `FM`, `HI-HAT`, `MODAL`, `NOISE`, `SNARE`, `VIRT AN`):** Vendored Mutable Instruments Plaits v1.2 DSP with Crescent's exact parameter mappings, labels, and crisp native 1:1 visuals:
-  - **`BASS DR`:** Analog/synthetic bass drum (`BRIGHT`, `DECAY`, `ATTACK`, `SYNTH`).
-  - **`FM`:** 2-op FM voice (`INDEX`, `FDBK`, `RATIO`, `SUB`).
-  - **`HI-HAT`:** Metallic/noise hi-hat (`HPF`, `DECAY`, `NOISE`, `RING`).
-  - **`MODAL`:** Modal mallet resonator (`BRIGHT`, `DECAY`, `MATRL`, `MALLET`).
-  - **`NOISE`:** Variable-clock filtered noise (`CLOCK`, `RESO`, `FILTER`, `BANDS`).
-  - **`SNARE`:** Analog/synthetic snare drum (`TONE`, `DECAY`, `SNAP`, `SYNTH`).
-  - **`VIRT AN`:** Dual virtual-analog oscillators (`WAVE 1`, `WAVE 2`, `DETUNE`, `RAW`).
+- **`PLAITY` (Full Mutable Instruments Plaits v1.2 — all 24 alphabetical engines via `ALGORITHM`):** Identical DSP, parameter mappings, value labels, live DX7 patch names / spoken word readouts, and native visuals as Crescent:
+  - `ADDITIVE` (`CENTR`, `TILT`, `BUMPS`, `ORGAN`)
+  - `BASS DR` (`BRIGHT`, `DECAY`, `ATTACK`, `SYNTH`)
+  - `CHIPTUNE` (`ARP`, `WAVE`, `CHORD`, `BASS` — auto-clocked to master tempo)
+  - `CHORD` (`INVERT`, `VOICE`, `CHORD`, `BASS`)
+  - `FM` (`INDEX`, `FDBK`, `RATIO`, `SUB`)
+  - `GRAIN` (`FORMNT`, `WIDTH`, `RATIO`, `VOSIM`)
+  - `HI-HAT` (`HPF`, `DECAY`, `NOISE`, `RING`)
+  - `MODAL` (`BRIGHT`, `DECAY`, `MATRL`, `MALLET`)
+  - `NOISE` (`CLOCK`, `RESO`, `FILTER`, `BANDS`)
+  - `PARTICLE` (`DENS`, `FILTER`, `SPREAD`, `DRY`)
+  - `PH DIST` (`DEPTH`, `ASYM`, `RATIO`, `SINE`)
+  - `SIX-OP 1` / `SIX-OP 2` / `SIX-OP 3` (`BRIGHT`, `ENV`, `PATCH` `#01..#32` with live 10-char DX7 patch name & constellation, `DRIVE`)
+  - `SNARE` (`TONE`, `DECAY`, `SNAP`, `SYNTH`)
+  - `SPEECH` (`VOICE`, `WORD` / `VOWEL`, `BANK` `FORMNT..SYNTH` with live spoken word readout, `RAW`)
+  - `STR MCH` (`FILTER`, `REGIST`, `CHORD`, `CHORUS`)
+  - `STRING` (`BRIGHT`, `DECAY`, `INHARM`, `PLUCK`)
+  - `SWARM` (`RATE`, `SHAPE`, `SPREAD`, `GRAINS`)
+  - `TERRAIN` (`PATH`, `OFFSET`, `MAP`, `FOLD`)
+  - `VA VCF` (`CUTOFF`, `WAVE`, `RESO`, `HPF`)
+  - `VIRT AN` (`WAVE 1`, `WAVE 2`, `DETUNE`, `RAW`)
+  - `WAVSHP` (`FOLD`, `ASYM`, `SHAPE`, `SINE`)
+  - `WAVTBL` (`ROW`, `COL`, `BANK`, `LO-FI`)
 
 ---
 

@@ -19,7 +19,7 @@ enum {
     N_BUS       = 11
 };
 
-/* 18 Track Machines (strictly alphabetical for UI lists) */
+/* 35 Track Machines (IDs 0..17 preserved for flash pattern compatibility; 18..34 append remaining 17 Plaits v1.2 engines) */
 enum {
     MCH_DRYAD = 0,
     MCH_LXR_CYM,
@@ -39,6 +39,24 @@ enum {
     MCH_SAMPLE,
     MCH_SWARMZ,
     MCH_TRYAD,
+    /* Remaining 17 Plaits v1.2 engines (completing all 24 Crescent Plaity engines) */
+    MCH_PL_ADDITIVE,
+    MCH_PL_CHIPTUNE,
+    MCH_PL_CHORD,
+    MCH_PL_GRAIN,
+    MCH_PL_PARTICLE,
+    MCH_PL_PHDIST,
+    MCH_PL_SIXOP1,
+    MCH_PL_SIXOP2,
+    MCH_PL_SIXOP3,
+    MCH_PL_SPEECH,
+    MCH_PL_STRMCH,
+    MCH_PL_STRING,
+    MCH_PL_SWARM,
+    MCH_PL_TERRAIN,
+    MCH_PL_VAVCF,
+    MCH_PL_WAVSHP,
+    MCH_PL_WAVTBL,
     N_MCH
 };
 
@@ -48,19 +66,36 @@ static const char *const MCH_NAMES[N_MCH] = {
     "LXR DRUM",
     "LXR FM",
     "LXR SNARE",
-    "PL BD",
+    "PL BASS DR",
     "PL FM",
-    "PL HH",
+    "PL HI-HAT",
     "PL MODAL",
     "PL NOISE",
-    "PL SD",
-    "PL VA",
+    "PL SNARE",
+    "PL VIRT AN",
     "RAINS",
     "RIFTIA",
     "RINGY",
     "SAMPLE",
     "SWARMZ",
     "TRYADS",
+    "PL ADDITIVE",
+    "PL CHIPTUNE",
+    "PL CHORD",
+    "PL GRAIN",
+    "PL PARTICLE",
+    "PL PH DIST",
+    "PL SIX-OP 1",
+    "PL SIX-OP 2",
+    "PL SIX-OP 3",
+    "PL SPEECH",
+    "PL STR MCH",
+    "PL STRING",
+    "PL SWARM",
+    "PL TERRAIN",
+    "PL VA VCF",
+    "PL WAVSHP",
+    "PL WAVTBL",
 };
 
 /* Grouped top-level EDIT oscillator families on PRESET (strictly alphabetical, matching Crescent) */
@@ -81,8 +116,8 @@ static const char *const OSCFAM_NAMES[N_OSCFAM] = {
     "DRYADS", "LXR", "PLAITY", "RAINS", "RIFTIA", "RINGY", "SAMPLE", "SWARMZ", "TRYADS"
 };
 
-/* Secondary menus picked via ALGORITHM when family is LXR or PLAITY (strictly alphabetical) */
-enum { N_LXR_SUB = 4, N_PL_SUB = 7 };
+/* Secondary menus picked via ALGORITHM when family is LXR or PLAITY (strictly alphabetical, matching Crescent) */
+enum { N_LXR_SUB = 4, N_PL_SUB = 24 };
 static const uint8_t LXR_SUB_MCH[N_LXR_SUB] = {
     MCH_LXR_CYM, MCH_LXR_DRUM, MCH_LXR_FM, MCH_LXR_SNARE
 };
@@ -94,20 +129,82 @@ static const char *const LXR_SUB_SHORT[N_LXR_SUB] = {
 };
 
 static const uint8_t PL_SUB_MCH[N_PL_SUB] = {
-    MCH_PL_BD, MCH_PL_FM, MCH_PL_HH, MCH_PL_MODAL, MCH_PL_NOISE, MCH_PL_SD, MCH_PL_VA
+    MCH_PL_ADDITIVE, MCH_PL_BD,       MCH_PL_CHIPTUNE, MCH_PL_CHORD,
+    MCH_PL_FM,       MCH_PL_GRAIN,    MCH_PL_HH,       MCH_PL_MODAL,
+    MCH_PL_NOISE,    MCH_PL_PARTICLE, MCH_PL_PHDIST,   MCH_PL_SIXOP1,
+    MCH_PL_SIXOP2,   MCH_PL_SIXOP3,   MCH_PL_SD,       MCH_PL_SPEECH,
+    MCH_PL_STRMCH,   MCH_PL_STRING,   MCH_PL_SWARM,    MCH_PL_TERRAIN,
+    MCH_PL_VAVCF,    MCH_PL_VA,       MCH_PL_WAVSHP,   MCH_PL_WAVTBL
 };
 static const char *const PL_SUB_NAMES[N_PL_SUB] = {
-    "BASS DR", "FM", "HI-HAT", "MODAL", "NOISE", "SNARE", "VIRT AN"
+    "ADDITIVE", "BASS DR",  "CHIPTUNE", "CHORD",
+    "FM",       "GRAIN",    "HI-HAT",   "MODAL",
+    "NOISE",    "PARTICLE", "PH DIST",  "SIX-OP 1",
+    "SIX-OP 2", "SIX-OP 3", "SNARE",    "SPEECH",
+    "STR MCH",  "STRING",   "SWARM",    "TERRAIN",
+    "VA VCF",   "VIRT AN",  "WAVSHP",   "WAVTBL"
 };
 static const char *const PL_SUB_SHORT[N_PL_SUB] = {
-    "BD", "FM", "HH", "MDL", "NOIS", "SD", "VA"
+    "ADD",  "BD",   "CHP",  "CHD",
+    "FM",   "GRN",  "HH",   "MDL",
+    "NOIS", "PRT",  "PHD",  "6OP1",
+    "6OP2", "6OP3", "SD",   "SPC",
+    "SMCH", "STR",  "SWM",  "TER",
+    "VCF",  "VA",   "WSH",  "WTB"
 };
+
+static inline int mch_is_plaits(uint8_t mch)
+{
+    return (mch >= MCH_PL_BD && mch <= MCH_PL_VA) ||
+           (mch >= MCH_PL_ADDITIVE && mch <= MCH_PL_WAVTBL);
+}
+
+static inline int mch_plaits_sub_idx(uint8_t mch)
+{
+    int i;
+    for (i = 0; i < N_PL_SUB; i++) {
+        if (PL_SUB_MCH[i] == mch) return i;
+    }
+    return 0;
+}
+
+/* Map MCH_PL_* to exact PLAITS_* enum (0..23 in lib/plaits_voice.h & Crescent FMT[24][3]) */
+static inline int mch_to_plaits_eng(uint8_t mch)
+{
+    switch (mch) {
+    case MCH_PL_VA:       return 0;  /* PLAITS_VIRTUAL_ANALOG */
+    case MCH_PL_WAVSHP:   return 1;  /* PLAITS_WAVESHAPING */
+    case MCH_PL_FM:       return 2;  /* PLAITS_FM */
+    case MCH_PL_GRAIN:    return 3;  /* PLAITS_GRAIN */
+    case MCH_PL_WAVTBL:   return 4;  /* PLAITS_WAVETABLE */
+    case MCH_PL_STRING:   return 5;  /* PLAITS_STRING */
+    case MCH_PL_SWARM:    return 6;  /* PLAITS_SWARM */
+    case MCH_PL_MODAL:    return 7;  /* PLAITS_MODAL */
+    case MCH_PL_ADDITIVE: return 8;  /* PLAITS_ADDITIVE */
+    case MCH_PL_CHORD:    return 9;  /* PLAITS_CHORD */
+    case MCH_PL_NOISE:    return 10; /* PLAITS_NOISE */
+    case MCH_PL_PARTICLE: return 11; /* PLAITS_PARTICLE */
+    case MCH_PL_BD:       return 12; /* PLAITS_BASS_DRUM */
+    case MCH_PL_SD:       return 13; /* PLAITS_SNARE_DRUM */
+    case MCH_PL_HH:       return 14; /* PLAITS_HI_HAT */
+    case MCH_PL_SPEECH:   return 15; /* PLAITS_SPEECH */
+    case MCH_PL_VAVCF:    return 16; /* PLAITS_VIRTUAL_ANALOG_VCF */
+    case MCH_PL_PHDIST:   return 17; /* PLAITS_PHASE_DISTORTION */
+    case MCH_PL_TERRAIN:  return 18; /* PLAITS_WAVE_TERRAIN */
+    case MCH_PL_STRMCH:   return 19; /* PLAITS_STRING_MACHINE */
+    case MCH_PL_CHIPTUNE: return 20; /* PLAITS_CHIPTUNE */
+    case MCH_PL_SIXOP1:   return 21; /* PLAITS_SIX_OP_1 */
+    case MCH_PL_SIXOP2:   return 22; /* PLAITS_SIX_OP_2 */
+    case MCH_PL_SIXOP3:   return 23; /* PLAITS_SIX_OP_3 */
+    default:              return 0;
+    }
+}
 
 static inline uint8_t osc_family_of(uint8_t mch)
 {
     if (mch == MCH_DRYAD) return OSCFAM_DRYAD;
     if (mch >= MCH_LXR_CYM && mch <= MCH_LXR_SNARE) return OSCFAM_LXR;
-    if (mch >= MCH_PL_BD && mch <= MCH_PL_VA) return OSCFAM_PLAITY;
+    if (mch_is_plaits(mch)) return OSCFAM_PLAITY;
     if (mch == MCH_RAINS) return OSCFAM_RAINS;
     if (mch == MCH_RIFTIA) return OSCFAM_RIFTIA;
     if (mch == MCH_RINGY) return OSCFAM_RINGY;
@@ -119,28 +216,47 @@ static inline uint8_t osc_family_of(uint8_t mch)
 static const char *const MCH_SHORT[N_MCH] = {
     "DR", "CY", "BD", "FM", "SD",
     "PB", "PF", "PH", "PM", "NS", "PS", "VA",
-    "RN", "RF", "RG", "SM", "SW", "TR"
+    "RN", "RF", "RG", "SM", "SW", "TR",
+    "AD", "CP", "CH", "GR", "PT", "PD", "61", "62", "63",
+    "SP", "SM", "ST", "SW", "TR", "VC", "WS", "WT"
 };
 
 static const char *const MCH_K_LABELS[N_MCH][4] = {
-    /* DRYAD     */ { "COUPLE", "DRIVE",  "RATIO",  "FILTER" },
-    /* LXR CYM   */ { "RATIO1", "RATIO2", "METAL",  "SHIM"   },
-    /* LXR DRUM  */ { "SWEEP",  "FM AMT", "FM RAT", "CLICK"  },
-    /* LXR FM    */ { "RATIO",  "INDEX",  "SWEEP",  "SNAP"   },
-    /* LXR SNARE */ { "SNAP",   "TONE",   "BODY",   "WIRE"   },
-    /* PL BD     */ { "BRIGHT", "DECAY",  "ATTACK", "SYNTH"  },
-    /* PL FM     */ { "INDEX",  "FDBK",   "RATIO",  "SUB"    },
-    /* PL HH     */ { "HPF",    "DECAY",  "NOISE",  "RING"   },
-    /* PL MODAL  */ { "BRIGHT", "DECAY",  "MATRL",  "MALLET" },
-    /* PL NOISE  */ { "CLOCK",  "RESO",   "FILTER", "BANDS"  },
-    /* PL SD     */ { "TONE",   "DECAY",  "SNAP",   "SYNTH"  },
-    /* PL VA     */ { "WAVE 1", "WAVE 2", "DETUNE", "RAW"    },
-    /* RAINS     */ { "TONE",   "PITCH",  "SCATR",  "FLOW"   },
-    /* RIFTIA    */ { "CENTR",  "SHAPE",  "TUNING", "DETUNE" },
-    /* RINGY     */ { "STRUCT", "BRIGHT", "DAMP",   "POS"    },
-    /* SAMPLE    */ { "TUNE",   "START",  "DECAY",  "SHIM"   },
-    /* SWARMZ    */ { "SHAPE",  "SPREAD", "TUNING", "XMOD"   },
-    /* TRYAD     */ { "COUPLE", "DRIVE",  "RATIO",  "FILTER" },
+    /* DRYAD       */ { "COUPLE", "DRIVE",  "RATIO",  "FILTER" },
+    /* LXR CYM     */ { "RATIO1", "RATIO2", "METAL",  "SHIM"   },
+    /* LXR DRUM    */ { "SWEEP",  "FM AMT", "FM RAT", "CLICK"  },
+    /* LXR FM      */ { "RATIO",  "INDEX",  "SWEEP",  "SNAP"   },
+    /* LXR SNARE   */ { "SNAP",   "TONE",   "BODY",   "WIRE"   },
+    /* PL BD       */ { "BRIGHT", "DECAY",  "ATTACK", "SYNTH"  },
+    /* PL FM       */ { "INDEX",  "FDBK",   "RATIO",  "SUB"    },
+    /* PL HH       */ { "HPF",    "DECAY",  "NOISE",  "RING"   },
+    /* PL MODAL    */ { "BRIGHT", "DECAY",  "MATRL",  "MALLET" },
+    /* PL NOISE    */ { "CLOCK",  "RESO",   "FILTER", "BANDS"  },
+    /* PL SD       */ { "TONE",   "DECAY",  "SNAP",   "SYNTH"  },
+    /* PL VA       */ { "WAVE 1", "WAVE 2", "DETUNE", "RAW"    },
+    /* RAINS       */ { "TONE",   "PITCH",  "SCATR",  "FLOW"   },
+    /* RIFTIA      */ { "CENTR",  "SHAPE",  "TUNING", "DETUNE" },
+    /* RINGY       */ { "STRUCT", "BRIGHT", "DAMP",   "POS"    },
+    /* SAMPLE      */ { "TUNE",   "START",  "DECAY",  "SHIM"   },
+    /* SWARMZ      */ { "SHAPE",  "SPREAD", "TUNING", "XMOD"   },
+    /* TRYAD       */ { "COUPLE", "DRIVE",  "RATIO",  "FILTER" },
+    /* PL ADDITIVE */ { "CENTR",  "TILT",   "BUMPS",  "ORGAN"  },
+    /* PL CHIPTUNE */ { "ARP",    "WAVE",   "CHORD",  "BASS"   },
+    /* PL CHORD    */ { "INVERT", "VOICE",  "CHORD",  "BASS"   },
+    /* PL GRAIN    */ { "FORMNT", "WIDTH",  "RATIO",  "VOSIM"  },
+    /* PL PARTICLE */ { "DENS",   "FILTER", "SPREAD", "DRY"    },
+    /* PL PH DIST  */ { "DEPTH",  "ASYM",   "RATIO",  "SINE"   },
+    /* PL SIX-OP 1 */ { "BRIGHT", "ENV",    "PATCH",  "DRIVE"  },
+    /* PL SIX-OP 2 */ { "BRIGHT", "ENV",    "PATCH",  "DRIVE"  },
+    /* PL SIX-OP 3 */ { "BRIGHT", "ENV",    "PATCH",  "DRIVE"  },
+    /* PL SPEECH   */ { "VOICE",  "WORD",   "BANK",   "RAW"    },
+    /* PL STR MCH  */ { "FILTER", "REGIST", "CHORD",  "CHORUS" },
+    /* PL STRING   */ { "BRIGHT", "DECAY",  "INHARM", "PLUCK"  },
+    /* PL SWARM    */ { "RATE",   "SHAPE",  "SPREAD", "GRAINS" },
+    /* PL TERRAIN  */ { "PATH",   "OFFSET", "MAP",    "FOLD"   },
+    /* PL VA VCF   */ { "CUTOFF", "WAVE",   "RESO",   "HPF"    },
+    /* PL WAVSHP   */ { "FOLD",   "ASYM",   "SHAPE",  "SINE"   },
+    /* PL WAVTBL   */ { "ROW",    "COL",    "BANK",   "LO-FI"  },
 };
 
 /* 18 Riftia / Swarmz tuning world short names (matches Crescent 1:1) */

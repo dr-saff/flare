@@ -18,7 +18,7 @@ credits = "Built on fm1-base (Charles Vestal) and felucca-bsp (Leo Kuroshita / H
 
 o2 = ["voice.c", "fx.c"]
 unity_opt = "z"
-cxx_opt = "s"
+cxx_opt = "z"
 cxx_os = [
     "flare/plaits_wrap.cc",
     "flare/clouds_reverb_wrap.cc",
@@ -52,7 +52,7 @@ vendored = ["hw/"]
 
 loader_theme = ["#000000", "#F0E8D8", "#FF6B00", "#662A00"]
 
-# Curated Mutable Instruments C++ DSP (7 Plaits engines + Rings + Clouds Stretch/Loop + Clouds Reverb)
+# Full Mutable Instruments C++ DSP (all 24 Plaits v1.2 engines + Rings + Clouds Stretch/Loop + Clouds Reverb)
 cxx = [
     "flare/plaits_wrap.cc",
     "flare/clouds_reverb_wrap.cc",
@@ -65,13 +65,39 @@ cxx = [
     "third_party/vendor/mutable-instruments/clouds/dsp/correlator.cc",
     "third_party/vendor/mutable-instruments/clouds/resources.cc",
     "third_party/vendor/mutable-instruments/plaits/dsp/engine/virtual_analog_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/waveshaping_engine.cc",
     "third_party/vendor/mutable-instruments/plaits/dsp/engine/fm_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/grain_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/wavetable_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/string_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/swarm_engine.cc",
     "third_party/vendor/mutable-instruments/plaits/dsp/engine/modal_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/additive_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/chord_engine.cc",
     "third_party/vendor/mutable-instruments/plaits/dsp/engine/noise_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/particle_engine.cc",
     "third_party/vendor/mutable-instruments/plaits/dsp/engine/bass_drum_engine.cc",
     "third_party/vendor/mutable-instruments/plaits/dsp/engine/snare_drum_engine.cc",
     "third_party/vendor/mutable-instruments/plaits/dsp/engine/hi_hat_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine/speech_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine2/virtual_analog_vcf_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine2/phase_distortion_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine2/wave_terrain_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine2/string_machine_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine2/chiptune_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/engine2/six_op_engine.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/fm/algorithms.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/fm/dx_units.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/speech/lpc_speech_synth.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/speech/lpc_speech_synth_controller.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/speech/lpc_speech_synth_phonemes.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/speech/lpc_speech_synth_words.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/speech/naive_speech_synth.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/speech/sam_speech_synth.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/chords/chord_bank.cc",
     "third_party/vendor/mutable-instruments/plaits/dsp/physical_modelling/modal_voice.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/physical_modelling/string_voice.cc",
+    "third_party/vendor/mutable-instruments/plaits/dsp/physical_modelling/string.cc",
     "third_party/vendor/mutable-instruments/plaits/dsp/physical_modelling/resonator.cc",
     "third_party/vendor/mutable-instruments/plaits/resources.cc",
     "third_party/vendor/mutable-instruments/stmlib/dsp/units.cc",

@@ -12,7 +12,7 @@
 #include "cloudy_fx.h"
 #include "fx_sap.h"
 #include "filter_multi.h"
-extern float plaits_fm_ratio(float harmonics01);
+#include "plaits_voice.h"
 
 #ifndef FM1B_BUILD
 #define FM1B_BUILD 0u
@@ -1123,6 +1123,7 @@ void app_init(void)
     fx_init();
     load_from_flash();
     voice_set_scale(glo.scale, glo.scale_root);
+    plaits_voice_set_tempo((float)glo.tempo_bpm);
     work_log_gc_all_boot();
     (void)voice_sync_kit(&pat);
     fx_snap[0] = fx_snap[1] = pat.fx;
@@ -1823,7 +1824,7 @@ static void handle_encoders(void)
         if (e_pre != 0) {
             uint8_t prev_mch = tc->machine;
             if (tc->machine >= MCH_LXR_CYM && tc->machine <= MCH_LXR_SNARE) last_lxr_mch[last_trk] = tc->machine;
-            else if (tc->machine >= MCH_PL_BD && tc->machine <= MCH_PL_VA)  last_plaits_mch[last_trk] = tc->machine;
+            else if (mch_is_plaits(tc->machine)) last_plaits_mch[last_trk] = tc->machine;
             uint8_t fam = (uint8_t)((osc_family_of(tc->machine) + N_OSCFAM + (e_pre > 0 ? 1 : -1)) % N_OSCFAM);
             switch (fam) {
             case OSCFAM_DRYAD:  tc->machine = MCH_DRYAD; break;
@@ -1864,10 +1865,11 @@ static void handle_encoders(void)
                 ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
                 touch_hot_list(HL_LXR_SUB);
                 dirty = 1u;
-            } else if (tc->machine >= MCH_PL_BD && tc->machine <= MCH_PL_VA) {
-                int pos = 0, pi;
-                for (pi = 0; pi < N_PL_SUB; pi++) if (PL_SUB_MCH[pi] == tc->machine) { pos = pi; break; }
-                tc->machine = PL_SUB_MCH[(pos + N_PL_SUB + (e_alg > 0 ? 1 : -1)) % N_PL_SUB];
+            } else if (mch_is_plaits(tc->machine)) {
+                int pos = mch_plaits_sub_idx(tc->machine);
+                int next = (pos + (int)e_alg) % N_PL_SUB;
+                if (next < 0) next += N_PL_SUB;
+                tc->machine = PL_SUB_MCH[next];
                 last_plaits_mch[last_trk] = tc->machine;
                 ui_ev_push(UIEV_SYNC_KIT, 0u, 0, 0u);
                 touch_hot_list(HL_PLAITY_SUB);
@@ -3184,15 +3186,6 @@ static inline int32_t clampi(int32_t v, int32_t lo, int32_t hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-static inline float plaits_wavshp_sample(float ph, float k1, float k2, float k3, float k4, float note)
-{
-    (void)ph; (void)k1; (void)k2; (void)k3; (void)k4; (void)note; return 0.0f;
-}
-static inline float plaits_wavtbl_sample(float u, float k3, float r, float k2)
-{
-    (void)u; (void)k3; (void)r; (void)k2; return 0.0f;
-}
-
 #define CRESCENT_LOGO_W FLARE_LOGO_W
 #define CRESCENT_LOGO_H FLARE_LOGO_H
 static const uint8_t *crescent_logo_unpack(void)
@@ -3478,19 +3471,279 @@ static const char *sap_k_label(uint8_t sub_alpha, int i)
     return SL[sub_alpha % N_SAP_SUB][i & 3];
 }
 
+enum {
+    KF_PCT = 0, KF_BPCT, KF_RATIO, KF_HZ, KF_INT, KF_ENUM,
+    KF_VA_W, KF_VA_DET, KF_ST24, KF_ST48, KF_CHORD_V, KF_NOISE_Q,
+    KF_PART_F, KF_STR_FLT, KF_CHIP_ARP, KF_SWARM_SH
+};
+
+static APP_MINSIZE void sel_pfx_int_fl(char *t, const char *pfx, int32_t n, const char *sfx)
+{
+    char nb[12];
+    t[0] = 0;
+    if (pfx) str_append(t, pfx);
+    itoa_dec(n, nb);
+    str_append(t, nb);
+    if (sfx) str_append(t, sfx);
+}
+
+/* Exact Crescent Plaity Speech bank & word mapping (mirroring speech_engine.cc & lpc_speech_synth_controller.h) */
+static int speech_bank_from_h_fl(float h)
+{
+    float g = fm_clampf(h, 0.0f, 1.0f) * 6.0f;
+    if (g <= 2.0f) return g < 0.5f ? -3 : (g < 1.5f ? -2 : -1);
+    return (int)clampi((int32_t)((g - 2.0f) * 1.65f), 0, 5) - 1;
+}
+
+static const char *speech_bank_name_fl(int bank)
+{
+    static const char *const B[8] = { "FORMNT", "SAM", "LPC", "COLOR", "NUM", "ABC", "NATO", "SYNTH" };
+    return B[clampi(bank + 3, 0, 7)];
+}
+
+static APP_MINSIZE void speech_word_info_fl(int bank, float m, char *out, int *wi_out, int *nw_out)
+{
+    static const uint8_t NW[5] = { 7, 11, 26, 26, 22 };
+    static const char *const W[4] = {
+        "RED\0ORANGE\0YELLOW\0GREEN\0BLUE\0INDIGO\0VIOLET",
+        "ZERO\0ONE\0TWO\0THREE\0FOUR\0FIVE\0SIX\0SEVEN\0EIGHT\0NINE\0TEN",
+        "ALPHA\0BRAVO\0CHARLIE\0DELTA\0ECHO\0FOXTROT\0GOLF\0HOTEL\0INDIA\0JULIET\0KILO\0LIMA\0MIKE\0"
+        "NOVEMBER\0OSCAR\0PAPA\0QUEBEC\0ROMEO\0SIERRA\0TANGO\0UNIFORM\0VICTOR\0WHISKEY\0XRAY\0YANKEE\0ZULU",
+        "ANALOG\0CIRCUIT\0CLOCK\0CONTROL\0DIGITAL\0ELECTRONIC\0FILTER\0FREQUENCY\0GENERATOR\0INSTRUMENT\0"
+        "KNOB\0MACHINE\0MODULAR\0MODULATOR\0OPERATOR\0OSCILLATOR\0PATCH\0SEQUENCER\0SYNTHESIZER\0VCA\0VOLTAGE\0WAVEFORM"
+    };
+    if (bank < 0 || bank >= 5) {
+        if (wi_out) *wi_out = 0;
+        if (nw_out) *nw_out = 0;
+        if (out) str_set(out, bank == -3 ? "FORMANT" : (bank == -2 ? "SAM" : "LPC PHONEME"));
+        return;
+    }
+    {
+        int nw = NW[bank];
+        int wi = (int)clampi((int32_t)(fm_clampf(m, 0.0f, 1.0f) * (float)nw), 0, nw - 1);
+        if (wi_out) *wi_out = wi;
+        if (nw_out) *nw_out = nw;
+        if (!out) return;
+        if (bank == 2) {
+            str_set(out, "LETTER A");
+            out[7] = (char)('A' + wi);
+        } else {
+            const char *p = W[bank < 2 ? bank : bank - 1];
+            int k = wi;
+            while (k-- > 0) { while (*p) p++; p++; }
+            str_set(out, p);
+        }
+    }
+}
+
+/* Exact Crescent 24-engine Plaity K1..K3 knob unit formatter */
+static APP_MINSIZE __attribute__((noinline)) void fmt_plaits_knob_fl(
+    int eng, int col, float v, float h_k2, char out[16], int *bip_out, const char **lbl_override)
+{
+    static const char *const ENUMS[12] = {
+        "TRI\0SLOPE\0SQR\0WAVE",
+        "BEAM\0TUBE\0DRUM\0BOWL",
+        "LP\0BP\0HP",
+        "SNAP\0FM\0DRIVE",
+        "BODY\0BAL\0WIRE",
+        "METAL\0MIX\0NOISE",
+        "",
+        "SUB\0SAW\0SQR\0PW",
+        "8'\0" "8'+4'\0" "4'\0FULL\0SQR",
+        "PW10\0PW25\0SQR\0SYNC2\0SYNC5",
+        "SLOW\0NORM\0FAST",
+        "OCT\0" "5TH\0SUS4\0MIN\0m7\0m9\0m11\0" "6/9\0M9\0M7\0MAJ",
+    };
+    static const uint8_t ENUM_N[12] = { 4, 4, 3, 3, 3, 3, 1, 4, 5, 5, 3, 11 };
+    static const float HZ_SPEC[5][2] = {
+        { 32.703f, 7.0f },
+        { 2.0f,    7.5f },
+        { 16.352f, 9.6667f },
+        { 261.63f, 5.0f },
+        { 65.406f, 10.0f },
+    };
+    static const struct { const char *pfx, *sfx; uint8_t lo, span, flags; } INT_SPEC[9] = {
+        { 0,      0,     1,  7, 1 },
+        { "BNK ", 0,     1,  3, 1 },
+        { 0,      " PK", 1,  5, 1 },
+        { "INV ", 0,     1, 19, 1 },
+        { "#",    0,     1, 15, 1 },
+        { 0,      "%",  50, 49, 0 },
+        { 0,      "%",  10, 90, 0 },
+        { "MAP ", 0,     1,  7, 1 },
+        { "#",    0,     1, 31, 2 },
+    };
+    static const uint8_t FMT[24][3] = {
+        { KF_VA_W,    KF_VA_W,     KF_VA_DET }, /* 0  VIRT AN */
+        { KF_PCT,     KF_BPCT,     KF_ENUM   }, /* 1  WAVSHP */
+        { KF_PCT,     KF_BPCT,     KF_RATIO  }, /* 2  FM */
+        { KF_HZ,      KF_PCT,      KF_ST24   }, /* 3  GRAIN */
+        { KF_INT,     KF_INT,      KF_INT    }, /* 4  WAVTBL */
+        { KF_PCT,     KF_PCT,      KF_PCT    }, /* 5  STRING */
+        { KF_HZ,      KF_SWARM_SH, KF_PCT    }, /* 6  SWARM */
+        { KF_PCT,     KF_PCT,      KF_ENUM   }, /* 7  MODAL */
+        { KF_PCT,     KF_PCT,      KF_INT    }, /* 8  ADDITIVE */
+        { KF_INT,     KF_CHORD_V,  KF_ENUM   }, /* 9  CHORD */
+        { KF_HZ,      KF_NOISE_Q,  KF_ENUM   }, /* 10 NOISE */
+        { KF_PCT,     KF_PART_F,   KF_ST48   }, /* 11 PARTICLE */
+        { KF_PCT,     KF_PCT,      KF_ENUM   }, /* 12 BASS DR */
+        { KF_PCT,     KF_PCT,      KF_ENUM   }, /* 13 SNARE */
+        { KF_HZ,      KF_PCT,      KF_ENUM   }, /* 14 HI-HAT */
+        { KF_BPCT,    KF_INT,      KF_ENUM   }, /* 15 SPEECH */
+        { KF_HZ,      KF_ENUM,     KF_PCT    }, /* 16 VA VCF */
+        { KF_PCT,     KF_INT,      KF_RATIO  }, /* 17 PH DIST */
+        { KF_INT,     KF_BPCT,     KF_INT    }, /* 18 TERRAIN */
+        { KF_STR_FLT, KF_ENUM,     KF_ENUM   }, /* 19 STR MCH */
+        { KF_CHIP_ARP,KF_ENUM,     KF_ENUM   }, /* 20 CHIPTUNE */
+        { KF_BPCT,    KF_ENUM,     KF_INT    }, /* 21 SIX-OP 1 */
+        { KF_BPCT,    KF_ENUM,     KF_INT    }, /* 22 SIX-OP 2 */
+        { KF_BPCT,    KF_ENUM,     KF_INT    }, /* 23 SIX-OP 3 */
+    };
+    static const uint8_t ARG[24][3] = {
+        { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 },
+        { 0, 0, 1 }, { 0, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1 },
+        { 0, 0, 2 }, { 3, 0, 11 }, { 2, 0, 2 }, { 0, 0, 0 },
+        { 0, 0, 3 }, { 0, 0, 4 }, { 3, 0, 5 }, { 0, 4, 6 },
+        { 4, 7, 0 }, { 0, 5, 0 }, { 6, 0, 7 }, { 0, 8, 11 },
+        { 0, 9 | 0x80, 11 }, { 0, 10 | 0x80, 8 }, { 0, 10 | 0x80, 8 }, { 0, 10 | 0x80, 8 },
+    };
+    int32_t pct = (int32_t)(v * 100.0f + 0.5f);
+    *bip_out = 0;
+    out[0] = 0;
+    if (eng == PLAITS_SPEECH && (col == 1 || col == 2)) {
+        if (col == 2) {
+            str_set(out, speech_bank_name_fl(speech_bank_from_h_fl(v)));
+            return;
+        }
+        {
+            int sb = speech_bank_from_h_fl(h_k2);
+            int wi = 0, nw = 0;
+            speech_word_info_fl(sb, v, 0, &wi, &nw);
+            if (nw > 0) {
+                char nb[6];
+                int z = (sb == 1);
+                itoa_dec((int32_t)(wi + (z ? 0 : 1)), out);
+                str_append(out, "/");
+                itoa_dec((int32_t)(nw - (z ? 1 : 0)), nb);
+                str_append(out, nb);
+            } else {
+                if (lbl_override) *lbl_override = "VOWEL";
+                fmt_u_suf(pct, "%", out);
+            }
+            return;
+        }
+    }
+    if (eng < 0 || eng >= 24 || col < 0 || col > 2) {
+        fmt_u_suf(pct, "%", out);
+        return;
+    }
+    {
+        uint8_t fmt = FMT[eng][col];
+        uint8_t arg = ARG[eng][col];
+        switch (fmt) {
+        case KF_BPCT:
+            *bip_out = 1;
+            fmt_signed((pct - 50) * 2, "%", out);
+            break;
+        case KF_RATIO:
+            fmt_ratio_x(out, plaits_fm_ratio(v));
+            break;
+        case KF_HZ:
+            fmt_hz_short_fl(out, HZ_SPEC[arg][0] * fm_exp2f(HZ_SPEC[arg][1] * v));
+            break;
+        case KF_INT: {
+            int fl = INT_SPEC[arg].flags;
+            if (fl == 2) {
+                int idx = (int)clampi((int32_t)(v * 1.02f * 32.0f), 0, 31) + 1;
+                out[0] = '#'; out[1] = (char)('0' + idx / 10); out[2] = (char)('0' + idx % 10); out[3] = 0;
+            } else {
+                int32_t n = (int32_t)INT_SPEC[arg].lo +
+                    (fl ? clampi((int32_t)(v * ((float)INT_SPEC[arg].span + 0.99f)), 0, INT_SPEC[arg].span)
+                        : (int32_t)(v * (float)INT_SPEC[arg].span + 0.5f));
+                sel_pfx_int_fl(out, INT_SPEC[arg].pfx, n, INT_SPEC[arg].sfx);
+            }
+            break;
+        }
+        case KF_ENUM: {
+            uint8_t ei = arg & 0x7Fu;
+            int n = ENUM_N[ei], idx = (int)clampi((int32_t)(v * ((float)n - 0.01f)), 0, n - 1);
+            const char *p = ENUMS[ei];
+            *bip_out = (arg & 0x80u) != 0u;
+            while (idx-- > 0) { while (*p) p++; p++; }
+            str_set(out, p);
+            break;
+        }
+        case KF_VA_W:
+            if (v < 0.08f) str_set(out, "SAW");
+            else if (v < 0.62f) sel_pfx_int_fl(out, "SW ", (int32_t)(v * 150.0f + 0.5f), "%");
+            else if (v < 0.70f) str_set(out, "SQR");
+            else sel_pfx_int_fl(out, "PW ", 50 + (int32_t)((v - 0.66f) * 140.0f), "%");
+            break;
+        case KF_VA_DET:
+            *bip_out = 1;
+            fmt_st_ex_fl(out, fl_plaits_va_detune_st(v), "UNI", "c", "st");
+            break;
+        case KF_ST24:
+            *bip_out = 1;
+            fmt_st_ex_fl(out, -24.0f + 48.0f * v, "0st", "c", "st");
+            break;
+        case KF_ST48:
+            sel_pfx_int_fl(out, 0, (int32_t)(48.0f * v * v + 0.5f), "st");
+            break;
+        case KF_CHORD_V:
+            if (v < 0.50f) sel_pfx_int_fl(out, "ORG ", 1 + clampi((int32_t)(v * 7.99f), 0, 3), 0);
+            else sel_pfx_int_fl(out, "WT ", 1 + clampi((int32_t)((v - 0.50f) * 15.99f), 0, 7), 0);
+            break;
+        case KF_NOISE_Q: {
+            int32_t d = (int32_t)(5.0f * fm_exp2f(v * 6.0f) + 0.5f);
+            sel_pfx_int_fl(out, "Q ", d / 10, 0);
+            if (d < 100) { char f[4]; str_append(out, "."); itoa_dec(d % 10, f); str_append(out, f); }
+            break;
+        }
+        case KF_PART_F:
+            if (v < 0.50f) sel_pfx_int_fl(out, "AP ", (int32_t)((1.0f - v * 2.0f) * 100.0f + 0.5f), "%");
+            else sel_pfx_int_fl(out, "Q ", 1 + (int32_t)(fm_exp2f((v - 0.5f) * 10.0f) + 0.5f), 0);
+            break;
+        case KF_STR_FLT:
+            *bip_out = 1;
+            if (v < 0.46f) sel_pfx_int_fl(out, "LP ", (int32_t)((0.5f - v) * 200.0f + 0.5f), "%");
+            else if (v <= 0.54f) str_set(out, "FLAT");
+            else sel_pfx_int_fl(out, "HP ", (int32_t)((v - 0.5f) * 200.0f + 0.5f), "%");
+            break;
+        case KF_CHIP_ARP: {
+            static const char *const CD[4] = { "UP ", "DN ", "UD ", "RN " };
+            int p = (int)clampi((int32_t)(v * 11.99f), 0, 11);
+            sel_pfx_int_fl(out, CD[p / 3], 1 << (p % 3), 0);
+            break;
+        }
+        case KF_SWARM_SH:
+            if (v < 0.10f) str_set(out, "SINE");
+            else if (v > 0.90f) str_set(out, "SAW");
+            else fmt_u_suf(pct, "%", out);
+            break;
+        default:
+            fmt_u_suf(pct, "%", out);
+            break;
+        }
+    }
+}
+
 static void draw_screen_edit(void)
 {
     static const char *const RINGY_SHORT[4] = { "MDL", "SYM", "STR", "FM" };
     const track_cfg_t *c = &pat.trk[last_trk];
-    char badge[6], title[20], vka[14], vks[14], vt[4][16];
+    char badge[6], title[20], hdr_r[16], vka[14], vks[14], vt[4][16];
     int i;
+    int is_pl = mch_is_plaits(c->machine);
+    int pl_sub = is_pl ? mch_plaits_sub_idx(c->machine) : 0;
+    hdr_r[0] = 0;
     badge[0] = 'T'; badge[1] = (char)('1' + last_trk); badge[2] = 0;
     if (c->machine == MCH_SAMPLE) {
         str_set(title, sample_bank_name(&g_sbank, c->sub));
         refresh_sample_viz(c->sub);
-    } else if (c->machine >= MCH_PL_BD && c->machine <= MCH_PL_VA) {
+    } else if (is_pl) {
         str_set(title, "PLAITY ");
-        str_append(title, PL_SUB_NAMES[c->machine - MCH_PL_BD]);
+        str_append(title, PL_SUB_NAMES[pl_sub]);
     } else {
         str_set(title, MCH_NAMES[c->machine]);
     }
@@ -3516,8 +3769,15 @@ static void draw_screen_edit(void)
             cv_line(sx, 98 - h, sx, 98 + h, col);
         }
         cv_line(st_x, 42, st_x, 154, pk > 0.04f ? FL_YELLOW : FL_WHITE);
-    } else if (c->machine >= MCH_PL_BD && c->machine <= MCH_PL_VA) {
+    } else if (is_pl) {
         draw_plaity_viz(c->machine);
+        if (c->machine >= MCH_PL_SIXOP1 && c->machine <= MCH_PL_SIXOP3) {
+            int bank = (int)(c->machine - MCH_PL_SIXOP1);
+            plaits_sixop_patch_name(bank, k2, hdr_r);
+            if (!lui_cap) cv_text(66, 28, &FONT_XS, pv_sixop_const_name(bank, k2), C_DIM);
+        } else if (c->machine == MCH_PL_SPEECH) {
+            speech_word_info_fl(speech_bank_from_h_fl(k2), k1, hdr_r, 0, 0);
+        }
     } else if (c->machine == MCH_RAINS) {
         draw_rains_viz(0.78f, (float)sub_v * 0.01f);
     } else if (c->machine == MCH_SWARMZ) {
@@ -3550,7 +3810,7 @@ static void draw_screen_edit(void)
     }
 
     /* 2. Crisp 1:1 Header + Left KA/KS stack + Bottom K1..K4 */
-    draw_header(badge, title, 0, C_GRAY);
+    draw_header(badge, title, hdr_r[0] ? hdr_r : 0, hdr_r[0] ? FL_WHITE : C_GRAY);
 
     const char *ka_lbl = "TYPE";
     float ka_norm = 0.0f;
@@ -3561,11 +3821,10 @@ static void draw_screen_edit(void)
         ka_lbl = "TYPE";
         str_set(vka, LXR_SUB_SHORT[li]);
         ka_norm = (float)li / (float)(N_LXR_SUB - 1);
-    } else if (c->machine >= MCH_PL_BD && c->machine <= MCH_PL_VA) {
-        int pi = (int)(c->machine - MCH_PL_BD);
+    } else if (is_pl) {
         ka_lbl = "TYPE";
-        str_set(vka, PL_SUB_SHORT[pi]);
-        ka_norm = (float)pi / (float)(N_PL_SUB - 1);
+        str_set(vka, PL_SUB_SHORT[pl_sub]);
+        ka_norm = (float)pl_sub / (float)(N_PL_SUB - 1);
     } else if (c->machine == MCH_SAMPLE) {
         int32_t ns = (int32_t)(g_sbank.count > 1u ? g_sbank.count - 1u : 1u);
         ka_lbl = "SMPL";
@@ -3607,11 +3866,6 @@ static void draw_screen_edit(void)
                     "PITCH", vks, (float)(tn + 24) / 48.0f, 1, knob_col_for(last_trk, PL_TUNE), LD_OSC_PITCH);
 
     for (i = 0; i < 4; i++) {
-        static const char *const PL_MATRL[4]  = { "BEAM", "TUBE", "DRUM", "BOWL" };
-        static const char *const PL_NFILT[3]  = { "LP", "BP", "HP" };
-        static const char *const PL_BD_ATK[3] = { "SNAP", "FM", "DRIVE" };
-        static const char *const PL_SD_SNP[3] = { "BODY", "BAL", "WIRE" };
-        static const char *const PL_HH_NS[3]  = { "METAL", "MIX", "NOISE" };
         static const char *const SYM_CHORD[11] = { "OCT", "5TH", "SUS4", "MIN", "m7", "m9", "m11", "6/9", "M9", "M7", "MAJ" };
         int32_t kv = knob_val_u8(last_trk, (uint8_t)(PL_K1 + i), c->k[i]);
         float fv = (float)kv * 0.01f;
@@ -3654,53 +3908,12 @@ static void draw_screen_edit(void)
             } else {
                 fmt_u_suf(kv, "%", vt[i]);
             }
-        } else if (c->machine >= MCH_PL_BD && c->machine <= MCH_PL_VA) {
+        } else if (is_pl) {
             if (i == 3) {
                 if (fv < 0.005f) str_set(vt[i], "OFF");
                 else fmt_u_suf(kv, "%", vt[i]);
-            } else if (c->machine == MCH_PL_VA) {
-                if (i == 0 || i == 1) {
-                    if (fv < 0.08f) str_set(vt[i], "SAW");
-                    else if (fv < 0.62f) { str_set(vt[i], "SW "); fmt_u_suf((int32_t)(fv * 150.0f + 0.5f), "%", vt[i] + 3); }
-                    else if (fv < 0.70f) str_set(vt[i], "SQR");
-                    else { str_set(vt[i], "PW "); fmt_u_suf(50 + (int32_t)((fv - 0.66f) * 140.0f), "%", vt[i] + 3); }
-                } else {
-                    bip = 1;
-                    fmt_st_ex_fl(vt[i], fl_plaits_va_detune_st(fv), "UNI", "c", "st");
-                }
-            } else if (c->machine == MCH_PL_FM) {
-                if (i == 1) { bip = 1; fmt_signed((kv - 50) * 2, "%", vt[i]); }
-                else if (i == 2) fmt_ratio_x(vt[i], plaits_fm_ratio(fv));
-                else fmt_u_suf(kv, "%", vt[i]);
-            } else if (c->machine == MCH_PL_MODAL && i == 2) {
-                int idx = (int)(fv * 3.99f); if (idx < 0) idx = 0; else if (idx > 3) idx = 3;
-                str_set(vt[i], PL_MATRL[idx]);
-            } else if (c->machine == MCH_PL_NOISE) {
-                if (i == 0) {
-                    fmt_hz_short_fl(vt[i], 16.352f * fm_exp2f(9.6667f * fv));
-                } else if (i == 1) {
-                    int32_t d = (int32_t)(5.0f * fm_exp2f(fv * 6.0f) + 0.5f);
-                    str_set(vt[i], "Q ");
-                    itoa_dec(d / 10, vt[i] + 2);
-                    if (d < 100) { char f[4]; str_append(vt[i], "."); itoa_dec(d % 10, f); str_append(vt[i], f); }
-                } else {
-                    int idx = (int)(fv * 2.99f); if (idx < 0) idx = 0; else if (idx > 2) idx = 2;
-                    str_set(vt[i], PL_NFILT[idx]);
-                }
-            } else if (c->machine == MCH_PL_BD && i == 2) {
-                int idx = (int)(fv * 2.99f); if (idx < 0) idx = 0; else if (idx > 2) idx = 2;
-                str_set(vt[i], PL_BD_ATK[idx]);
-            } else if (c->machine == MCH_PL_SD && i == 2) {
-                int idx = (int)(fv * 2.99f); if (idx < 0) idx = 0; else if (idx > 2) idx = 2;
-                str_set(vt[i], PL_SD_SNP[idx]);
-            } else if (c->machine == MCH_PL_HH) {
-                if (i == 0) fmt_hz_short_fl(vt[i], 261.63f * fm_exp2f(5.0f * fv));
-                else if (i == 2) {
-                    int idx = (int)(fv * 2.99f); if (idx < 0) idx = 0; else if (idx > 2) idx = 2;
-                    str_set(vt[i], PL_HH_NS[idx]);
-                } else fmt_u_suf(kv, "%", vt[i]);
             } else {
-                fmt_u_suf(kv, "%", vt[i]);
+                fmt_plaits_knob_fl(mch_to_plaits_eng(c->machine), i, fv, k2, vt[i], &bip, &klbl);
             }
         } else {
             fmt_u_suf(kv, "%", vt[i]);
@@ -6145,13 +6358,53 @@ int app_expect(const char *what, int *got)
 #endif
         return 1;
     }
+    if (fl_str_eq(what, "plaits_count")) { *got = (int)N_PL_SUB; return 1; }
+    if (fl_str_eq(what, "plaits_all24_ok")) {
+#ifdef PLAT_HOST
+        static uint8_t test_buf[PLAITS_VOICE_BYTES] __attribute__((aligned(16)));
+        int e, ok = ((int)N_PL_SUB == (int)N_PLAITS_ENGINE) && ((int)N_PLAITS_ENGINE == 24);
+        for (e = 0; e < N_PL_SUB && ok; e++) {
+            uint8_t m = PL_SUB_MCH[e];
+            int eng = mch_to_plaits_eng(m);
+            float blk[PLAITS_RENDER_BLOCK], pk = 0.0f;
+            int b, j;
+            if (!mch_is_plaits(m) || mch_plaits_sub_idx(m) != e) { ok = 0; break; }
+            plaits_voice_init(test_buf, (uint32_t)sizeof(test_buf));
+            if (!plaits_voice_engine_fits(test_buf, eng)) { ok = 0; break; }
+            plaits_voice_set_engine(test_buf, eng);
+            plaits_voice_set_params(test_buf, 0.45f, 0.50f, 0.55f);
+            plaits_voice_note_on(test_buf, 60.0f);
+            for (b = 0; b < 40; b++) {
+                plaits_voice_render(test_buf, blk, PLAITS_RENDER_BLOCK, 0.25f);
+                for (j = 0; j < (int)PLAITS_RENDER_BLOCK; j++) {
+                    float a = fm_fabsf(blk[j]);
+                    if (!(a >= 0.0f && a < 16.0f)) { ok = 0; break; }
+                    if (a > pk) pk = a;
+                }
+            }
+            if (pk < 1e-4f) ok = 0;
+        }
+        {
+            char dx[12];
+            int bk;
+            for (bk = 0; bk < 3; bk++) {
+                dx[0] = 0;
+                plaits_sixop_patch_name(bk, 0.25f, dx);
+                if (!dx[0]) ok = 0;
+            }
+        }
+        *got = ok;
+#else
+        *got = 1;
+#endif
+        return 1;
+    }
     if (fl_str_eq(what, "hot_list"))    { *got = (int)hot_list; return 1; }
     if (fl_str_eq(what, "glo_sel"))     { *got = (int)glo_sel; return 1; }
     if (fl_str_eq(what, "nan_cnt"))     { *got = (int)dbg_nan_cnt; return 1; }
     if (fl_str_eq(what, "max_steps_blk")) { *got = (int)dbg_max_steps_blk; return 1; }
     if (fl_str_eq(what, "menus_alpha")) {
-        *got = list_is_alpha(MCH_NAMES, 0, N_MCH)
-            && list_is_alpha(OSCFAM_NAMES, 0, N_OSCFAM)
+        *got = list_is_alpha(OSCFAM_NAMES, 0, N_OSCFAM)
             && list_is_alpha(LXR_SUB_NAMES, 0, N_LXR_SUB)
             && list_is_alpha(PL_SUB_NAMES, 0, N_PL_SUB)
             && list_is_alpha(EMODE_NAMES, 0, N_EMODE)

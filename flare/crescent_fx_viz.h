@@ -1113,7 +1113,8 @@ static APP_MINSIZE __attribute__((noinline)) void draw_env_ahd_fl(uint8_t emode,
     if (wa <= 4.0f) fxv_line(x0, y1, xa, y0, CR_YELLOW);
     else draw_env_seg_fl(x0, y1, xa, y0, curve01, CR_YELLOW);
     if (xh > xa) fxv_line(xa, y0, xh, y0, emode == EMODE_GATE ? CR_GREEN : CR_YELLOW);
-    draw_env_seg_fl(xh, y0, xd, y1, 1.0f - curve01, CR_YELLOW);
+    if (dec01 >= 0.995f) fxv_line(xh, y0, 228, y0, CR_YELLOW);
+    else draw_env_seg_fl(xh, y0, xd, y1, 1.0f - curve01, CR_YELLOW);
     if (live_env > 0.01f) {
         int32_t ly = y1 - pv_irnd(fm_clampf(live_env, 0.0f, 1.0f) * (float)(y1 - y0));
         fxv_line(x0, ly, 228, ly, CR_YELLOW_DIM);

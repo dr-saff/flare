@@ -77,12 +77,12 @@ static int flash_write_paced(uint32_t off, const void *src, uint32_t n)
 /* Physical FM-1 key maps (0=F3 .. 26=G5):
  *   11 black keys = silent track/bus select (T1..T8, FX1, FX2, MST)
  *   16 white keys = 16 steps when REC is ON; when REC is OFF, aligned white keys below/left of
- *                   each black key (T1..T8 = F3,G3,A3,C4,D4,F4,G4,A4; FX1/FX2 = C5,D5) play or mute,
- *                   and highest F (F5 = key 24) toggles PLAY (LED ON) <-> MUTE (LED OFF). */
+ *                   each black key (T1..T8 = F3,G3,A3,C4,D4,F4,G4,A4; FX1/FX2/MST = C5,D5,F5) play/mute,
+ *                   and last white key G5 (key 26, W15) toggles PLAY (LED ON) <-> MUTE (LED OFF). */
 static const uint8_t WHITE_KEYS[16]       = PLAT_WHITE_KEYS;
 static const uint8_t BLACK_KEYS[11]       = PLAT_BLACK_KEYS;
-static const uint8_t TRACK_WHITE_KEYS[10] = { 0, 2, 4, 7, 9, 12, 14, 16, 19, 21 };
-#define MUTE_TOGGLE_KEY 24u /* highest F (F5, W14): LED ON = white keys PLAY, LED OFF = white keys MUTE */
+static const uint8_t TRACK_WHITE_KEYS[11] = { 0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24 };
+#define MUTE_TOGGLE_KEY 26u /* last white key G5 (W15): LED ON = white keys PLAY, LED OFF = white keys MUTE */
 
 /* Active state */
 static pattern_t pat;
@@ -118,7 +118,7 @@ static uint8_t  home_prev_screen = SCR_HOME;
 static uint8_t  sel_bus      = 0u;        /* 0..7 = T1..T8, 8 = FX1, 9 = FX2, 10 = MASTER */
 static uint8_t  last_trk     = 0u;        /* 0..7 last voice track */
 static uint8_t  step_rec     = 0u;        /* 1 = Elektron Grid Step Sequencer on 16 white keys (REC tap) */
-static uint8_t  white_mute   = 0u;        /* 0 = white keys PLAY (F5 LED ON), 1 = white keys MUTE (F5 LED OFF) */
+static uint8_t  white_mute   = 0u;        /* 0 = white keys PLAY (G5 LED ON), 1 = white keys MUTE (G5 LED OFF) */
 static uint8_t  kb_mode      = 0u;        /* 1 = 27-key chromatic keyboard mode (ARP + PLAY chord) */
 static int8_t   kb_oct       = 0;         /* -2..+3 octave shift in kb_mode */
 static uint8_t  step_page    = 0u;        /* 0..7 (pages 1..8 -> up to 128 steps) */
@@ -202,17 +202,17 @@ static volatile uint8_t seq_fire_now = 0u; /* fire step 0 ONCE on first block af
 static float    seq_phase    = 0.0f;
 static uint32_t seq_tick_cnt = 0u;        /* master 16th step counter */
 static uint8_t  trk_step[N_BUS];          /* current step 0..127 per lane */
-static uint8_t  trk_bar_cnt[N_BUS];       /* loop iteration count for A:B conditions */
+static uint32_t trk_bar_cnt[N_BUS];       /* loop iteration count for X:Y conditions (Y=2..8) */
 static uint32_t seq_rng      = 0xF1A2E001u;
 typedef struct {
     uint8_t  late_active;
     uint8_t  late_step;
-    uint8_t  late_bar;
+    uint32_t late_bar;
     float    late_rem;       /* samples until late microtimed step fires */
     float    late_intv;      /* track step interval saved for retrig spacing */
     uint8_t  early_active;
     uint8_t  early_step;
-    uint8_t  early_bar;
+    uint32_t early_bar;
     float    early_rem;      /* samples until early look-ahead step fires */
     float    early_intv;     /* track step interval saved for retrig spacing */
     uint8_t  early_done;     /* 1 = next grid step already scheduled early */
@@ -498,26 +498,25 @@ void app_backup_hold(int on)  { backup_hold = (uint8_t)(on != 0); }
 void app_backup_restored(void){ ui_ev_push(UIEV_LOAD_FLASH, 0u, 0, 0u); }
 
 /* ---------------------------------------------------------- Sequencer Engine --- */
-static int cond_passes(uint8_t cond, uint8_t bar_cnt)
+static int cond_passes(uint8_t cond, uint32_t bar_cnt)
 {
+    if (cond >= N_COND) return 1;
+    uint8_t b = COND_AB_B[cond];
+    if (b > 0u) {
+        return (bar_cnt % (uint32_t)b) == (uint32_t)(COND_AB_A[cond] - 1u);
+    }
+    if (cond == COND_100)   return 1;
+    if (cond == COND_FILL)  return (plat_buttons() & (1u << B_REC)) != 0u;
+    if (cond == COND_NFILL) return (plat_buttons() & (1u << B_REC)) == 0u;
     uint32_t r = seq_rng * 1664525u + 1013904223u;
     seq_rng = r;
     uint32_t pct = (r >> 16) % 100u;
     switch (cond) {
-    case COND_100: return 1;
     case COND_90:  return pct < 90u;
     case COND_75:  return pct < 75u;
     case COND_50:  return pct < 50u;
     case COND_25:  return pct < 25u;
     case COND_10:  return pct < 10u;
-    case COND_1_2: return (bar_cnt & 1u) == 0u;
-    case COND_2_2: return (bar_cnt & 1u) == 1u;
-    case COND_1_4: return (bar_cnt & 3u) == 0u;
-    case COND_2_4: return (bar_cnt & 3u) == 1u;
-    case COND_3_4: return (bar_cnt & 3u) == 2u;
-    case COND_4_4: return (bar_cnt & 3u) == 3u;
-    case COND_FILL:  return (plat_buttons() & (1u << B_REC)) != 0u;
-    case COND_NFILL: return (plat_buttons() & (1u << B_REC)) == 0u;
     default: return 1;
     }
 }
@@ -553,7 +552,7 @@ static inline float seq_tick_len(uint32_t tick_idx, float base_step, float sw)
     return sl < 600.0f ? 600.0f : sl;
 }
 
-static void seq_exec_track_step(int l, uint8_t st_idx, uint8_t bar_cnt, float trk_interval)
+static void seq_exec_track_step(int l, uint8_t st_idx, uint32_t bar_cnt, float trk_interval)
 {
     const track_cfg_t *tc = &pat.trk[l];
     uint8_t len = tc->seq_len;
@@ -570,7 +569,7 @@ static void seq_exec_track_step(int l, uint8_t st_idx, uint8_t bar_cnt, float tr
         seq_rng = r;
         if (((r >> 16) % 100u) >= (uint32_t)tc->euc_prob) return;
     }
-    uint8_t cond = st->cond_micro & 0x0Fu;
+    uint8_t cond = step_get_cond(st);
     if (!cond_passes(cond, bar_cnt)) return;
 
     float note = st->note > 0 ? (float)st->note : (float)tc->base_note;
@@ -620,7 +619,7 @@ static void seq_fire_step(float base_step, float sw)
                        : seq_tick_len(next_tick, base_step, sw);
         trk_sched_t *sc = &trk_sched[l];
         uint8_t st_idx = (uint8_t)(trk_step[l] % len);
-        uint8_t cur_bar = trk_bar_cnt[l];
+        uint32_t cur_bar = trk_bar_cnt[l];
         int32_t mic = (int32_t)(pat.steps[l][st_idx].cond_micro >> 4) - 7; /* -7..+7 = -49%..+49% of step */
 
         /* 1. Fire or schedule current grid step (skip if already fired via early look-ahead) */
@@ -650,8 +649,8 @@ static void seq_fire_step(float base_step, float sw)
 
         /* 2. Advance track step pointer */
         uint8_t next = (uint8_t)(st_idx + 1u);
-        uint8_t next_bar = cur_bar;
-        if (next >= len) { next = 0u; next_bar = (uint8_t)(cur_bar + 1u); trk_bar_cnt[l] = next_bar; }
+        uint32_t next_bar = cur_bar;
+        if (next >= len) { next = 0u; next_bar = cur_bar + 1u; trk_bar_cnt[l] = next_bar; }
         trk_step[l] = next;
 
         /* 3. Look-ahead for NEXT step: negative microtiming fires early before the next grid boundary */
@@ -685,7 +684,10 @@ static void seq_tick_block(uint32_t n)
 {
     int l;
     float fn = (float)n;
-    if (!seq_running) return;
+    if (!seq_running) {
+        voice_set_seq_clock(0u, 0.0f, 0u);
+        return;
+    }
     /* 16th-note step duration in samples */
     float bpm = (float)(glo.tempo_bpm >= 40u ? glo.tempo_bpm : 120u);
     float base_step = (44100.0f * 15.0f) / bpm;
@@ -735,7 +737,11 @@ static void seq_tick_block(uint32_t n)
         seq_phase -= step_len;
         if (seq_phase >= step_len) seq_phase = 0.0f;
         seq_fire_step(base_step, sw);
+        step_len = seq_tick_len(seq_tick_cnt, base_step, sw);
     }
+    uint32_t cur_tick = (seq_tick_cnt > 0u) ? (seq_tick_cnt - 1u) : 0u;
+    float cur_frac = (step_len > 1.0f) ? (seq_phase / step_len) : 0.0f;
+    voice_set_seq_clock(cur_tick, cur_frac, 1u);
 }
 
 /* ---------------------------------------------------------- Core 2 FX + Offloaded Tracks Job --- */
@@ -791,6 +797,7 @@ static void drain_ui_events(void)
         case UIEV_PLAY_START: {
             float bpm = (float)(glo.tempo_bpm >= 40u ? glo.tempo_bpm : 120u);
             voice_set_step_samples((44100.0f * 15.0f) / bpm);
+            voice_lfo_sync_play_start();
             memset(trk_step, 0, sizeof(trk_step));
             memset(trk_bar_cnt, 0, sizeof(trk_bar_cnt));
             memset(trk_sched, 0, sizeof(trk_sched));
@@ -804,6 +811,7 @@ static void drain_ui_events(void)
             int t;
             seq_running = 0u;
             seq_fire_now = 0u;
+            voice_set_seq_clock(0u, 0.0f, 0u);
             memset(trk_sched, 0, sizeof(trk_sched));
             for (t = 0; t < N_TRACKS; t++) voice_note_off(t);
             break;
@@ -811,6 +819,7 @@ static void drain_ui_events(void)
         case UIEV_PANIC:
             seq_running = 0u;
             seq_fire_now = 0u;
+            voice_set_seq_clock(0u, 0.0f, 0u);
             memset(trk_sched, 0, sizeof(trk_sched));
             voice_panic();
             fx_reset();
@@ -841,11 +850,13 @@ static void poll_midi_in(void)
         uint8_t d2 = (uint8_t)((pkt >> 16) & 0xFFu);
         (void)port;
         if (st == 0xFAu) { /* MIDI Start */
+            voice_lfo_sync_play_start();
             memset(trk_step, 0, sizeof(trk_step));
             memset(trk_bar_cnt, 0, sizeof(trk_bar_cnt));
             seq_tick_cnt = 0u; seq_phase = 0.0f; seq_fire_now = 1u; seq_running = 1u;
         } else if (st == 0xFCu) { /* MIDI Stop */
             seq_running = 0u;
+            voice_set_seq_clock(0u, 0.0f, 0u);
         } else if (st == 0xFBu) { /* MIDI Continue */
             seq_running = 1u;
         } else if ((st & 0xF0u) == 0x90u && d2 > 0u) {
@@ -1157,7 +1168,7 @@ static int find_black_idx(uint32_t k)
 static int find_track_white_idx(uint32_t k)
 {
     int i;
-    for (i = 0; i < 10; i++) if (TRACK_WHITE_KEYS[i] == k) return i;
+    for (i = 0; i < 11; i++) if (TRACK_WHITE_KEYS[i] == k) return i;
     return -1;
 }
 
@@ -1174,6 +1185,20 @@ static void clamp_step_page(void)
     if (step_page > max_pg) step_page = max_pg;
 }
 
+/* Turning any lockable knob while holding an empty step key creates the trig with the P-lock in one gesture */
+static void ensure_held_step_trig(uint8_t lane, int32_t sidx)
+{
+    if (lane >= N_BUS || sidx < 0 || sidx >= (int32_t)MAX_STEPS) return;
+    step_t *st = &pat.steps[lane][sidx];
+    if (!(st->flags & SF_TRIG)) {
+        int is_euc = (lane < N_TRACKS && pat.trk[lane].seq_mode == SEQM_EUCLID);
+        if (!is_euc) {
+            st->flags |= SF_TRIG;
+            if (st->vel == 0u) st->vel = 104u;
+        }
+    }
+}
+
 /* Helper to adjust either base value OR P-Lock value if a white step key is held! */
 static void edit_u8_lockable(uint8_t lane, uint8_t pl_id, uint8_t *base, int32_t delta, int32_t lo, int32_t hi)
 {
@@ -1183,7 +1208,7 @@ static void edit_u8_lockable(uint8_t lane, uint8_t pl_id, uint8_t *base, int32_t
             cur = (int8_t)(*base);
         int32_t nv = clamp((int32_t)cur + delta, lo, hi);
         plock_set(&pat, lane, (uint8_t)held_step, pl_id, (int8_t)nv);
-        pat.steps[lane][held_step].flags |= SF_TRIG;
+        ensure_held_step_trig(lane, held_step);
         held_step_plocked = 1u;
         dirty = 1u;
     } else {
@@ -1200,7 +1225,7 @@ static void edit_s8_lockable(uint8_t lane, uint8_t pl_id, int8_t *base, int32_t 
             cur = *base;
         int32_t nv = clamp((int32_t)cur + delta, lo, hi);
         plock_set(&pat, lane, (uint8_t)held_step, pl_id, (int8_t)nv);
-        pat.steps[lane][held_step].flags |= SF_TRIG;
+        ensure_held_step_trig(lane, held_step);
         held_step_plocked = 1u;
         dirty = 1u;
     } else {
@@ -1603,12 +1628,16 @@ static void handle_encoders(void)
                 dirty = 1u;
             } else if (tc->machine == MCH_SAMPLE) {
                 int32_t ns = (int32_t)(g_sbank.count ? g_sbank.count : 12u);
-                uint8_t v = (uint8_t)((tc->sub + ns + (e_alg > 0 ? 1 : -1)) % ns);
                 if (held_step >= 0) {
+                    int8_t cur;
+                    int32_t base_s = plock_get(&pat, last_trk, (uint8_t)held_step, PL_SUB, &cur)
+                                   ? (int32_t)(uint8_t)cur : (int32_t)tc->sub;
+                    uint8_t v = (uint8_t)((base_s + ns + (e_alg > 0 ? 1 : -1)) % ns);
                     plock_set(&pat, last_trk, (uint8_t)held_step, PL_SUB, (int8_t)v);
+                    ensure_held_step_trig(last_trk, held_step);
                     held_step_plocked = 1u;
                 } else {
-                    tc->sub = v;
+                    tc->sub = (uint8_t)((tc->sub + ns + (e_alg > 0 ? 1 : -1)) % ns);
                 }
                 touch_hot_list(HL_SAMPLE);
                 dirty = 1u;
@@ -1808,6 +1837,7 @@ static void handle_encoders(void)
             if (held_step >= 0) {
                 step_t *st = &pat.steps[sel_bus][held_step];
                 int32_t cur_n = st->note > 0 ? (int32_t)st->note : (int32_t)tc->base_note;
+                ensure_held_step_trig(sel_bus, held_step);
                 st->note = (int8_t)clamp(cur_n + e_sel, 12, 108);
                 held_step_plocked = 1u;
                 dirty = 1u;
@@ -1823,21 +1853,26 @@ static void handle_encoders(void)
         if (held_step >= 0) {
             step_t *st = &pat.steps[sel_bus][held_step];
             if (e_k[0]) {
-                int32_t c = clamp((int32_t)(st->cond_micro & 0x0Fu) + (e_k[0] > 0 ? 1 : -1), 0, N_COND - 1);
-                st->cond_micro = (uint8_t)((st->cond_micro & 0xF0u) | (uint8_t)c);
+                int32_t pos = (int32_t)cond_to_ui_pos(step_get_cond(st));
+                pos = clamp(pos + e_k[0], 0, N_COND - 1);
+                ensure_held_step_trig(sel_bus, held_step);
+                step_set_cond(st, COND_UI_ORDER[pos]);
                 held_step_plocked = 1u; dirty = 1u;
             }
             if (e_k[1]) {
                 int32_t m = clamp((int32_t)(st->cond_micro >> 4) + e_k[1], 0, 14);
+                ensure_held_step_trig(sel_bus, held_step);
                 st->cond_micro = (uint8_t)((st->cond_micro & 0x0Fu) | ((uint8_t)m << 4));
                 held_step_plocked = 1u; dirty = 1u;
             }
             if (e_k[2]) {
                 int32_t rt = clamp((int32_t)((st->flags & SF_RETRIG_MASK) >> SF_RETRIG_SHIFT) + (e_k[2] > 0 ? 1 : -1), 0, 3);
+                ensure_held_step_trig(sel_bus, held_step);
                 st->flags = (uint8_t)((st->flags & ~SF_RETRIG_MASK) | ((uint8_t)rt << SF_RETRIG_SHIFT));
                 held_step_plocked = 1u; dirty = 1u;
             }
             if (e_k[3]) {
+                ensure_held_step_trig(sel_bus, held_step);
                 st->vel = (uint8_t)clamp((int32_t)st->vel + e_k[3] * 3, 1, 127);
                 held_step_plocked = 1u; dirty = 1u;
             }
@@ -2048,7 +2083,7 @@ static void handle_inputs(void)
             st->note = 0;
             st->vel = 104u;
             st->cond_micro = (7u << 4) | COND_100;
-            st->flags &= (uint8_t)~(SF_PLOCK | SF_RETRIG_MASK | SF_ACCENT);
+            st->flags &= (uint8_t)~(SF_PLOCK | SF_RETRIG_MASK | SF_ACCENT | SF_COND_HI_MASK);
             held_step_plocked = 1u;
             dirty = 1u;
             show_toast("LOCK CLR");
@@ -2276,6 +2311,7 @@ static void handle_inputs(void)
                         if (twi < N_TRACKS) pat.trk[twi].muted ^= 1u;
                         else if (twi == BUS_FX1) pat.fx.fx1_muted ^= 1u;
                         else if (twi == BUS_FX2) pat.fx.fx2_muted ^= 1u;
+                        else if (twi == BUS_MASTER) pat.fx.mst_bypass ^= 1u;
                     } else if (twi < N_TRACKS) {
                         ui_ev_push(UIEV_TRIG, (uint8_t)twi, (int8_t)pat.trk[twi].base_note, 117u);
                         if (live_rec && seq_running) {
@@ -2305,12 +2341,12 @@ static void handle_inputs(void)
                             if (is_euc) {
                                 if (plock_step_has(&pat, lane, (uint8_t)sidx) || st->note != 0 ||
                                     st->cond_micro != ((7u << 4) | COND_100) ||
-                                    (st->flags & (SF_RETRIG_MASK | SF_ACCENT)) != 0u) {
+                                    (st->flags & (SF_RETRIG_MASK | SF_ACCENT | SF_COND_HI_MASK)) != 0u) {
                                     plock_clear_step(&pat, lane, (uint8_t)sidx);
                                     st->note = 0;
                                     st->vel = 104u;
                                     st->cond_micro = (7u << 4) | COND_100;
-                                    st->flags &= (uint8_t)~(SF_PLOCK | SF_RETRIG_MASK | SF_ACCENT);
+                                    st->flags &= (uint8_t)~(SF_PLOCK | SF_RETRIG_MASK | SF_ACCENT | SF_COND_HI_MASK);
                                     dirty = 1u;
                                     show_toast("LOCK CLR");
                                 }
@@ -2392,7 +2428,7 @@ static void update_leds(void)
                 if (on) k_led |= 1u << WHITE_KEYS[i];
             }
         } else if (!white_mute) {
-            /* REC OFF, PLAY mode: highest F (key 24) ON; T1..T8 white pads light on play/hit */
+            /* REC OFF, PLAY mode: last white key G5 (key 26) ON; T1..T8 white pads light on play/hit */
             k_led |= 1u << MUTE_TOGGLE_KEY;
             for (i = 0; i < N_TRACKS; i++) {
                 uint32_t bit = 1u << TRACK_WHITE_KEYS[i];
@@ -2401,12 +2437,13 @@ static void update_leds(void)
                 }
             }
         } else {
-            /* REC OFF, MUTE mode: highest F (key 24) OFF; aligned white keys ON = unmuted, OFF = muted */
+            /* REC OFF, MUTE mode: last white key G5 (key 26) OFF; aligned white keys ON = unmuted, OFF = muted */
             for (i = 0; i < N_TRACKS; i++) {
                 if (!pat.trk[i].muted) k_led |= 1u << TRACK_WHITE_KEYS[i];
             }
-            if (!pat.fx.fx1_muted) k_led |= 1u << TRACK_WHITE_KEYS[BUS_FX1];
-            if (!pat.fx.fx2_muted) k_led |= 1u << TRACK_WHITE_KEYS[BUS_FX2];
+            if (!pat.fx.fx1_muted)  k_led |= 1u << TRACK_WHITE_KEYS[BUS_FX1];
+            if (!pat.fx.fx2_muted)  k_led |= 1u << TRACK_WHITE_KEYS[BUS_FX2];
+            if (!pat.fx.mst_bypass) k_led |= 1u << TRACK_WHITE_KEYS[BUS_MASTER];
         }
     }
     plat_leds(b_led, k_led);
@@ -3406,7 +3443,7 @@ static void draw_screen_env(void)
         if (c->env_mode != EMODE_AHD) str_set(v1, "--");
         else if (hld == 0) str_set(v1, "0ms");
         else fmt_time_fl(v1, h01 * h01 * 0.90f);
-        if (dec >= 99) str_set(v2, "12.0s");
+        if (dec >= 100) str_set(v2, "INF");
         else fmt_time_fl(v2, 0.025f + d01 * d01 * 6.50f);
         fmt_u_suf(lvl, "%", v3);
     }
@@ -3982,7 +4019,7 @@ static void draw_screen_trig(void)
         int custom_trig = (sel_bus < N_TRACKS) && (
             (pat.steps[sel_bus][sidx].note > 0 && pat.steps[sel_bus][sidx].note != (int8_t)pat.trk[sel_bus].base_note) ||
             (pat.steps[sel_bus][sidx].cond_micro != ((7u << 4) | COND_100)) ||
-            ((pat.steps[sel_bus][sidx].flags & SF_RETRIG_MASK) != 0u));
+            ((pat.steps[sel_bus][sidx].flags & (SF_RETRIG_MASK | SF_COND_HI_MASK)) != 0u));
         int pl = on && (plock_step_has(&pat, sel_bus, (uint8_t)sidx) || custom_trig);
         int is_cur = seq_running && (sidx == (int)cur_prev);
         int is_held = (sidx == (int)held_step);
@@ -4003,14 +4040,14 @@ static void draw_screen_trig(void)
 
     int ref_s = held_step >= 0 ? (int)held_step : (int)step_page * 16;
     const step_t *st = &pat.steps[sel_bus][ref_s];
-    uint8_t cond = st->cond_micro & 0x0Fu;
+    uint8_t cond = step_get_cond(st);
     int32_t mic  = (int32_t)(st->cond_micro >> 4) - 7;
     uint8_t rtrg = (st->flags & SF_RETRIG_MASK) >> SF_RETRIG_SHIFT;
     fmt_signed(mic * 7, "%", v1);
     v2[0] = (char)('1' + rtrg); v2[1] = 'x'; v2[2] = 0;
     itoa_dec(st->vel, v3);
     uint16_t hc = held_step >= 0 ? FL_YELLOW : FL_ORANGE;
-    draw_dial(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)cond / (float)(N_COND - 1), 0, "PROB",   COND_NAMES[cond], hc);
+    draw_dial(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)cond_to_ui_pos(cond) / (float)(N_COND - 1), 0, "PROB",   COND_NAMES[cond], hc);
     draw_dial(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)(mic + 7) / 14.0f,          1, "MICRO",  v1,               hc);
     draw_dial(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)rtrg / 3.0f,                0, "RETRIG", v2,               hc);
     draw_dial(KNOB_COL(3), KNOB_Y, KNOB_RAD, (float)st->vel / 127.0f,           0, "VEL",    v3,               hc);
@@ -4991,7 +5028,7 @@ static void draw_lfodest_list_fl(const char *badge, const track_cfg_t *c)
     }
 }
 
-static void draw_mch_grouped_list(const char *badge, const track_cfg_t *c)
+static void draw_mch_grouped_list(const char *badge, const track_cfg_t *c, int sub_focus)
 {
     static const char *const RINGY_SUBS[4] = { "FM VOICE", "MODAL", "STRING", "SYMPATH" };
     static const uint8_t RMAP[4] = { 1, 3, 2, 0 };
@@ -5001,21 +5038,8 @@ static void draw_mch_grouped_list(const char *badge, const track_cfg_t *c)
     char cnt_txt[12], nb[6];
     if (top < 0) top = 0;
     if (top + VIS > N_OSCFAM) top = N_OSCFAM - VIS;
-    itoa_dec(fam + 1, cnt_txt);
-    str_append(cnt_txt, "/");
-    itoa_dec(N_OSCFAM, nb);
-    str_append(cnt_txt, nb);
-    draw_header(badge, "INSTRUMENT", cnt_txt, FL_YELLOW);
 
-    /* Left column: 9 alphabetical families (PRESET) */
-    for (i = 0; i < VIS; i++) {
-        int idx = top + i;
-        int on = (idx == fam);
-        int32_t ry = 38 + i * ROW_H;
-        if (on) cv_rect(8, ry, 102, ROW_H - 2, FL_ORANGE);
-        cv_text(13, ry + 2, &FONT_S, OSCFAM_NAMES[idx], on ? C_BLACK : FL_ORANGE_DIM);
-    }
-    /* Right column: secondary variant list for LXR, PLAITY, RINGY, SAMPLE (ALGORITHM) */
+    /* Resolve right-column secondary variant list for LXR, PLAITY, RINGY, SAMPLE (ALGORITHM) */
     const char *sub_names[32];
     int nsub = 0, scur = 0;
     if (fam == OSCFAM_LXR) {
@@ -5031,8 +5055,32 @@ static void draw_mch_grouped_list(const char *badge, const track_cfg_t *c)
     } else if (fam == OSCFAM_SAMPLE) {
         nsub = (int)(g_sbank.count > 32u ? 32u : g_sbank.count);
         for (i = 0; i < nsub; i++) sub_names[i] = sample_bank_name(&g_sbank, (uint32_t)i);
-        scur = nsub > 0 ? (int)(c->sub % (uint8_t)nsub) : 0;
+        int32_t cur_sub = knob_val_u8(last_trk, PL_SUB, c->sub);
+        scur = nsub > 0 ? (int)((uint32_t)cur_sub % (uint32_t)nsub) : 0;
     }
+
+    if (sub_focus && nsub > 0) {
+        itoa_dec(scur + 1, cnt_txt);
+        str_append(cnt_txt, "/");
+        itoa_dec(nsub, nb);
+        str_append(cnt_txt, nb);
+    } else {
+        itoa_dec(fam + 1, cnt_txt);
+        str_append(cnt_txt, "/");
+        itoa_dec(N_OSCFAM, nb);
+        str_append(cnt_txt, nb);
+    }
+    draw_header(badge, "INSTRUMENT", cnt_txt, FL_YELLOW);
+
+    /* Left column: 9 alphabetical families (PRESET) — always visible even when turning ALGO */
+    for (i = 0; i < VIS; i++) {
+        int idx = top + i;
+        int on = (idx == fam);
+        int32_t ry = 38 + i * ROW_H;
+        if (on) cv_rect(8, ry, 102, ROW_H - 2, FL_ORANGE);
+        cv_text(13, ry + 2, &FONT_S, OSCFAM_NAMES[idx], on ? C_BLACK : FL_ORANGE_DIM);
+    }
+    /* Right column: secondary variant list (ALGORITHM) — always visible alongside families */
     if (nsub > 0) {
         int svis = nsub < VIS ? nsub : VIS;
         int stop = scur - svis / 2;
@@ -5047,51 +5095,37 @@ static void draw_mch_grouped_list(const char *badge, const track_cfg_t *c)
             cv_text(124, ry + 2, &FONT_S, sub_names[idx], on ? C_BLACK : C_GRAY);
         }
     }
-    /* Thin left-column scrollbar */
+    /* Thin scrollbar tracking active column (sub-list when scrolling ALGO > VIS, otherwise family list) */
     {
         int32_t trk_y = 38, trk_h = VIS * ROW_H - 2;
-        int32_t th = (trk_h * VIS) / N_OSCFAM;
+        int tot = (sub_focus && nsub > VIS) ? nsub : N_OSCFAM;
+        int cur_top = (sub_focus && nsub > VIS) ? (scur - VIS / 2) : top;
+        if (cur_top < 0) cur_top = 0;
+        if (cur_top + VIS > tot) cur_top = tot - VIS;
+        int32_t th = (trk_h * VIS) / tot;
         if (th < 14) th = 14;
-        int32_t ty = trk_y + ((trk_h - th) * top) / (N_OSCFAM - VIS);
+        int32_t ty = (tot > VIS) ? (trk_y + ((trk_h - th) * cur_top) / (tot - VIS)) : trk_y;
         cv_rect(231, trk_y, 3, trk_h, C_LINE);
-        cv_rect(231, ty,    3, th,    FL_ORANGE);
+        cv_rect(231, ty,    3, th,    sub_focus ? FL_YELLOW : FL_ORANGE);
     }
 }
 
 static void draw_hot_list(void)
 {
-    static const char *const RINGY_SUBS[4] = { "FM VOICE", "MODAL", "STRING", "SYMPATH" };
     const track_cfg_t *c = &pat.trk[last_trk];
     char tb[6];
     tb[0] = 'T'; tb[1] = (char)('1' + last_trk); tb[2] = 0;
 
     switch (hot_list) {
     case HL_MCH:
-        draw_mch_grouped_list(tb, c);
+        draw_mch_grouped_list(tb, c, 0);
         break;
-    case HL_LXR_SUB: {
-        int cur = (c->machine >= MCH_LXR_CYM && c->machine <= MCH_LXR_SNARE) ? (int)(c->machine - MCH_LXR_CYM) : 1;
-        draw_list_rows(tb, "LXR", LXR_SUB_NAMES, N_LXR_SUB, cur);
+    case HL_LXR_SUB:
+    case HL_PLAITY_SUB:
+    case HL_SAMPLE:
+    case HL_RINGY_SUB:
+        draw_mch_grouped_list(tb, c, 1);
         break;
-    }
-    case HL_PLAITY_SUB: {
-        int cur = (c->machine >= MCH_PL_BD && c->machine <= MCH_PL_VA) ? (int)(c->machine - MCH_PL_BD) : 6;
-        draw_list_rows(tb, "PLAITY", PL_SUB_NAMES, N_PL_SUB, cur);
-        break;
-    }
-    case HL_SAMPLE: {
-        const char *snames[32];
-        int n = (int)(g_sbank.count > 32u ? 32u : g_sbank.count), i;
-        for (i = 0; i < n; i++) snames[i] = sample_bank_name(&g_sbank, (uint32_t)i);
-        if (n > 0) draw_list_rows(tb, "SAMPLE", snames, n, (int)(c->sub % (uint8_t)n));
-        break;
-    }
-    case HL_RINGY_SUB: {
-        /* RINGS_MODEL_MODAL=0->1, RINGS_MODEL_SYMPATHETIC=1->3, RINGS_MODEL_STRING=2->2, RINGS_MODEL_FM=3->0 */
-        static const uint8_t RMAP[4] = { 1, 3, 2, 0 };
-        draw_list_rows(tb, "RINGY", RINGY_SUBS, 4, (int)RMAP[c->sub & 3u]);
-        break;
-    }
     case HL_EMODE:
         draw_list_rows(tb, "AMP ENV", EMODE_NAMES, N_EMODE, (int)c->env_mode);
         break;
@@ -5241,6 +5275,7 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "kb_oct"))      { *got = (int)kb_oct; return 1; }
     if (fl_str_eq(what, "fx1_muted"))   { *got = (int)pat.fx.fx1_muted; return 1; }
     if (fl_str_eq(what, "fx2_muted"))   { *got = (int)pat.fx.fx2_muted; return 1; }
+    if (fl_str_eq(what, "mst_bypass"))  { *got = (int)pat.fx.mst_bypass; return 1; }
     if (fl_str_eq(what, "playing"))     { *got = (int)seq_running; return 1; }
     if (fl_str_eq(what, "page"))        { *got = (int)step_page; return 1; }
     if (fl_str_eq(what, "seq_len"))     { *got = (int)active_lane_len(sel_bus); return 1; }
@@ -5288,6 +5323,38 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "step0_plock")) { *got = plock_step_has(&pat, sel_bus, 0); return 1; }
     if (fl_str_eq(what, "step0_sa_plock")) { *got = plock_get(&pat, last_trk, 0, PL_SEND_A, 0); return 1; }
     if (fl_str_eq(what, "step2_note"))  { *got = (int)pat.steps[sel_bus][2].note; return 1; }
+    if (fl_str_eq(what, "step3_on"))    { *got = (pat.steps[sel_bus][3].flags & SF_TRIG) != 0; return 1; }
+    if (fl_str_eq(what, "step3_note"))  { *got = (int)pat.steps[sel_bus][3].note; return 1; }
+    if (fl_str_eq(what, "step3_cond"))  { *got = (int)step_get_cond(&pat.steps[sel_bus][3]); return 1; }
+    if (fl_str_eq(what, "env_amp_hi"))  { *got = (g_vviz.env_amp[last_trk] > 0.95f) ? 1 : 0; return 1; }
+    if (fl_str_eq(what, "warbly_sync_ok")) {
+        const track_cfg_t *tc = &pat.trk[last_trk];
+        if (!seq_running || tc->lfo_wave != LW_WARBLY || tc->lfo_rate >= 50u) {
+            *got = 0;
+        } else {
+            float bpm = (float)(glo.tempo_bpm >= 40u ? glo.tempo_bpm : 120u);
+            float base_step = (44100.0f * 15.0f) / bpm;
+            float sl = seq_tick_len(seq_tick_cnt, base_step, (float)glo.swing * 0.01f);
+            uint32_t ct = seq_tick_cnt > 0u ? (seq_tick_cnt - 1u) : 0u;
+            float div_qn = MOD_SYNC_QN[fl_mod_hybrid_sync_idx((float)tc->lfo_rate * 0.01f)];
+            float pos = (((float)ct + seq_phase / sl) * 0.25f) / div_qn;
+            float exp_ph = pos - fm_floorf(pos);
+            float d = fm_fabsf(g_vviz.lfo_ph[last_trk] - exp_ph);
+            if (d > 0.5f) d = 1.0f - d;
+            *got = (d < 0.03f) ? 1 : 0;
+        }
+        return 1;
+    }
+    if (fl_str_eq(what, "cond_xy_ok")) {
+        int ok = (N_COND == 43)
+              && cond_passes(COND_1_3, 0u) && !cond_passes(COND_1_3, 1u) && cond_passes(COND_1_3, 3u)
+              && cond_passes(COND_3_5, 2u) && !cond_passes(COND_3_5, 0u) && cond_passes(COND_3_5, 7u)
+              && cond_passes(COND_6_6, 5u) && !cond_passes(COND_6_6, 4u)
+              && cond_passes(COND_7_7, 6u) && !cond_passes(COND_7_7, 0u)
+              && cond_passes(COND_8_8, 7u) && !cond_passes(COND_8_8, 6u) && cond_passes(COND_8_8, 15u);
+        *got = ok ? 1 : 0;
+        return 1;
+    }
     if (fl_str_eq(what, "init_lvl100")) {
 #ifdef PLAT_HOST
         static pattern_t tmp_init;

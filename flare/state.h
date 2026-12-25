@@ -416,19 +416,67 @@ enum {
     N_PL
 };
 
-/* Trig condition codes (0..15 in low nibble of step_t.cond_micro) */
+/* Trig condition codes (6-bit packed across step_t.cond_micro[3:0] + SF_COND_HI0/HI1;
+ * IDs 0..13 kept verbatim for 100% backward compatibility with saved flash patterns, while
+ * COND_UI_ORDER[] steps cleanly through 100%..10%, 1:2..2:2, 1:3..3:3, ..., 1:8..8:8, FILL, !FILL!) */
 enum {
     COND_100 = 0,
     COND_90, COND_75, COND_50, COND_25, COND_10,
     COND_1_2, COND_2_2,
     COND_1_4, COND_2_4, COND_3_4, COND_4_4,
     COND_FILL, COND_NFILL,
+    COND_1_3, COND_2_3, COND_3_3,
+    COND_1_5, COND_2_5, COND_3_5, COND_4_5, COND_5_5,
+    COND_1_6, COND_2_6, COND_3_6, COND_4_6, COND_5_6, COND_6_6,
+    COND_1_7, COND_2_7, COND_3_7, COND_4_7, COND_5_7, COND_6_7, COND_7_7,
+    COND_1_8, COND_2_8, COND_3_8, COND_4_8, COND_5_8, COND_6_8, COND_7_8, COND_8_8,
     N_COND
 };
 static const char *const COND_NAMES[N_COND] = {
     "100%", "90%", "75%", "50%", "25%", "10%",
-    "1:2", "2:2", "1:4", "2:4", "3:4", "4:4",
-    "FILL", "!FILL"
+    "1:2", "2:2",
+    "1:4", "2:4", "3:4", "4:4",
+    "FILL", "!FILL",
+    "1:3", "2:3", "3:3",
+    "1:5", "2:5", "3:5", "4:5", "5:5",
+    "1:6", "2:6", "3:6", "4:6", "5:6", "6:6",
+    "1:7", "2:7", "3:7", "4:7", "5:7", "6:7", "7:7",
+    "1:8", "2:8", "3:8", "4:8", "5:8", "6:8", "7:8", "8:8"
+};
+/* Clean musical UI order for the PROB dial on the ARP/TRIG screen */
+static const uint8_t COND_UI_ORDER[N_COND] = {
+    COND_100, COND_90, COND_75, COND_50, COND_25, COND_10,
+    COND_1_2, COND_2_2,
+    COND_1_3, COND_2_3, COND_3_3,
+    COND_1_4, COND_2_4, COND_3_4, COND_4_4,
+    COND_1_5, COND_2_5, COND_3_5, COND_4_5, COND_5_5,
+    COND_1_6, COND_2_6, COND_3_6, COND_4_6, COND_5_6, COND_6_6,
+    COND_1_7, COND_2_7, COND_3_7, COND_4_7, COND_5_7, COND_6_7, COND_7_7,
+    COND_1_8, COND_2_8, COND_3_8, COND_4_8, COND_5_8, COND_6_8, COND_7_8, COND_8_8,
+    COND_FILL, COND_NFILL
+};
+/* A:B lookup tables (B > 0 means trigger when (bar_cnt % B) == (A - 1)) */
+static const uint8_t COND_AB_A[N_COND] = {
+    0, 0, 0, 0, 0, 0,
+    1, 2,
+    1, 2, 3, 4,
+    0, 0,
+    1, 2, 3,
+    1, 2, 3, 4, 5,
+    1, 2, 3, 4, 5, 6,
+    1, 2, 3, 4, 5, 6, 7,
+    1, 2, 3, 4, 5, 6, 7, 8
+};
+static const uint8_t COND_AB_B[N_COND] = {
+    0, 0, 0, 0, 0, 0,
+    2, 2,
+    4, 4, 4, 4,
+    0, 0,
+    3, 3, 3,
+    5, 5, 5, 5, 5,
+    6, 6, 6, 6, 6, 6,
+    7, 7, 7, 7, 7, 7, 7,
+    8, 8, 8, 8, 8, 8, 8, 8
 };
 
 /* Clock divider scale (per track) */
@@ -436,19 +484,46 @@ enum { DIV_1_4 = 0, DIV_1_2, DIV_1_1, DIV_2_1, N_DIV };
 static const char *const DIV_NAMES[N_DIV] = { "1/4x", "1/2x", "1x", "2x" };
 
 /* Step flags */
-#define SF_TRIG     0x01u
-#define SF_TRIGLESS 0x02u
-#define SF_ACCENT   0x04u
+#define SF_TRIG         0x01u
+#define SF_TRIGLESS     0x02u
+#define SF_ACCENT       0x04u
+#define SF_COND_HI0     0x08u  /* bit 4 of 6-bit COND_* */
 #define SF_RETRIG_SHIFT 4u
 #define SF_RETRIG_MASK  0x30u  /* 0=1x, 1=2x, 2=3x, 3=4x */
 #define SF_PLOCK        0x40u  /* O(1) hint: step has >= 1 active P-lock in pat->locks[] */
+#define SF_COND_HI1     0x80u  /* bit 5 of 6-bit COND_* */
+#define SF_COND_HI_MASK (SF_COND_HI0 | SF_COND_HI1)
 
 typedef struct {
-    uint8_t flags;       /* SF_* */
+    uint8_t flags;       /* SF_* (includes high 2 bits of COND_* in SF_COND_HI0/HI1) */
     int8_t  note;        /* MIDI note 0..127 (0 = use track default note) */
     uint8_t vel;         /* 1..127 */
-    uint8_t cond_micro;  /* low 4b = COND_*, high 4b = signed microtiming (-7..+7, biased +7) */
+    uint8_t cond_micro;  /* low 4b = COND_*[3:0], high 4b = signed microtiming (-7..+7, biased +7) */
 } step_t;
+
+static inline uint8_t step_get_cond(const step_t *st)
+{
+    uint8_t c = (uint8_t)((st->cond_micro & 0x0Fu) |
+                          ((st->flags & SF_COND_HI0) ? 0x10u : 0u) |
+                          ((st->flags & SF_COND_HI1) ? 0x20u : 0u));
+    return c < (uint8_t)N_COND ? c : (uint8_t)COND_100;
+}
+
+static inline void step_set_cond(step_t *st, uint8_t cond)
+{
+    if (cond >= (uint8_t)N_COND) cond = (uint8_t)COND_100;
+    st->cond_micro = (uint8_t)((st->cond_micro & 0xF0u) | (cond & 0x0Fu));
+    st->flags = (uint8_t)((st->flags & ~SF_COND_HI_MASK) |
+                          ((cond & 0x10u) ? SF_COND_HI0 : 0u) |
+                          ((cond & 0x20u) ? SF_COND_HI1 : 0u));
+}
+
+static inline int cond_to_ui_pos(uint8_t cond)
+{
+    int i;
+    for (i = 0; i < N_COND; i++) if (COND_UI_ORDER[i] == cond) return i;
+    return 0;
+}
 
 #define MAX_STEPS   128u
 #define MAX_PLOCKS  1024u

@@ -12,8 +12,8 @@
 | --- | --- |
 | **Screen buttons** (`HOME`, `EDIT`, `ENV`, `SEL`, `FX`, `LFO`, `ARP`, `SEQ`, `GLO`) | Switch screens (the active screen's button stays lit bright): `HOME` = 8-track Mixer, `EDIT` = Track Machine, `ENV` = Amp Envelope & Choke, `SEL` = Filter & Glide, `FX` = Per-track Insert `BARK` (Page 1 ↔ Page 2), `LFO` = Per-track LFO, `ARP` = `TRIG` Step & P-Lock Editor, `SEQ` = Polyrhythmic Sequencer Overview, `GLO` = Global Settings & Performance Monitor |
 | **11 Black Keys** | **Always select tracks/busses silently without triggering audio** (unless in Chromatic Keyboard mode): `F#3..A#4` select tracks `T1`–`T8`; `C#5` opens **Send Bus A (`FX1`)** (second tap toggles Page 1 ↔ Page 2 on `BEADY`, `CLOUDY`, `TAPE DLY`, `TRYAD`), `D#5` opens **Send Bus B (`FX2` Reverb)**, and `F#5` opens **Master (`MST`)** |
-| **16 White Keys (`REC` OFF)** | **Track Play / Mute surface** aligned directly below each black key (`F3=T1, G3=T2, A3=T3, C4=T4, D4=T5, F4=T6, G4=T7, A4=T8`, plus `C5=FX1, D5=FX2` in Mute mode). **Highest `F` (`F5`)** toggles white keys between **Play (`F5` LED ON)** and **Mute (`F5` LED OFF)** from any screen without leaving your current screen |
-| **16 White Keys (`REC` ON)** | **Elektron 16-step sequencer** for the active track or bus (`T1`–`T8`, `FX1`, `FX2`, `MST`): tap to toggle a trig on/off; **hold any white step key and turn any knob** to Parameter-Lock that parameter on that step; hold a white step key and tap **`HOME`** to clear all P-locks on that step |
+| **16 White Keys (`REC` OFF)** | **Track Play / Mute surface** aligned directly below each black key (`F3=T1, G3=T2, A3=T3, C4=T4, D4=T5, F4=T6, G4=T7, A4=T8`, plus `C5=FX1, D5=FX2, F5=MST` in Mute mode). **Last white key `G` (`G5`)** toggles white keys between **Play (`G5` LED ON)** and **Mute (`G5` LED OFF)** from any screen without leaving your current screen |
+| **16 White Keys (`REC` ON)** | **Elektron 16-step sequencer** for the active track or bus (`T1`–`T8`, `FX1`, `FX2`, `MST`): tap to toggle a trig on/off; **hold any white step key (even empty) and turn any knob** to create the trig with that Parameter-Lock directly in one gesture; hold a white step key and tap **`HOME`** to clear all P-locks on that step |
 | **`REC`** | Short tap toggles **Step Sequencer (`STEP REC`)** on the 16 white keys without changing screens (`REC` LED solid ON); hold `≥ 350 ms` acts as **`FILL`** for `FILL`/`!FILL` trig conditions |
 | **`PLAY` + `REC`** | Toggles **Live Record (`LIVE REC`)** (`REC` LED blinks): tapping white track keys (or chromatic keys in `KB` mode) records hits directly into the running sequence |
 | **`ARP` + `PLAY`** | Toggles **Chromatic Keyboard mode (`KB MODE`)** from any screen (`OCT-` & `OCT+` LEDs lit): all 27 keys play the selected track chromatically (`OCT-`/`OCT+` shift octave) |
@@ -37,12 +37,12 @@ Flare repurposes the FM-1's 27-key keyboard into a tactile Elektron groovebox su
   - `F#3`, `G#3`, `A#3`, `C#4`, `D#4`, `F#4`, `G#4`, `A#4` silently select **Tracks `T1`–`T8`** without triggering sound. Every track is completely free — load any of Flare's 18 drum, sample, or synth machines on any track.
   - `C#5` opens **`FX1` (Send Bus A)**, `D#5` opens **`FX2` (Send Bus B — Reverb)**, and `F#5` opens **`MST` (Master Drive & Sidechain Compressor)**.
 - **White Keys (`REC` OFF) = Aligned Track Play & Instant Mute:**
-  - The white key directly below/left of each track's black key acts as its drum pad: **`F3`=T1, `G3`=T2, `A3`=T3, `C4`=T4, `D4`=T5, `F4`=T6, `G4`=T7, `A4`=T8** (plus `C5`=FX1 and `D5`=FX2 in Mute mode).
-  - Tap the **highest `F` (`F5`)** to toggle between **PLAY (`F5` LED ON)** — auditioning or finger-drumming tracks live without losing your selected track — and **MUTE (`F5` LED OFF)** — instant performance mutes (lit white keys = active, unlit = muted) from any screen.
+  - The white key directly below/left of each track's black key acts as its drum pad: **`F3`=T1, `G3`=T2, `A3`=T3, `C4`=T4, `D4`=T5, `F4`=T6, `G4`=T7, `A4`=T8** (plus `C5`=FX1, `D5`=FX2, and `F5`=MST in Mute mode).
+  - Tap the **last white key `G` (`G5`)** to toggle between **PLAY (`G5` LED ON)** — auditioning or finger-drumming tracks live without losing your selected track — and **MUTE (`G5` LED OFF)** — instant performance mutes (lit white keys = active, unlit = muted) from any screen.
 - **White Keys (`REC` ON) = 128-Step Parameter-Lock Sequencer:**
   - Tap **`REC`** from any screen to toggle the 16 white keys into the **16-step sequencer** (`REC` LED solid ON). Each of the 11 lanes (`T1`–`T8`, `FX1`, `FX2`, `MST`) has its own independent length (`1–128` steps), paged via **`OCT-` / `OCT+`**.
   - **Tap** a white key to toggle a step on or off (step LEDs mirror active trigs and invert as the playhead passes).
-  - **Hold any white key + turn any knob** on any screen (`EDIT`, `ENV`, `SEL`, `FX`, `LFO`, `ARP`, `HOME`, `FX1`, `FX2`, `MST`) to create an instant **Parameter Lock** (the locked dial lights **Solar Yellow** while the step is held; locked steps show a black center square on `TRIG`).
+  - **Hold any white key (active or empty) + turn any knob** on any screen (`EDIT`, `ENV`, `SEL`, `FX`, `LFO`, `ARP`, `HOME`, `FX1`, `FX2`, `MST`) to create the trig with that **Parameter Lock** in one gesture (the locked dial lights **Solar Yellow** while the step is held; locked steps show a black center square on `TRIG`).
   - **Hold a white key + tap `HOME`** to clear all P-locks on that step cleanly (`LOCK CLR`).
 - **Live Record (`PLAY` + `REC`) & Chromatic Keyboard (`ARP` + `PLAY`):**
   - Press **`PLAY` + `REC`** to toggle real-time **Live Record** (`REC` LED blinks).
@@ -112,7 +112,7 @@ Shows live peak and level bars for all 8 tracks (`T1`–`T8`) with 2-letter mach
 - **`PRESET`:** Switches envelope mode alphabetically between **`AD`**, **`AHD`**, and **`GATE`** (sustained by `TRIG` `N.LEN`).
 - **`SELECT` (`CURVE`):** Morphs envelope curvature continuously from **`EXP`** through **`LIN`** to **`LOG`**.
 - **`ALGORITHM` (`CHOKE`):** Assigns the track to a choke group (`OFF`, `G1`, `G2`) — triggering any track in `G1` or `G2` immediately cuts off any other sounding track in the same group (ideal for closed/open hi-hats and rides).
-- **`K1`–`K4` (all P-lockable):** `ATTACK`, `HOLD`, `DECAY`, and `LEVEL`.
+- **`K1`–`K4` (all P-lockable):** `ATTACK`, `HOLD`, `DECAY` (`25 ms – 6.5 s`, max **`INF`** for infinite sustain), and `LEVEL`.
 
 ---
 
@@ -150,10 +150,10 @@ Each track has an independent Crescent-mirror LFO with live anti-aliased wavefor
 - **`PRESET`:** Picks shape alphabetically: **`ASR`**, **`SQUARE`**, **`STEPS`**, **`TRIANGLE`**, or **`WARBLY`**.
 - **`SELECT` (`DEST`):** Opens the alphabetical **41-destination** live picker covering `BARK` (`BIAS`, `DRV`, `LVL`, `RM`, `TONE`), `ENV` (`ATK`, `CRV`, `DEC`, `HOLD`), `FLT` (`CUT`, `DEC`, `ENV`, `GLD`, `KEY`, `RES`), `FX1` (`K1`–`K4`, `KA`, `RET`), `FX2` (`DEC`, `DIF`, `HI`, `LO`, `RET`, `WID`), `MIX` (`LVL`, `PAN`, `SA`, `SB`), `MST` (`DRV`, `MIX`, `THR`), and `OSC` (`K1`–`K4`, `KA`, `PITCH` with fine ±5c..±24st stepping). Each row shows the live parameter name for the active machine/effect and dims inactive targets.
 - **`ALGORITHM` + `K1`–`K4` (per shape):**
-  - **`TRIANGLE` / `SQUARE`:** `ALGORITHM` switches **`CLOCK`** (`HZ` free vs `SYNC` `8 BAR..1/32`); `K1` `RATE`, `K2` `MODE` (`FREE`, `FREE LEG`, `FREE RST`, `NOTE`, `NOTE LEG`), `K3` bipolar `FADE` (`IN` / `OFF` / `OUT`), `K4` bipolar `DEPTH`.
+  - **`TRIANGLE` / `SQUARE`:** `ALGORITHM` switches **`CLOCK`** (`HZ` free vs `SYNC` `8 BAR..1/32`, beat-locked during playback); `K1` `RATE`, `K2` `MODE` (`FREE`, `FREE LEG`, `FREE RST`, `NOTE`, `NOTE LEG`), `K3` bipolar `FADE` (`IN` / `OFF` / `OUT`), `K4` bipolar `DEPTH`.
   - **`ASR`:** `ALGORITHM` picks **`TRIG`** mode (`FREE`, `FREE LEG`, `FREE RST`, `NOTE`, `NOTE LEG`); `K1` `ATTACK`, `K2` `SUSTAIN`, `K3` `RELEASE`, `K4` bipolar `DEPTH`.
-  - **`STEPS`:** `ALGORITHM` sets **`LEN`** (`1–16` steps); `K1` `RATE` (`1/16..4 BAR`), `K2` `VALUE` (`-100%..+100%` for selected step), `K3` `STEP` cursor, `K4` bipolar `DEPTH`.
-  - **`WARBLY` (Marbles Turing-loop modulator):** `ALGORITHM` sets loop **`LEN`** (`1–64`); `K1` hybrid `RATE` (synced `4 BAR..1/64` left half, free `15ms..8.0s` right half), `K2` `DEJA VU` (`FRESH` → `LOCK` → `SHUFFLE`), `K3` bipolar `BIAS`, `K4` `SPREAD` (depth / range).
+  - **`STEPS`:** `ALGORITHM` sets **`LEN`** (`1–16` steps); `K1` `RATE` (`1/16..4 BAR`, beat-locked), `K2` `VALUE` (`-100%..+100%` for selected step), `K3` `STEP` cursor, `K4` bipolar `DEPTH`.
+  - **`WARBLY` (Marbles Turing-loop modulator):** `ALGORITHM` sets loop **`LEN`** (`1–64`); `K1` hybrid `RATE` (beat-locked synced `4 BAR..1/64` left half, free `15ms..8.0s` right half), `K2` `DEJA VU` (`FRESH` → `LOCK` → `SHUFFLE`), `K3` bipolar `BIAS`, `K4` `SPREAD` (depth / range).
 
 ---
 
@@ -161,10 +161,10 @@ Each track has an independent Crescent-mirror LFO with live anti-aliased wavefor
 ![Flare TRIG step editor](img/trig.png)
 
 Displays a clean Digitakt-style 4×4 step grid for the active page of the selected track or bus (`T1`–`T8`, `FX1`, `FX2`, `MST`), with orange active steps, yellow live playhead, black center dots on P-locked steps, and a white outline around any held step key. Use **`OCT-` / `OCT+`** to switch pages (`1/8..8/8`).
-- **`SELECT` (`NOTE`):** Sets the track's base MIDI note (`C0..C8`), or — while **holding a white step key** — P-locks a custom melodic note for that step!
+- **`SELECT` (`NOTE`):** Sets the track's base MIDI note (`C0..C8`), or — while **holding a white step key** (even empty) — creates the trig and P-locks a custom melodic note for that step!
 - **`ALGORITHM` (`N.LEN`):** Sets note/gate length (`TRIG` one-shot drum, `1/8`, `1/4`, `1/2`, `3/4`, `1`, `1.5`, `2`, `3`, `4`, `6`, `8`, `12`, `16`, `32`, `64` steps, or `INF` latched; P-lockable per step).
-- **`K1`–`K4` (edit while holding any white step key):**
-  - `K1` **`PROB`:** Per-step trig probability & Elektron conditions (`100%`, `90%`, `75%`, `50%`, `25%`, `10%`, `1:2`, `2:2`, `1:4`, `2:4`, `3:4`, `4:4`, `FILL`, `!FILL`).
+- **`K1`–`K4` (edit while holding any white step key — creates the trig directly if empty):**
+  - `K1` **`PROB`:** Per-step trig probability & Elektron conditions (`100%`, `90%`, `75%`, `50%`, `25%`, `10%`, all `X:Y` ratios from **`1:2` through `8:8`**, `FILL`, `!FILL`).
   - `K2` **`MICRO`:** Signed per-step microtiming nudge (`-49%` early to `+49%` late of a step, in `7%` increments; `0%` = on grid).
   - `K3` **`RETRIG`:** Step ratchet / roll (`1x`, `2x`, `3x`, `4x` evenly across the step).
   - `K4` **`VEL`:** Step velocity (`1–127`).

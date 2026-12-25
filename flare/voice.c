@@ -41,10 +41,23 @@ typedef struct {
     uint8_t  glide;
 } trk_lock_state_t;
 
-static float g_step_samples = 5334.677f; /* 16th-note duration at 124 BPM */
+static float    g_step_samples  = 5334.677f; /* 16th-note duration at 124 BPM */
+static uint32_t g_seq_tick      = 0u;        /* active 16th-note tick index (0, 1, 2, ...) */
+static float    g_seq_tick_frac = 0.0f;      /* fractional position 0..1 inside current 16th tick */
+static uint8_t  g_seq_running   = 0u;        /* 1 while sequencer transport is running */
+
 void voice_set_step_samples(float step_samps)
 {
     if (step_samps >= 400.0f && step_samps <= 180000.0f) g_step_samples = step_samps;
+}
+
+void voice_set_seq_clock(uint32_t tick, float tick_frac, uint8_t running)
+{
+    g_seq_tick = tick;
+    if (tick_frac < 0.0f) tick_frac = 0.0f;
+    else if (tick_frac > 0.9999f) tick_frac = 0.9999f;
+    g_seq_tick_frac = tick_frac;
+    g_seq_running = running;
 }
 
 typedef struct {
@@ -72,6 +85,10 @@ typedef struct {
     float    env_flt;
     float    env_flt_mul;
     float    choke_gain;
+    /* Click-free instrument swap / choke fade-out ramp (128 samples = 2.9 ms) */
+    float    last_l, last_r;
+    float    declick_l, declick_r;
+    uint16_t declick_left;
     /* Per-track Crescent 6-mode self-oscillating filter (lib/filter_multi.h) */
     filter_multi_t flt;
     /* Per-track Crescent BARK state (28 bytes/track!) */
@@ -87,10 +104,12 @@ typedef struct {
     float    lfo_step_out;
     float    lfo_asr_t;
     float    lfo_fade_env;
+    uint32_t lfo_sync_slot;
     uint32_t rng;
     uint8_t  lfo_st_pos;
     uint8_t  lfo_oneshot_done;
     uint8_t  lfo_mb_inited;
+    uint8_t  lfo_sync_armed;
     /* Active step P-Lock snapshot */
     trk_lock_state_t lk;
     /* Private per-track telemetry (written only by the core owning this track -> zero false sharing!) */
@@ -108,6 +127,35 @@ typedef struct {
 
 static trk_rt_t trk_rt[N_TRACKS] __attribute__((aligned(32)));
 static uint32_t g_arena_used;
+
+void voice_lfo_sync_play_start(void)
+{
+    int t;
+    for (t = 0; t < N_TRACKS; t++) {
+        trk_rt[t].lfo_sync_armed = 0u;
+        trk_rt[t].lfo_sync_slot = 0u;
+    }
+}
+
+static inline void arm_declick(trk_rt_t *r)
+{
+    if (fm_fabsf(r->last_l) > 1e-4f || fm_fabsf(r->last_r) > 1e-4f) {
+        r->declick_l += r->last_l;
+        r->declick_r += r->last_r;
+        r->declick_left = 128u;
+    }
+    r->last_l = 0.0f;
+    r->last_r = 0.0f;
+}
+
+static inline void reset_track_post_fx(trk_rt_t *r)
+{
+    filter_multi_reset(&r->flt);
+    r->bark_hp1 = r->bark_hp2 = r->bark_lp = 0.0f;
+    r->bark_sag = 0.0f;
+    r->crush_hold = 0.0f;
+    r->crush_cnt = 0.0f;
+}
 
 static inline __attribute__((always_inline)) float fl_clamp(float x, float lo, float hi)
 {
@@ -217,11 +265,14 @@ static void rebuild_arena(const pattern_t *pat)
             mch = MCH_LXR_DRUM;
             need = mch_need_bytes(mch);
         }
+        arm_declick(&trk_rt[t]);
+        reset_track_post_fx(&trk_rt[t]);
         trk_rt[t].eng = track_arena + off;
         trk_rt[t].eng_bytes = need;
         trk_rt[t].sounding = 0;
         trk_rt[t].has_pitch = 0;
         trk_rt[t].env_amp = 0.0f;
+        trk_rt[t].env_stage = 0u;
         off += need;
         init_track_engine(t, mch, pat->trk[t].sub);
     }
@@ -255,10 +306,13 @@ int voice_sync_kit(const pattern_t *pat)
         if (trk_rt[t].cur_mch != mch || !trk_rt[t].eng) {
             uint32_t need = mch_need_bytes(mch);
             if (trk_rt[t].eng && need <= trk_rt[t].eng_bytes) {
-                /* Fast in-place single-track swap without disturbing the other 7 tracks! */
+                /* Fast in-place single-track swap with click-free fade-out, without disturbing the other 7 tracks! */
+                arm_declick(&trk_rt[t]);
+                reset_track_post_fx(&trk_rt[t]);
                 trk_rt[t].sounding = 0;
                 trk_rt[t].has_pitch = 0;
                 trk_rt[t].env_amp = 0.0f;
+                trk_rt[t].env_stage = 0u;
                 init_track_engine(t, mch, pat->trk[t].sub);
                 g_vviz.trk_cpu_q8[t] = 0u;
                 changed = 1;
@@ -268,6 +322,7 @@ int voice_sync_kit(const pattern_t *pat)
             }
         }
         if (trk_rt[t].cur_mch == MCH_RINGY && trk_rt[t].cur_sub != pat->trk[t].sub) {
+            arm_declick(&trk_rt[t]);
             trk_rt[t].cur_sub = pat->trk[t].sub;
             rings_voice_set_model(trk_rt[t].eng, (int)(pat->trk[t].sub % N_RINGS_MODEL));
         }
@@ -332,9 +387,11 @@ static void load_step_locks(trk_lock_state_t *lk, const pattern_t *pat, int t, i
 
 static inline float env_decay_mul_from_u8(float dec01)
 {
-    /* Musical decay-to-silence time (0.025 s .. 6.5 s, 12 s at 100%) so drums stay snappy while
+    /* Max decay (100 -> INF) holds indefinitely without decaying to silence */
+    if (dec01 >= 0.995f) return 1.0f;
+    /* Musical decay-to-silence time (0.025 s .. 6.5 s) so drums stay snappy while
      * Ringy / Dryads / Tryads / Swarmz / Riftia / Rains bloom and resonate naturally like Crescent! */
-    float dec_s = (dec01 >= 0.99f) ? 12.0f : (0.025f + dec01 * dec01 * 6.50f);
+    float dec_s = 0.025f + dec01 * dec01 * 6.50f;
     float tau_samp = (dec_s * (1.0f / 4.5f)) * 44100.0f;
     if (tau_samp < 64.0f) tau_samp = 64.0f;
     return 1.0f - (1.0f / tau_samp);
@@ -350,11 +407,12 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
     }
     const track_cfg_t *c = &pat->trk[trk];
 
-    /* Choke other tracks sharing the same non-zero choke group */
+    /* Choke other tracks sharing the same non-zero choke group (with smooth de-click ramp) */
     if (c->choke != 0u) {
         int o;
         for (o = 0; o < N_TRACKS; o++) {
             if (o != trk && pat->trk[o].choke == c->choke && trk_rt[o].sounding) {
+                arm_declick(&trk_rt[o]);
                 trk_rt[o].choke_gain = 0.0f;
                 trk_rt[o].sounding = 0;
                 trk_rt[o].env_amp = 0.0f;
@@ -567,6 +625,7 @@ void voice_panic(void)
 {
     int t;
     for (t = 0; t < N_TRACKS; t++) {
+        arm_declick(&trk_rt[t]);
         trk_rt[t].sounding = 0;
         trk_rt[t].gate = 0;
         trk_rt[t].midi_held = 0u;
@@ -577,9 +636,7 @@ void voice_panic(void)
         trk_rt[t].env_hold_left = 0u;
         trk_rt[t].gate_samples_left = 0u;
         trk_rt[t].use_note_len = 0u;
-        filter_multi_reset(&trk_rt[t].flt);
-        trk_rt[t].bark_hp1 = trk_rt[t].bark_hp2 = trk_rt[t].bark_lp = 0.0f;
-        trk_rt[t].bark_sag = 0.0f;
+        reset_track_post_fx(&trk_rt[t]);
         trk_rt[t].viz_peak = 0.0f;
         trk_rt[t].viz_env_amp = 0.0f;
         trk_rt[t].viz_env_flt = 0.0f;
@@ -601,6 +658,7 @@ void voice_lfo_reset(int trk)
     r->lfo_asr_t = 0.0f;
     r->lfo_oneshot_done = 0u;
     r->lfo_fade_env = 1.0f;
+    r->lfo_sync_armed = 0u;
 }
 
 const marbles_rseq_t *voice_lfo_viz_info(int trk, uint8_t *out_st_pos, float *out_step_ph,
@@ -667,21 +725,56 @@ static float lfo_step_block(trk_rt_t *r, const track_cfg_t *c, uint16_t tempo_bp
     }
 
     if (sh == LW_WARBLY || sh == LW_STEPS) {
-        float per_s;
-        if (sh == LW_WARBLY) {
-            per_s = fl_mod_hybrid_period_s((float)rate_u * 0.01f, bpm);
+        int do_step = 0;
+        int snap_out = 0;
+        float rate01 = (float)rate_u * 0.01f;
+        int is_synced = (sh == LW_STEPS) || (rate01 < 0.495f);
+
+        if (g_seq_running && is_synced) {
+            /* Phase-lock directly to the quantized sequencer beat clock so steps land on exact notes! */
+            float div_qn;
+            if (sh == LW_WARBLY) {
+                div_qn = MOD_SYNC_QN[fl_mod_hybrid_sync_idx(rate01)];
+            } else {
+                int di = ((int)rate_u * (N_LFODIV - 1) + 50) / 100;
+                if (di < 0) di = 0; else if (di >= N_LFODIV) di = N_LFODIV - 1;
+                div_qn = LFODIV_QN[di];
+            }
+            float seq_qn = ((float)g_seq_tick + g_seq_tick_frac) * 0.25f;
+            float pos = seq_qn / div_qn + 1e-4f;
+            uint32_t slot = (pos >= 0.0f) ? (uint32_t)fm_floorf(pos) : 0u;
+            float frac = pos - (float)slot;
+            r->lfo_step_phase = fl_clamp(frac, 0.0f, 0.9999f);
+            if (!r->lfo_sync_armed || slot != r->lfo_sync_slot) {
+                snap_out = !r->lfo_sync_armed;
+                r->lfo_sync_slot = slot;
+                r->lfo_sync_armed = 1u;
+                do_step = 1;
+            }
         } else {
-            int di = ((int)rate_u * (N_LFODIV - 1) + 50) / 100;
-            if (di < 0) di = 0; else if (di >= N_LFODIV) di = N_LFODIV - 1;
-            per_s = LFODIV_QN[di] * (60.0f / bpm);
+            float per_s;
+            r->lfo_sync_armed = 0u;
+            if (sh == LW_WARBLY) {
+                per_s = fl_mod_hybrid_period_s(rate01, bpm);
+            } else {
+                int di = ((int)rate_u * (N_LFODIV - 1) + 50) / 100;
+                if (di < 0) di = 0; else if (di >= N_LFODIV) di = N_LFODIV - 1;
+                per_s = LFODIV_QN[di] * (60.0f / bpm);
+            }
+            if (per_s < 0.012f) per_s = 0.012f;
+            r->lfo_step_phase += dt_s / per_s;
+            if (r->lfo_step_phase >= 1.0f) {
+                r->lfo_step_phase -= fm_floorf(r->lfo_step_phase);
+                do_step = 1;
+            }
         }
-        if (per_s < 0.012f) per_s = 0.012f;
-        r->lfo_step_phase += dt_s / per_s;
-        if (r->lfo_step_phase >= 1.0f) {
-            r->lfo_step_phase -= fm_floorf(r->lfo_step_phase);
+
+        if (do_step) {
             if (sh == LW_STEPS) {
                 uint8_t L = (c->lfo_st_len >= 1u && c->lfo_st_len <= 16u) ? c->lfo_st_len : 8u;
-                r->lfo_st_pos = (uint8_t)((r->lfo_st_pos + 1u) % L);
+                r->lfo_st_pos = (g_seq_running && is_synced)
+                              ? (uint8_t)(r->lfo_sync_slot % (uint32_t)L)
+                              : (uint8_t)((r->lfo_st_pos + 1u) % L);
                 r->lfo_step_target = (float)c->lfo_st_val[r->lfo_st_pos] * 0.01f;
             } else {
                 uint8_t L = (c->lfo_mb_len >= 1u && c->lfo_mb_len <= MARBLES_MAX_LEN) ? c->lfo_mb_len : 8u;
@@ -698,9 +791,13 @@ static float lfo_step_block(trk_rt_t *r, const track_cfg_t *c, uint16_t tempo_bp
                 r->lfo_step_target = (depth < 0.0f) ? -shaped : shaped;
             }
         }
-        /* Smooth ~3 ms anti-click step slew (scaled to block size n) */
-        float alpha = fl_clamp(dt_s * (1.0f / 0.003f), 0.05f, 0.85f);
-        r->lfo_step_out += (r->lfo_step_target - r->lfo_step_out) * alpha;
+        /* Snap cleanly on beat 0 arm, otherwise smooth ~3 ms anti-click step slew */
+        if (snap_out) {
+            r->lfo_step_out = r->lfo_step_target;
+        } else {
+            float alpha = fl_clamp(dt_s * (1.0f / 0.003f), 0.05f, 0.85f);
+            r->lfo_step_out += (r->lfo_step_target - r->lfo_step_out) * alpha;
+        }
         /* WARBLY: SPREAD IS the depth (0% holds still), exact Crescent/Marbles behavior */
         out = r->lfo_step_out * (sh == LW_WARBLY ? 1.0f : depth);
         r->lfo_val = out;
@@ -710,11 +807,12 @@ static float lfo_step_block(trk_rt_t *r, const track_cfg_t *c, uint16_t tempo_bp
     }
 
     /* TRIANGLE / SQUARE: exact Crescent rate (HZ 0.02..20 Hz or 16-div SYNC) + 5 modes + bipolar FADE */
-    float hz;
+    float hz, sync_qn = 1.0f;
     if (c->lfo_sync) {
         int sd = ((int)rate_u * (N_LFOSYNC - 1) + 50) / 100;
         if (sd < 0) sd = 0; else if (sd >= N_LFOSYNC) sd = N_LFOSYNC - 1;
-        hz = (bpm * (1.0f / 60.0f)) / LFO_SYNC_QN[sd];
+        sync_qn = LFO_SYNC_QN[sd];
+        hz = (bpm * (1.0f / 60.0f)) / sync_qn;
     } else {
         float rate01 = (float)rate_u * 0.01f;
         hz = 0.02f * fm_exp2f(rate01 * 9.965784f); /* 0.02 Hz .. 20.0 Hz exact Crescent range */
@@ -734,8 +832,13 @@ static float lfo_step_block(trk_rt_t *r, const track_cfg_t *c, uint16_t tempo_bp
             if (r->lfo_ph >= 1.0f) { r->lfo_ph = 1.0f; r->lfo_oneshot_done = 1u; }
         }
     } else {
-        r->lfo_ph += hz * dt_s;
-        if (r->lfo_ph >= 1.0f) r->lfo_ph -= fm_floorf(r->lfo_ph);
+        if (c->lfo_sync && c->lfo_mode == LMODE_FREE && g_seq_running) {
+            float pos = (((float)g_seq_tick + g_seq_tick_frac) * 0.25f) / sync_qn;
+            r->lfo_ph = pos - fm_floorf(pos);
+        } else {
+            r->lfo_ph += hz * dt_s;
+            if (r->lfo_ph >= 1.0f) r->lfo_ph -= fm_floorf(r->lfo_ph);
+        }
         float p = r->lfo_ph;
         v = (sh == LW_SQR) ? (p < 0.5f ? 1.0f : -1.0f) : (4.0f * fm_fabsf(p - 0.5f) - 1.0f);
     }
@@ -1208,11 +1311,31 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         float lfo = (c->lfo_dest != LD_NONE || t == sel_trk) ? lfo_step_block(r, c, tempo_bpm, n) : 0.0f;
         if (c->lfo_dest == LD_NONE) lfo = 0.0f;
 
+        /* Smooth 128-sample de-click fade-out from instrument swap or choke (runs even when idle) */
+        if (r->declick_left > 0u) {
+            uint32_t dl = r->declick_left;
+            uint32_t cnt = (dl < n) ? dl : n;
+            float cur_l = r->declick_l, cur_r = r->declick_r;
+            float step_l = cur_l / (float)dl;
+            float step_r = cur_r / (float)dl;
+            for (i = 0; i < cnt; i++) {
+                cur_l -= step_l;
+                cur_r -= step_r;
+                dry_l[i] += cur_l;
+                dry_r[i] += cur_r;
+            }
+            r->declick_left = (uint16_t)(dl - cnt);
+            r->declick_l = (r->declick_left > 0u) ? cur_l : 0.0f;
+            r->declick_r = (r->declick_left > 0u) ? cur_r : 0.0f;
+        }
+
         /* Always allow sidechain tap on T1/T2 even when track is muted (ghost sidechain!) */
         int is_sc = (sc_src == SC_T1 && t == 0) ||
                     (sc_src == SC_T2 && t == 1) ||
                     (sc_src == SC_T1_T2 && (t == 0 || t == 1));
         if (!r->sounding || !r->eng || (c->muted && !is_sc)) {
+            r->last_l = 0.0f;
+            r->last_r = 0.0f;
             r->viz_peak *= 0.84f;
             if (t == sel_trk) {
                 for (i = 0; i < 64u; i++) r->sel_wave[i] *= 0.8f;
@@ -1611,7 +1734,15 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
                     if (ay > pk) pk = ay;
                 }
             }
+            if (n > 0u) {
+                float y_end = v_tmp[n - 1u];
+                r->last_l = fl_finite(y_end * pan_l);
+                r->last_r = fl_finite(y_end * pan_r);
+            }
             pk *= lvl01;
+        } else {
+            r->last_l = 0.0f;
+            r->last_r = 0.0f;
         }
         if (t == sel_trk) {
             for (i = 0; i < 64u && (i << 2) < n; i++) {

@@ -82,11 +82,12 @@ static uint32_t pat_pack_to_buf(uint8_t *dst, uint32_t max_len, const pattern_t 
     memcpy(b->bus_len, p->bus_len, sizeof(b->bus_len));
     for (l = 0; l < N_BUS; l++) {
         for (s = 0; s < (int)MAX_STEPS; s++) {
-            if (p->steps[l][s].flags) {
+            const step_t *st = &p->steps[l][s];
+            if (st->flags || st->note != 0 || st->cond_micro != ((7u << 4) | COND_100)) {
                 if (off + sizeof(pat_packed_step_t) <= max_len - 16u) {
                     pat_packed_step_t ps;
                     ps.lane_step = pl_make_key((uint8_t)l, (uint8_t)s);
-                    ps.st = p->steps[l][s];
+                    ps.st = *st;
                     memcpy(dst + off, &ps, sizeof(ps));
                     off += (uint32_t)sizeof(ps);
                     ns++;

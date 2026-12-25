@@ -59,8 +59,8 @@ expect nan_cnt 0
 expect max_steps_blk 1
 shot flare_home.png
 
-# Highest F (w14 = F5) toggles white keys between PLAY (0) and MUTE (1) without leaving screen!
-tapkey w14
+# Last white key G5 (w15) toggles white keys between PLAY (0) and MUTE (1) without leaving screen; F5 (w14) mutes MST!
+tapkey w15
 wait 40
 expect screen 0
 expect white_mute 1
@@ -77,6 +77,12 @@ tapkey w11
 wait 40
 expect fx1_muted 0
 tapkey w14
+wait 40
+expect mst_bypass 1
+tapkey w14
+wait 40
+expect mst_bypass 0
+tapkey w15
 wait 40
 expect white_mute 0
 
@@ -161,14 +167,19 @@ wait 140
 expect track 4
 shot flare_edit.png
 
-# Inspect dedicated AMP Envelope (ENV), FILTER (SEL), and Per-Track BARK (FX)
+# Inspect dedicated AMP Envelope (ENV), verify max DCY = INF holds flat indefinitely, FILTER (SEL), and Per-Track BARK (FX)
 tap ENV
 wait 40
 expect screen 2
 tapkey b6
 wait 80
 expect track 6
+turn K3 50
+wait 600
+expect env_amp_hi 1
 shot flare_env.png
+turn K3 -25
+wait 40
 
 tap SEL
 wait 40
@@ -249,7 +260,7 @@ expect hot_list 0
 wait 120
 expect lfo_active0 1
 shot flare_lfo.png
-# Switch shape to WARBLY (index 4), verify live modulation & capture screenshot
+# Switch shape to WARBLY (index 4), verify exact tempo/beat-grid sync & capture screenshot
 turn PRESET 1
 wait 40
 expect lfo_wave0 4
@@ -257,6 +268,9 @@ expect hot_list 10
 wait 1050
 expect hot_list 0
 wait 160
+expect warbly_sync_ok 1
+wait 310
+expect warbly_sync_ok 1
 expect nan_cnt 0
 shot flare_lfo_warbly.png
 # Switch to STEPS (index 2), verify step edit & capture screenshot
@@ -339,7 +353,7 @@ wait 20
 key w4 up
 wait 40
 expect swarmz_mod 25
-# Verify locking a note on step 3 (w2) then resetting the trig clears st->note completely
+# Verify locking a note on empty step 3 (w2) creates the trig directly + resetting clears st->note completely!
 key w2 down
 wait 30
 turn SELECT 5
@@ -349,11 +363,25 @@ wait 30
 expect step2_note 41
 tapkey w2
 wait 30
-tapkey w2
-wait 30
 expect step2_note 0
-tapkey w2
+# Also verify holding empty step 4 (w3) and turning NOTE + PROB (to 8:8 = COND_8_8 = 42) creates the trig directly!
+expect step3_on 0
+key w3 down
 wait 30
+turn SELECT 4
+turn K1 40
+wait 30
+shot flare_trig_xy.png
+key w3 up
+wait 30
+expect step3_on 1
+expect step3_note 40
+expect step3_cond 42
+expect cond_xy_ok 1
+tapkey w3
+wait 30
+expect step3_on 0
+expect step3_cond 0
 
 # SEQ button -> Step Sequencer screen (SELECT edits sequence length, PRESET switches EUCLID <-> STEP)
 tap SEQ

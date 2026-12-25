@@ -241,8 +241,11 @@ static RW_MINSIZE void fx_init_model(RingsFx *fx, int model)
 
 }  // namespace
 
+extern "C" void lut_ram_init(void);
+
 extern "C" RW_MINSIZE void rings_voice_init(void *storage, int model)
 {
+    lut_ram_init();
     RingsVoice *v = static_cast<RingsVoice *>(storage);
     std::memset(v, 0, sizeof(RingsVoice));
     v->magic = kVoiceMagic;
@@ -405,6 +408,7 @@ extern "C" void rings_voice_render(void *__restrict storage, float *__restrict o
 
 extern "C" RW_MINSIZE void rings_fx_init(void *workspace, size_t workspace_bytes, int model)
 {
+    lut_ram_init();
     if (!workspace || workspace_bytes < sizeof(RingsFx)) return;
     RingsFx *fx = static_cast<RingsFx *>(workspace);
     std::memset(fx, 0, sizeof(RingsFx));

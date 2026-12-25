@@ -740,7 +740,7 @@ static void draw_fx_pingpong_fl(float div01, float fb01, float tone, float width
     const int32_t ymin = FX_VIZ_Y0 + 4, ymax = FX_VIZ_Y1 - 4;
     int di = (int)(div01 * 5.99f);
     if (di < 0) di = 0; else if (di > 5) di = 5;
-    float time_s = (60.0f / (float)(tempo_bpm < 40u ? 120u : tempo_bpm)) * pp_divs[di];
+    float time_s = (60.0f / (float)(tempo_bpm < 20u ? 120u : tempo_bpm)) * pp_divs[di];
     float fb = 0.95f * fb01;
     float gap = 8.0f + 104.0f * fm_clampf(time_s / 0.544f, 0.0f, 1.0f) / 4.0f;
     int32_t y_shift = -(int32_t)((tone - 0.5f) * 2.0f * (float)(hmax / 2));
@@ -771,7 +771,7 @@ static __attribute__((noinline)) void draw_fx_tape_delay_fl(float time01, float 
                                                             float wear, uint16_t tempo_bpm,
                                                             float raw_env_in, float raw_env_wet)
 {
-    float bpm_s = 60.0f / (float)(tempo_bpm < 40u ? 120u : tempo_bpm);
+    float bpm_s = 60.0f / (float)(tempo_bpm < 20u ? 120u : tempo_bpm);
     float time_s = fm_clampf(0.04f + time01 * time01 * bpm_s, 0.02f, 0.54f);
     float time_norm = fm_sqrtf(fm_clampf(time_s * 1.8f, 0.0f, 1.0f));
     int live = raw_env_wet > 0.003f || raw_env_in > 0.002f;
@@ -1085,15 +1085,28 @@ static float fl_env_curve_eval(float t, float shape01)
                           : (t + c_mix * ((2.0f * t - t2) - t));
 }
 
-static void draw_env_seg_fl(int32_t x0, int32_t y0, int32_t x1, int32_t y1, float shape01, uint16_t col)
+static void draw_env_ribbon_fl(float x0, float y0, float x1, float y1, uint16_t col, uint16_t dim_col)
 {
-    int32_t px = x0, py = y0, i;
-    for (i = 1; i <= 10; i++) {
-        float t = (float)i * 0.1f;
+    cv_line_aa_clip(x0, y0 + 1.2f, x1, y1 + 1.2f, dim_col, 1, 36, 162);
+    cv_line_aa_clip(x0, y0, x1, y1, col, 1, 36, 162);
+}
+
+static void draw_env_joint_fl(float x, float y, uint16_t col)
+{
+    cv_dot_aa_clip(x, y, 2.0f, col, 36, 162);
+    cv_dot_aa_clip(x, y, 1.0f, CR_WHITE, 36, 162);
+}
+
+static void draw_env_seg_fl(float x0, float y0, float x1, float y1, float shape01, uint16_t col, uint16_t dim_col)
+{
+    float px = x0, py = y0;
+    int32_t i;
+    for (i = 1; i <= 16; i++) {
+        float t = (float)i * (1.0f / 16.0f);
         float f = fl_env_curve_eval(t, shape01);
-        int32_t x = x0 + (int32_t)((float)(x1 - x0) * t);
-        int32_t y = y0 + (int32_t)((float)(y1 - y0) * f);
-        fxv_line(px, py, x, y, col);
+        float x = x0 + (x1 - x0) * t;
+        float y = y0 + (y1 - y0) * f;
+        draw_env_ribbon_fl(px, py, x, y, col, dim_col);
         px = x; py = y;
     }
 }
@@ -1101,23 +1114,31 @@ static void draw_env_seg_fl(int32_t x0, int32_t y0, int32_t x1, int32_t y1, floa
 static APP_MINSIZE __attribute__((noinline)) void draw_env_ahd_fl(uint8_t emode, float atk01, float hold01,
                                                                   float dec01, float curve01, float live_env)
 {
-    const int32_t x0 = 12, y0 = 42, y1 = 158;
-    float wa = 2.0f + atk01 * atk01 * 68.0f;
-    float wh = (emode == EMODE_AHD) ? (hold01 * 56.0f) : (emode == EMODE_GATE ? 42.0f : 0.0f);
-    float wd = 16.0f + dec01 * 90.0f;
-    int32_t xa = x0 + pv_irnd(wa);
-    int32_t xh = xa + pv_irnd(wh);
-    int32_t xd = xh + pv_irnd(wd);
-    if (xd > 228) xd = 228;
-    fxv_line(x0, y1, 228, y1, C_LINE);
-    if (wa <= 4.0f) fxv_line(x0, y1, xa, y0, CR_YELLOW);
-    else draw_env_seg_fl(x0, y1, xa, y0, curve01, CR_YELLOW);
-    if (xh > xa) fxv_line(xa, y0, xh, y0, emode == EMODE_GATE ? CR_GREEN : CR_YELLOW);
-    if (dec01 >= 0.995f) fxv_line(xh, y0, 228, y0, CR_YELLOW);
-    else draw_env_seg_fl(xh, y0, xd, y1, 1.0f - curve01, CR_YELLOW);
+    const float x0 = 68.0f, x1 = 230.0f, y0 = 46.0f, y1 = 152.0f;
+    float wa = 2.0f + atk01 * atk01 * 56.0f;
+    float wh = (emode == EMODE_AHD) ? (hold01 * 44.0f) : (emode == EMODE_GATE ? 34.0f : 0.0f);
+    float wd = 16.0f + dec01 * 76.0f;
+    float xa = x0 + wa;
+    float xh = xa + wh;
+    float xd = xh + wd;
+    if (xd > x1) xd = x1;
+    cv_line((int32_t)x0, (int32_t)y1, (int32_t)x1, (int32_t)y1, C_LINE);
+    if (wa <= 4.0f) draw_env_ribbon_fl(x0, y1, xa, y0, CR_YELLOW, CR_YELLOW_DIM);
+    else draw_env_seg_fl(x0, y1, xa, y0, curve01, CR_YELLOW, CR_YELLOW_DIM);
+    if (xh > xa + 0.5f) {
+        uint16_t hc = (emode == EMODE_GATE) ? CR_GREEN : CR_YELLOW;
+        uint16_t hd = (emode == EMODE_GATE) ? CR_GREEN_DIM : CR_YELLOW_DIM;
+        draw_env_ribbon_fl(xa, y0, xh, y0, hc, hd);
+    }
+    if (dec01 >= 0.995f) draw_env_ribbon_fl(xh, y0, x1, y0, CR_YELLOW, CR_YELLOW_DIM);
+    else draw_env_seg_fl(xh, y0, xd, y1, 1.0f - curve01, CR_YELLOW, CR_YELLOW_DIM);
+    draw_env_joint_fl(xa, y0, CR_YELLOW);
+    if (xh > xa + 2.0f) draw_env_joint_fl(xh, y0, emode == EMODE_GATE ? CR_GREEN : CR_YELLOW);
     if (live_env > 0.01f) {
-        int32_t ly = y1 - pv_irnd(fm_clampf(live_env, 0.0f, 1.0f) * (float)(y1 - y0));
-        fxv_line(x0, ly, 228, ly, CR_YELLOW_DIM);
-        fxv_rect(xa - 2, ly - 2, 5, 5, CR_GREEN);
+        float ly = y1 - fm_clampf(live_env, 0.0f, 1.0f) * (y1 - y0);
+        cv_line((int32_t)x0, (int32_t)ly, (int32_t)x1, (int32_t)ly, CR_YELLOW_DIM);
+        cv_dot_aa_clip(xa, ly, 2.5f, CR_GREEN_DIM, 36, 162);
+        cv_dot_aa_clip(xa, ly, 1.6f, CR_GREEN, 36, 162);
+        cv_dot_aa_clip(xa, ly, 0.7f, CR_WHITE, 36, 162);
     }
 }

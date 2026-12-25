@@ -610,7 +610,10 @@ static void loop_render_block(LoopState *__restrict st, const cloudy_params_t *_
 
 }  // namespace
 
+extern "C" void lut_ram_init(void);
+
 extern "C" CW_MINSIZE void cloudy_fx_init(void *workspace, size_t workspace_bytes, int mode) {
+  lut_ram_init();
   uintptr_t raw = reinterpret_cast<uintptr_t>(workspace);
   uintptr_t aligned = align8(raw);
   size_t avail = workspace_bytes - (aligned - raw);

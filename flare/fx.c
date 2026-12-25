@@ -14,12 +14,12 @@
 
 fx_viz_t g_fviz;
 
-/* Shared 96 KiB Core-2 workspace for Send Bus A (0 B extra SRAM vs Crescent's FX_GRAIN_BUF_LEN = 48000!) */
-#define FX_GRAIN_BUF_LEN   48000u  /* 96,000 B: 1.088 s mono Tape Delay / 0.544 s stereo Ping Pong */
+/* Shared 120 KB Core-2 workspace for Send Bus A (matches Crescent's FX_GRAIN_BUF_LEN = 60000 / Clouds spec) */
+#define FX_GRAIN_BUF_LEN   60000u  /* 120,000 B: 1.360 s mono Tape Delay / 0.680 s stereo Ping Pong / Clouds spec */
 #define FX_PP_LEN          (FX_GRAIN_BUF_LEN / 2u)
 #define FX_N_GRAINS        8
 #define FX_DIFF_LEN        (113 + 162 + 241 + 399)
-#define FX_GRAIN_RING_LEN  46080u  /* 92,160 B: 1.045 s @ 44.1k 16b, 2.09 s @ 22k 16b, 4.18 s @ 22k 8b u-law */
+#define FX_GRAIN_RING_LEN  58080u  /* 116,160 B: 1.317 s @ 44.1k 16b, 2.634 s @ 22k 16b, 5.268 s @ 22k 8b u-law */
 
 typedef struct {
     float pos;        /* fractional read position into ring buffer, in buffer samples */
@@ -37,7 +37,7 @@ typedef struct {
 } fx_grain_t;
 
 typedef struct {
-    int16_t    buf[FX_GRAIN_RING_LEN]; /* 92,160 B: 16-bit ring OR 92,160-byte 8-bit u-law ring */
+    int16_t    buf[FX_GRAIN_RING_LEN]; /* 116,160 B: 16-bit ring OR 116,160-byte 8-bit u-law ring */
     int16_t    diff_buf[FX_DIFF_LEN];  /* 1,830 B: 4-allpass diffuser */
     fx_grain_t grains[FX_N_GRAINS];    /* 384 B: 8 stereo-panned grains with Beads GrainEnvelope */
     uint16_t   diff_pos[4];
@@ -68,7 +68,7 @@ typedef struct {
 typedef char fx_grain_mem_fits_[(sizeof(fx_grain_mem_t) <= sizeof(int16_t) * FX_GRAIN_BUF_LEN) ? 1 : -1];
 
 typedef union {
-    uint8_t        raw[96000u];
+    uint8_t        raw[FX_GRAIN_BUF_LEN * 2u];
     int16_t        grain_buf[FX_GRAIN_BUF_LEN];
     fx_grain_mem_t grain;
     sap_state_t    sap;
@@ -1228,7 +1228,7 @@ void fx_process_block(const fx_cfg_t *cfg, uint16_t tempo_bpm,
     float *wa_l = fx_wa_l, *wa_r = fx_wa_r;
     float *wb_l = fx_wb_l, *wb_r = fx_wb_r;
     if (n > 256u) n = 256u;
-    if (tempo_bpm < 40u) tempo_bpm = 120u;
+    if (tempo_bpm < 20u) tempo_bpm = 120u;
 
     float k0 = (float)cfg->fx1_k[0] * 0.01f;
     float k1 = (float)cfg->fx1_k[1] * 0.01f;

@@ -195,6 +195,7 @@ static void pat_unpack_body(pattern_t *p, const char *name, const track_cfg_t *t
     for (l = 0; l < N_TRACKS; l++) {
         track_cfg_t *t = &p->trk[l];
         if (t->machine >= N_MCH)       t->machine   = MCH_SAMPLE;
+        if (t->smpl_mode >= N_SMODE)   t->smpl_mode = SMODE_PLAY;
         if (t->env_mode >= N_EMODE)    t->env_mode  = EMODE_AD;
         if (t->flt_type >= N_FLT)      t->flt_type  = FLT_LP24;
         if (t->bark_mode >= N_BARK)    t->bark_mode = BARK_BYPASS;

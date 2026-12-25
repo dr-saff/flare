@@ -78,11 +78,11 @@ static inline uint16_t swap16(uint32_t c) { return (uint16_t)(((c >> 8) & 0xFFu)
 /* 256-entry RGB565 (byte-swapped) palette generated at startup:
  *   0..215 : 6x6x6 uniform RGB cube (0 = pure black, 215 = pure white)
  * 216..229 : 14 neutral greys (16..224 step 16)
- * 230..244 : 15 Digitakt amber/gold ramp steps (CR_YELLOW 255,184,0 -> black)
- * 245..252 :  8 soft mint green ramp steps (CR_GREEN 150,225,170 -> black)
+ * 230..244 : 15 Flare Orange ramp steps (FL_ORANGE 255,107,0 -> black)
+ * 245..252 :  8 Solar Yellow ramp steps (FL_YELLOW 255,224,72 -> black)
  *      253 : warm cream ivory (240,232,216)
- *      254 : warm ivory mid / piano key (196,188,174)
- *      255 : alarm red (255,90,70) */
+ *      254 : warm ivory mid (196,188,174)
+ *      255 : alarm red (255,72,64) */
 static uint16_t cv_lut[256];
 static uint8_t cv_lut_ready;
 

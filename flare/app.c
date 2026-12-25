@@ -635,7 +635,7 @@ static void save_glo_to_flash(void)
 
 static void sanitize_glo(void)
 {
-    if (glo.tempo_bpm < 40u || glo.tempo_bpm > 240u) glo.tempo_bpm = 124u;
+    if (glo.tempo_bpm < 20u || glo.tempo_bpm > 300u) glo.tempo_bpm = 124u;
     if (glo.swing < 50u || glo.swing > 75u) glo.swing = 50u;
     if (glo.def_slot > PAT_BANK_COUNT) glo.def_slot = 0u;
     if (glo.scale >= N_SCALE) glo.scale = SCALE_12TET;
@@ -897,7 +897,7 @@ static void seq_tick_block(uint32_t n)
         return;
     }
     /* 16th-note step duration in samples */
-    float bpm = (float)(glo.tempo_bpm >= 40u ? glo.tempo_bpm : 120u);
+    float bpm = (float)(glo.tempo_bpm >= 20u ? glo.tempo_bpm : 120u);
     float base_step = (44100.0f * 15.0f) / bpm;
     float sw = (float)glo.swing * 0.01f; /* 0.50 .. 0.75 */
     voice_set_step_samples(base_step);
@@ -1003,7 +1003,7 @@ static void drain_ui_events(void)
             (void)voice_sync_kit(&pat);
             break;
         case UIEV_PLAY_START: {
-            float bpm = (float)(glo.tempo_bpm >= 40u ? glo.tempo_bpm : 120u);
+            float bpm = (float)(glo.tempo_bpm >= 20u ? glo.tempo_bpm : 120u);
             voice_set_step_samples((44100.0f * 15.0f) / bpm);
             voice_lfo_sync_play_start();
             memset(trk_step, 0, sizeof(trk_step));
@@ -1048,15 +1048,59 @@ static void drain_ui_events(void)
     }
 }
 
+/* 24-PPQN MIDI Clock (0xF8) / TRS Clock follower (Crescent f778826 sync_poll ring pattern) */
+#define SYNC_RING 8u
+static uint32_t sync_c[SYNC_RING], sync_t[SYNC_RING], sync_seen, sync_seen_ms, sync_bytes;
+static uint8_t  sync_w, sync_n, sync_src;
+static volatile uint32_t midi_clk_n, midi_clk_t;
+static float    sync_hz, sync_bpm_f;
+
+static void sync_poll(void)
+{
+    uint32_t t, c = plat_trs_clock(&t, &sync_bytes), now = plat_ms(), i;
+    if (glo.clock_src == 1u) { /* MIDI 24-PPQN */
+        uint32_t f = plat_lock();
+        c = midi_clk_n; t = midi_clk_t;
+        plat_unlock(f);
+    }
+    if (glo.clock_src != sync_src) { sync_src = glo.clock_src; sync_n = 0u; sync_seen = c; sync_bpm_f = (float)glo.tempo_bpm; return; }
+    if (c == sync_seen) {
+        if (sync_n && now - sync_seen_ms > 2000u) { sync_n = 0u; sync_hz = 0.0f; }
+        return;
+    }
+    sync_seen = c;
+    sync_seen_ms = now;
+    sync_c[sync_w] = c; sync_t[sync_w] = t;
+    sync_w = (uint8_t)((sync_w + 1u) % SYNC_RING);
+    if (sync_n < SYNC_RING) sync_n++;
+    sync_hz = 0.0f;
+    for (i = sync_n; i > 1u; i--) {
+        uint32_t o = (sync_w + SYNC_RING - i) % SYNC_RING, dt = t - sync_t[o];
+        if (dt > 3000000u * PLAT_TICKS_PER_US || c == sync_c[o]) continue;
+        sync_hz = (float)(c - sync_c[o]) * (float)(PLAT_TICKS_PER_US * 1000000u) / (float)dt;
+        break;
+    }
+    if (glo.clock_src != 0u && sync_hz > 0.0f) {
+        float ppqn = (glo.clock_src == 1u) ? 24.0f : 2.0f; /* MIDI: 24 ppqn; TRS: 2 ppqn (1/8 PO/Volca) */
+        float bpm = fm_clampf(sync_hz * 60.0f / ppqn, 20.0f, 300.0f);
+        if (sync_bpm_f < 20.0f || fm_fabsf(bpm - sync_bpm_f) > 4.0f) sync_bpm_f = bpm;
+        else sync_bpm_f += (bpm - sync_bpm_f) * 0.3f;
+        glo.tempo_bpm = (uint16_t)(sync_bpm_f + 0.5f);
+    }
+}
+
 static void poll_midi_in(void)
 {
     uint32_t pkt;
     int port;
     while (plat_midi_in(&pkt, &port)) {
-        uint8_t st = (uint8_t)(pkt & 0xFFu);
-        uint8_t d1 = (uint8_t)((pkt >> 8) & 0xFFu);
-        uint8_t d2 = (uint8_t)((pkt >> 16) & 0xFFu);
+        /* USB-MIDI 32-bit packet: byte 0 = CIN (low nibble), byte 1 = status, byte 2 = d1, byte 3 = d2 */
+        uint8_t st = (uint8_t)((pkt >> 8) & 0xFFu);
+        uint8_t d1 = (uint8_t)((pkt >> 16) & 0x7Fu);
+        uint8_t d2 = (uint8_t)((pkt >> 24) & 0x7Fu);
         (void)port;
+        if (st == 0xF8u) { midi_clk_n++; midi_clk_t = plat_midi_in_t24(); continue; } /* 24-PPQN MIDI Clock */
+        if (st == 0xFEu) continue; /* Active Sensing */
         if (st == 0xFAu) { /* MIDI Start */
             voice_lfo_sync_play_start();
             memset(trk_step, 0, sizeof(trk_step));
@@ -1083,8 +1127,11 @@ static void poll_midi_in(void)
     }
 }
 
+extern void lut_ram_init(void);
+
 void app_init(void)
 {
+    lut_ram_init();
     memset(&glo, 0, sizeof(glo));
     memset(buf_dry_l, 0, sizeof(buf_dry_l));
     memset(buf_dry_r, 0, sizeof(buf_dry_r));
@@ -1799,7 +1846,7 @@ static void handle_encoders(void)
             case GLO_PANIC:    app_panic(); show_toast("PANIC"); persist = 0; break;
             case GLO_PERF:     prof_c1_peak_pct = 0u; prof_c2_peak_pct = 0u; prof_late = 0u; persist = 0; break;
             case GLO_SWING:    glo.swing = (uint8_t)clamp((int32_t)glo.swing + d, 50, 75); break;
-            case GLO_TEMPO:    glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + d, 40, 240); break;
+            case GLO_TEMPO:    glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + d, 20, 300); break;
             case GLO_VISUALS:  glo.visuals ^= 1u; break;
             default:           persist = 0; break;
             }
@@ -1814,7 +1861,7 @@ static void handle_encoders(void)
      *   SELECT = mid-left KS knob (Pitch / Dest / Length / Curve / Flt Env / Return / Swing) */
     if (screen == SCR_HOME) {
         /* PRESET intentionally inert on HOME: pattern loading/switching ONLY on SAVE screen! */
-        if (e_alg != 0) { dismiss_hot_list(); glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + e_alg, 40, 240); mark_glo_dirty(); }
+        if (e_alg != 0) { dismiss_hot_list(); glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + e_alg, 20, 300); mark_glo_dirty(); }
         if (e_sel != 0) { dismiss_hot_list(); glo.swing = (uint8_t)clamp((int32_t)glo.swing + e_sel, 50, 75); mark_glo_dirty(); }
         if (e_k[0]) edit_u8_lockable(last_trk, PL_LEVEL,  &tc->level,  e_k[0] * 2, 0, 100);
         if (e_k[1]) edit_s8_lockable(last_trk, PL_PAN,    &tc->pan,    e_k[1] * 2, -50, 50);
@@ -1886,6 +1933,7 @@ static void handle_encoders(void)
                     held_step_plocked = 1u;
                 } else {
                     tc->sub = (uint8_t)((tc->sub + ns + (e_alg > 0 ? 1 : -1)) % ns);
+                    if (tc->smpl_mode != SMODE_PLAY) sample_gran_prepare(&g_sbank, tc->sub);
                 }
                 touch_hot_list(HL_SAMPLE);
                 dirty = 1u;
@@ -1951,7 +1999,13 @@ static void handle_encoders(void)
         }
         if (e_alg != 0) { dismiss_hot_list(); edit_u8_lockable(last_trk, PL_GLIDE, &tc->glide, e_alg * 2, 0, 100); }
         if (e_sel != 0) { dismiss_hot_list(); tc->flt_keytrk = (uint8_t)clamp((int32_t)tc->flt_keytrk + e_sel * 3, 0, 100); dirty = 1u; }
-        if (e_k[0]) edit_u8_lockable(last_trk, PL_CUTOFF,  &tc->cutoff,  e_k[0] * 2, 0, 100);
+        if (e_k[0]) {
+            static uint32_t cutoff_last_ms;
+            uint32_t now = plat_ms(), dt = now - cutoff_last_ms;
+            int32_t step = (dt < 28u) ? 6 : ((dt < 75u) ? 4 : 2);
+            cutoff_last_ms = now;
+            edit_u8_lockable(last_trk, PL_CUTOFF, &tc->cutoff, e_k[0] * step, 0, 100);
+        }
         if (e_k[1]) edit_u8_lockable(last_trk, PL_RESO,    &tc->reso,    e_k[1] * 2, 0, 100);
         if (e_k[2]) edit_u8_lockable(last_trk, PL_FLT_ENV, &tc->flt_env, e_k[2] * 2, 0, 100);
         if (e_k[3]) edit_u8_lockable(last_trk, PL_FLT_DEC, &tc->flt_dec, e_k[3] * 2, 0, 100);
@@ -2188,7 +2242,7 @@ static void handle_encoders(void)
                     dirty = 1u;
                 }
             } else {
-                if (e_k[1]) { glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + e_k[1], 40, 240); mark_glo_dirty(); }
+                if (e_k[1]) { glo.tempo_bpm = (uint16_t)clamp((int32_t)glo.tempo_bpm + e_k[1], 20, 300); mark_glo_dirty(); }
                 if (e_k[2]) { glo.swing = (uint8_t)clamp((int32_t)glo.swing + e_k[2], 50, 75); mark_glo_dirty(); }
                 if (e_k[3]) {
                     uint8_t len = active_lane_len(sel_bus);
@@ -2341,7 +2395,22 @@ static void handle_inputs(void)
             enter_track_screen(SCR_HOME);
         }
     }
-    if (b_rise & (1u << B_EDIT)) enter_track_screen(SCR_EDIT);
+    if (b_rise & (1u << B_EDIT)) {
+        if (screen == SCR_EDIT && pat.trk[last_trk].machine == MCH_SAMPLE) {
+            track_cfg_t *tc = &pat.trk[last_trk];
+            tc->smpl_mode = (uint8_t)((tc->smpl_mode + 1u) % N_SMODE);
+            if (tc->smpl_mode != SMODE_PLAY) sample_gran_prepare(&g_sbank, tc->sub);
+            {
+                char msg[16];
+                str_set(msg, "SMPL ");
+                str_append(msg, SMODE_NAMES[tc->smpl_mode]);
+                show_toast(msg);
+            }
+            dirty = 1u;
+        } else {
+            enter_track_screen(SCR_EDIT);
+        }
+    }
     if (b_rise & (1u << B_ENV))  enter_track_screen(SCR_ENV);
     if (b_rise & (1u << B_SEL))  enter_track_screen(SCR_FLT);
     if (b_rise & (1u << B_LFO))  enter_track_screen(SCR_LFO);
@@ -2750,6 +2819,117 @@ static void draw_header(const char *badge, const char *title, const char *right_
     }
 }
 
+/* ---------------- Verbatim Crescent AA primitives & K1 SDF anti-aliased knobs ---------------- */
+#ifndef APP_MINSIZE
+#if defined(__clang__) && defined(__has_attribute)
+#if __has_attribute(minsize)
+#define APP_MINSIZE __attribute__((minsize))
+#endif
+#endif
+#endif
+#ifndef APP_MINSIZE
+#define APP_MINSIZE
+#endif
+
+static int32_t cv_aa_xmin = 62; /* 62 clips right-viewport visuals cleanly; 0 for full-screen SDF dials */
+
+static APP_MINSIZE __attribute__((noinline)) void cv_blend_ex(int32_t x, int32_t y, uint16_t c, uint32_t a16,
+                                                              int max_mode, int32_t cy0, int32_t cy1)
+{
+    cv_px_t *p;
+    uint32_t sr, sg, sb, bg, br, bgg, bb, nr, ng, nb;
+    if (lui_cap || !a16) return;
+    y += cv_oy;
+    if (x < cv_aa_xmin || (uint32_t)x >= cv_w || y < cy0 || y >= cy1) return;
+    p = &cv_px[(uint32_t)y * cv_w + (uint32_t)x];
+    if (a16 >= 16u && !max_mode) { *p = cv_pack(c); return; }
+    if (a16 > 16u) a16 = 16u;
+    sr = c >> 11; sg = (c >> 5) & 63u; sb = c & 31u;
+    bg = cv_unpack(*p);
+    br = bg >> 11; bgg = (bg >> 5) & 63u; bb = bg & 31u;
+    if (max_mode) {
+        nr = (sr * a16) >> 4; ng = (sg * a16) >> 4; nb = (sb * a16) >> 4;
+        if (br > nr) nr = br;
+        if (bgg > ng) ng = bgg;
+        if (bb > nb) nb = bb;
+    } else {
+        uint32_t inv = 16u - a16;
+        nr = (sr * a16 + br * inv) >> 4;
+        ng = (sg * a16 + bgg * inv) >> 4;
+        nb = (sb * a16 + bb * inv) >> 4;
+    }
+    *p = cv_pack((uint16_t)((nr << 11) | (ng << 5) | nb));
+}
+
+static inline int32_t aa_floor_i(float v) { int32_t i = (int32_t)v; return (v < (float)i) ? (i - 1) : i; }
+static inline uint32_t aa_cov16(float f)
+{
+    if (f <= 0.0f) return 0u;
+    if (f >= 1.0f) return 16u;
+    return (uint32_t)(f * 16.0f + 0.5f);
+}
+
+static APP_MINSIZE __attribute__((noinline)) void cv_dot_aa_clip(float cx, float cy, float r, uint16_t c,
+                                                                 int32_t cy0, int32_t cy1)
+{
+    int32_t icx = aa_floor_i(cx + 0.5f), icy = aa_floor_i(cy + 0.5f);
+    int32_t pad = (int32_t)(r + 1.5f), dx, dy;
+    float lim = r + 0.6f, lim2 = lim * lim;
+    for (dy = -pad; dy <= pad; dy++) {
+        float fy = (float)(icy + dy) - cy;
+        for (dx = -pad; dx <= pad; dx++) {
+            float fx = (float)(icx + dx) - cx;
+            float d2 = fx * fx + fy * fy;
+            if (d2 < lim2) {
+                uint32_t a = aa_cov16(r + 0.5f - fm_sqrtf(d2));
+                if (a) cv_blend_ex(icx + dx, icy + dy, c, a, 0, cy0, cy1);
+            }
+        }
+    }
+}
+
+static APP_MINSIZE __attribute__((noinline)) void cv_aa_pair(int32_t a, int32_t b, int steep, uint16_t c,
+                                                             float w0, float w1, int max_mode, int32_t cy0, int32_t cy1)
+{
+    int32_t x0 = steep ? b : a, y0 = steep ? a : b;
+    cv_blend_ex(x0, y0, c, aa_cov16(w0), max_mode, cy0, cy1);
+    cv_blend_ex(x0 + (steep ? 1 : 0), y0 + (steep ? 0 : 1), c, aa_cov16(w1), max_mode, cy0, cy1);
+}
+
+static APP_MINSIZE __attribute__((noinline)) void cv_line_aa_clip(float x0, float y0, float x1, float y1,
+                                                                  uint16_t c, int max_mode, int32_t cy0, int32_t cy1)
+{
+    float dx = x1 - x0, dy = y1 - y0, grad, xend, yend, xgap, intery, fp;
+    int steep = fm_fabsf(dy) > fm_fabsf(dx);
+    int32_t xpxl1, ypxl1, xpxl2, ypxl2, x, iy;
+    if (steep) { float t = x0; x0 = y0; y0 = t; t = x1; x1 = y1; y1 = t; }
+    if (x0 > x1) { float t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+    dx = x1 - x0; dy = y1 - y0;
+    grad = (dx < 1e-4f) ? 1.0f : (dy / dx);
+
+    xend = (float)aa_floor_i(x0 + 0.5f);
+    yend = y0 + grad * (xend - x0);
+    xgap = 1.0f - (x0 + 0.5f - xend);
+    xpxl1 = (int32_t)xend; ypxl1 = aa_floor_i(yend);
+    fp = yend - (float)ypxl1;
+    cv_aa_pair(xpxl1, ypxl1, steep, c, (1.0f - fp) * xgap, fp * xgap, max_mode, cy0, cy1);
+    intery = yend + grad;
+
+    xend = (float)aa_floor_i(x1 + 0.5f);
+    yend = y1 + grad * (xend - x1);
+    xgap = (x1 + 0.5f) - xend;
+    xpxl2 = (int32_t)xend; ypxl2 = aa_floor_i(yend);
+    fp = yend - (float)ypxl2;
+    cv_aa_pair(xpxl2, ypxl2, steep, c, (1.0f - fp) * xgap, fp * xgap, max_mode, cy0, cy1);
+    if (xpxl2 - xpxl1 > 340) xpxl2 = xpxl1 + 340;
+    for (x = xpxl1 + 1; x < xpxl2; x++) {
+        iy = aa_floor_i(intery);
+        fp = intery - (float)iy;
+        cv_aa_pair(x, iy, steep, c, 1.0f - fp, fp, max_mode, cy0, cy1);
+        intery += grad;
+    }
+}
+
 /* Uniform 4-column knob geometry aligned vertically with left-side SELECT (top) / ALGO (bottom) above K1! */
 #define KNOB_COL(i) (30 + (i) * 60) /* K1=30, K2=90, K3=150, K4=210 */
 #define KNOB_Y      188
@@ -2759,10 +2939,69 @@ static void draw_header(const char *badge, const char *title, const char *right_
 #define SIDE_KA_Y   112
 #define SIDE_RAD    12
 
+#define DIAL_START_DEG 210.0f
+#define DIAL_SWEEP_DEG 300.0f
+
+static APP_MINSIZE __attribute__((noinline)) void dial_ex_col(int32_t cx, int32_t cy, int32_t r, float val,
+                                                              int bipolar, uint16_t arc_col, uint16_t hand_col)
+{
+    float v = fm_clampf(val, bipolar ? -1.0f : 0.0f, 1.0f);
+    float base_deg = bipolar ? (DIAL_START_DEG + DIAL_SWEEP_DEG * 0.5f) : DIAL_START_DEG;
+    float cur_deg = base_deg + (bipolar ? DIAL_SWEEP_DEG * 0.5f : DIAL_SWEEP_DEG) * v;
+    float a_min = cur_deg < base_deg ? cur_deg : base_deg;
+    float a_max = cur_deg > base_deg ? cur_deg : base_deg;
+    float span = a_max - a_min;
+    int active = (!bipolar ? (v > 0.004f) : (fm_fabsf(v) > 0.005f)) && span > 0.4f;
+    float am_rad = (0.5f * (a_min + a_max)) * (FM_PI / 180.0f);
+    float h_rad  = (0.5f * span) * (FM_PI / 180.0f);
+    float umx = fm_sinf(am_rad), umy = -fm_cosf(am_rad);
+    float cos_h = fm_cosf(h_rad), sin_h = fm_sinf(h_rad);
+    float inv_sin_h = 1.0f / (sin_h > 0.04f ? sin_h : 0.04f);
+    float fr = (float)r;
+    float r_in2 = (fr - 2.7f) * (fr - 2.7f), r_out2 = (fr + 2.7f) * (fr + 2.7f);
+    int32_t pad = r + 3, dx, dy;
+    uint16_t track_col = RGB(58, 56, 52);
+    int32_t prev_xmin = cv_aa_xmin;
+    cv_aa_xmin = 0;
+
+    for (dy = -pad; dy <= pad; dy++) {
+        int32_t dy2 = dy * dy;
+        for (dx = -pad; dx <= pad; dx++) {
+            float d2 = (float)(dx * dx + dy2);
+            float dist, d_rad, tr_cov;
+            if (d2 < r_in2 || d2 > r_out2) continue;
+            dist = fm_sqrtf(d2);
+            d_rad = fm_fabsf(dist - fr);
+            {
+                float t_ang = fm_clampf(0.5f + (-(float)dy / dist + 0.8660254f) * (dist * 2.0f), 0.0f, 1.0f);
+                tr_cov = fm_clampf(1.35f - d_rad, 0.0f, 1.0f) * t_ang;
+                if (tr_cov > 0.0f) cv_blend_ex(cx + dx, cy + dy, track_col, aa_cov16(tr_cov), 0, cv_y0, cv_y1);
+            }
+            if (active) {
+                float a_rad = fm_clampf(1.65f - d_rad, 0.0f, 1.0f);
+                if (a_rad > 0.0f) {
+                    float c_arc = ((float)dx * umx + (float)dy * umy) / dist;
+                    float a_ang = fm_clampf(0.5f + (c_arc - cos_h) * (dist * inv_sin_h), 0.0f, 1.0f);
+                    float ac = a_rad * a_ang;
+                    if (ac > 0.0f) cv_blend_ex(cx + dx, cy + dy, arc_col, aa_cov16(ac), 0, cv_y0, cv_y1);
+                }
+            }
+        }
+    }
+    if (bipolar) cv_line_aa_clip((float)cx, (float)(cy - r) - 2.2f, (float)cx, (float)(cy - r) + 1.8f, C_GRAY, 0, cv_y0, cv_y1);
+    {
+        float rad = cur_deg * (FM_PI / 180.0f);
+        float sn = fm_sinf(rad), cs = fm_cosf(rad);
+        cv_line_aa_clip((float)cx, (float)cy, (float)cx + sn * (fr - 1.2f), (float)cy - cs * (fr - 1.2f), hand_col, 0, cv_y0, cv_y1);
+        cv_dot_aa_clip((float)cx, (float)cy, 2.1f, hand_col, cv_y0, cv_y1);
+        cv_dot_aa_clip((float)cx, (float)cy, 0.9f, arc_col, cv_y0, cv_y1);
+    }
+    cv_aa_xmin = prev_xmin;
+}
+
 static void draw_dial(int32_t cx, int32_t cy, int32_t r, float v01, int bipolar,
                       const char *label, const char *valtxt, uint16_t arc_col)
 {
-    int32_t deg;
     if (v01 < 0.0f) v01 = 0.0f;
     if (v01 > 1.0f) v01 = 1.0f;
     if (lui_cap) {
@@ -2787,27 +3026,7 @@ static void draw_dial(int32_t cx, int32_t cy, int32_t r, float v01, int bipolar,
         }
         return;
     }
-    for (deg = 135; deg <= 405; deg += 5) {
-        float rad = (float)deg * (FM_PI / 180.0f);
-        int32_t px = cx + (int32_t)(fm_cosf(rad) * (float)r);
-        int32_t py = cy + (int32_t)(fm_sinf(rad) * (float)r);
-        cv_rect(px, py, 2, 2, C_DIM);
-    }
-    int32_t end_d = 135 + (int32_t)(v01 * 270.0f);
-    int32_t a0 = bipolar ? (end_d >= 270 ? 270 : end_d) : 135;
-    int32_t a1 = bipolar ? (end_d >= 270 ? end_d : 270) : end_d;
-    for (deg = a0; deg <= a1; deg += 3) {
-        float rad = (float)deg * (FM_PI / 180.0f);
-        int32_t px = cx + (int32_t)(fm_cosf(rad) * (float)r);
-        int32_t py = cy + (int32_t)(fm_sinf(rad) * (float)r);
-        cv_rect(px, py, 2, 2, arc_col);
-    }
-    {
-        float rad = (float)end_d * (FM_PI / 180.0f);
-        cv_line(cx, cy, cx + (int32_t)(fm_cosf(rad) * (float)(r - 2)),
-                cy + (int32_t)(fm_sinf(rad) * (float)(r - 2)), FL_WHITE);
-        cv_rect(cx - 1, cy - 1, 3, 3, FL_WHITE);
-    }
+    dial_ex_col(cx, cy, r, bipolar ? (v01 * 2.0f - 1.0f) : v01, bipolar, arc_col, FL_WHITE);
     if (label) {
         int32_t lw = text_w(&FONT_XS, label);
         int32_t lx = cx - lw / 2;
@@ -3018,11 +3237,13 @@ static void draw_dial_lfo(int32_t cx, int32_t cy, int32_t r, float v01, int bipo
     }
     if (hit) {
         float m = v01 + mv;
+        int32_t prev_xmin = cv_aa_xmin;
         if (m < 0.0f) m = 0.0f; else if (m > 1.0f) m = 1.0f;
-        float rad = (135.0f + m * 270.0f) * (FM_PI / 180.0f);
-        int32_t mx = cx + (int32_t)(fm_cosf(rad) * (float)r);
-        int32_t my = cy + (int32_t)(fm_sinf(rad) * (float)r);
-        cv_rect(mx - 1, my - 1, 4, 4, FL_YELLOW);
+        float rad = (DIAL_START_DEG + m * DIAL_SWEEP_DEG) * (FM_PI / 180.0f);
+        cv_aa_xmin = 0;
+        cv_dot_aa_clip((float)cx + fm_sinf(rad) * (float)r,
+                       (float)cy - fm_cosf(rad) * (float)r, 2.1f, FL_YELLOW, cv_y0, cv_y1);
+        cv_aa_xmin = prev_xmin;
     }
 }
 
@@ -3058,114 +3279,7 @@ static int32_t knob_val_s8(uint8_t lane, uint8_t pl_id, int8_t base)
     return (int32_t)base;
 }
 
-/* ---------------- Verbatim Crescent AA primitives & visual headers (Flare palette) ---------------- */
-#ifndef APP_MINSIZE
-#if defined(__clang__) && defined(__has_attribute)
-#if __has_attribute(minsize)
-#define APP_MINSIZE __attribute__((minsize))
-#endif
-#endif
-#endif
-#ifndef APP_MINSIZE
-#define APP_MINSIZE
-#endif
-
-static APP_MINSIZE __attribute__((noinline)) void cv_blend_ex(int32_t x, int32_t y, uint16_t c, uint32_t a16,
-                                                              int max_mode, int32_t cy0, int32_t cy1)
-{
-    cv_px_t *p;
-    uint32_t sr, sg, sb, bg, br, bgg, bb, nr, ng, nb;
-    if (lui_cap || !a16) return;
-    y += cv_oy;
-    if (x < 62 || (uint32_t)x >= cv_w || y < cy0 || y >= cy1) return;
-    p = &cv_px[(uint32_t)y * cv_w + (uint32_t)x];
-    if (a16 >= 16u && !max_mode) { *p = cv_pack(c); return; }
-    if (a16 > 16u) a16 = 16u;
-    sr = c >> 11; sg = (c >> 5) & 63u; sb = c & 31u;
-    bg = cv_unpack(*p);
-    br = bg >> 11; bgg = (bg >> 5) & 63u; bb = bg & 31u;
-    if (max_mode) {
-        nr = (sr * a16) >> 4; ng = (sg * a16) >> 4; nb = (sb * a16) >> 4;
-        if (br > nr) nr = br;
-        if (bgg > ng) ng = bgg;
-        if (bb > nb) nb = bb;
-    } else {
-        uint32_t inv = 16u - a16;
-        nr = (sr * a16 + br * inv) >> 4;
-        ng = (sg * a16 + bgg * inv) >> 4;
-        nb = (sb * a16 + bb * inv) >> 4;
-    }
-    *p = cv_pack((uint16_t)((nr << 11) | (ng << 5) | nb));
-}
-
-static inline int32_t aa_floor_i(float v) { int32_t i = (int32_t)v; return (v < (float)i) ? (i - 1) : i; }
-static inline uint32_t aa_cov16(float f)
-{
-    if (f <= 0.0f) return 0u;
-    if (f >= 1.0f) return 16u;
-    return (uint32_t)(f * 16.0f + 0.5f);
-}
-
-static APP_MINSIZE __attribute__((noinline)) void cv_dot_aa_clip(float cx, float cy, float r, uint16_t c,
-                                                                 int32_t cy0, int32_t cy1)
-{
-    int32_t icx = aa_floor_i(cx + 0.5f), icy = aa_floor_i(cy + 0.5f);
-    int32_t pad = (int32_t)(r + 1.5f), dx, dy;
-    float lim = r + 0.6f, lim2 = lim * lim;
-    for (dy = -pad; dy <= pad; dy++) {
-        float fy = (float)(icy + dy) - cy;
-        for (dx = -pad; dx <= pad; dx++) {
-            float fx = (float)(icx + dx) - cx;
-            float d2 = fx * fx + fy * fy;
-            if (d2 < lim2) {
-                uint32_t a = aa_cov16(r + 0.5f - fm_sqrtf(d2));
-                if (a) cv_blend_ex(icx + dx, icy + dy, c, a, 0, cy0, cy1);
-            }
-        }
-    }
-}
-
-static APP_MINSIZE __attribute__((noinline)) void cv_aa_pair(int32_t a, int32_t b, int steep, uint16_t c,
-                                                             float w0, float w1, int max_mode, int32_t cy0, int32_t cy1)
-{
-    int32_t x0 = steep ? b : a, y0 = steep ? a : b;
-    cv_blend_ex(x0, y0, c, aa_cov16(w0), max_mode, cy0, cy1);
-    cv_blend_ex(x0 + (steep ? 1 : 0), y0 + (steep ? 0 : 1), c, aa_cov16(w1), max_mode, cy0, cy1);
-}
-
-static APP_MINSIZE __attribute__((noinline)) void cv_line_aa_clip(float x0, float y0, float x1, float y1,
-                                                                  uint16_t c, int max_mode, int32_t cy0, int32_t cy1)
-{
-    float dx = x1 - x0, dy = y1 - y0, grad, xend, yend, xgap, intery, fp;
-    int steep = fm_fabsf(dy) > fm_fabsf(dx);
-    int32_t xpxl1, ypxl1, xpxl2, ypxl2, x, iy;
-    if (steep) { float t = x0; x0 = y0; y0 = t; t = x1; x1 = y1; y1 = t; }
-    if (x0 > x1) { float t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
-    dx = x1 - x0; dy = y1 - y0;
-    grad = (dx < 1e-4f) ? 1.0f : (dy / dx);
-
-    xend = (float)aa_floor_i(x0 + 0.5f);
-    yend = y0 + grad * (xend - x0);
-    xgap = 1.0f - (x0 + 0.5f - xend);
-    xpxl1 = (int32_t)xend; ypxl1 = aa_floor_i(yend);
-    fp = yend - (float)ypxl1;
-    cv_aa_pair(xpxl1, ypxl1, steep, c, (1.0f - fp) * xgap, fp * xgap, max_mode, cy0, cy1);
-    intery = yend + grad;
-
-    xend = (float)aa_floor_i(x1 + 0.5f);
-    yend = y1 + grad * (xend - x1);
-    xgap = (x1 + 0.5f) - xend;
-    xpxl2 = (int32_t)xend; ypxl2 = aa_floor_i(yend);
-    fp = yend - (float)ypxl2;
-    cv_aa_pair(xpxl2, ypxl2, steep, c, (1.0f - fp) * xgap, fp * xgap, max_mode, cy0, cy1);
-    if (xpxl2 - xpxl1 > 340) xpxl2 = xpxl1 + 340;
-    for (x = xpxl1 + 1; x < xpxl2; x++) {
-        iy = aa_floor_i(intery);
-        fp = intery - (float)iy;
-        cv_aa_pair(x, iy, steep, c, 1.0f - fp, fp, max_mode, cy0, cy1);
-        intery += grad;
-    }
-}
+/* ---------------- Verbatim Crescent visual headers (Flare palette) ---------------- */
 
 static void fl_sel_osc_k_now(float k[4])
 {
@@ -3242,7 +3356,7 @@ static void draw_screen_home(void)
     /* Always-visible left KA / KS stack above K1 */
     itoa_dec((int32_t)glo.tempo_bpm, vka);
     fmt_u_suf(glo.swing, "%", vks);
-    draw_side_knobs("TEMPO", vka, (float)(glo.tempo_bpm - 40) / 200.0f, 0, FL_ORANGE, LD_NONE,
+    draw_side_knobs("TEMPO", vka, (float)(glo.tempo_bpm - 20) / 280.0f, 0, FL_ORANGE, LD_NONE,
                     "SWING", vks, (float)(glo.swing - 50) / 25.0f, 0, FL_ORANGE, LD_NONE);
 
     /* 8 minimal vertical level & peak bars cleanly shrunk to x=66..234 */
@@ -3738,8 +3852,10 @@ static void draw_screen_edit(void)
     int pl_sub = is_pl ? mch_plaits_sub_idx(c->machine) : 0;
     hdr_r[0] = 0;
     badge[0] = 'T'; badge[1] = (char)('1' + last_trk); badge[2] = 0;
+    uint8_t sm = (c->smpl_mode < N_SMODE) ? c->smpl_mode : SMODE_PLAY;
     if (c->machine == MCH_SAMPLE) {
         str_set(title, sample_bank_name(&g_sbank, c->sub));
+        str_set(hdr_r, SMODE_NAMES[sm]);
         refresh_sample_viz(c->sub);
     } else if (is_pl) {
         str_set(title, "PLAITY ");
@@ -3758,17 +3874,71 @@ static void draw_screen_edit(void)
 
     /* 1. Render visual first (Crescent visuals scaled cleanly in right viewport x=64..234) */
     if (c->machine == MCH_SAMPLE) {
-        cv_line(68, 98, 230, 98, C_LINE);
-        int32_t st_x = 68 + ((int32_t)c->k[1] * 81) / 100;
-        int32_t dec_bin = 8 + ((int32_t)c->k[2] * 56) / 100;
-        for (i = 0; i < 64; i++) {
-            int32_t sx = 68 + (i * 162) / 63;
-            int32_t h = ((int32_t)smpl_viz_env[i] * 50) / 255;
-            if (h < 1) h = 1;
-            uint16_t col = (i <= dec_bin) ? FL_ORANGE : FL_ORANGE_DIM;
-            cv_line(sx, 98 - h, sx, 98 + h, col);
+        const int32_t x0 = 68, x1 = 230, w = x1 - x0, y0 = 44, y1 = 152, cy = 98, half_h = 50;
+        cv_line(x0, cy, x1, cy, C_LINE);
+        if (sm == SMODE_PLAY) {
+            int32_t st_x = x0 + ((int32_t)c->k[1] * 81) / 100;
+            int32_t dec_bin = 8 + ((int32_t)c->k[2] * 56) / 100;
+            for (i = 0; i < 64; i++) {
+                int32_t sx = x0 + (i * w) / 63;
+                int32_t h = ((int32_t)smpl_viz_env[i] * half_h) / 255;
+                if (h < 1) h = 1;
+                uint16_t col = (i <= dec_bin) ? FL_ORANGE : FL_ORANGE_DIM;
+                cv_line(sx, cy - h, sx, cy + h, col);
+            }
+            cv_line(st_x, 42, st_x, 154, pk > 0.04f ? FL_YELLOW : FL_WHITE);
+        } else {
+            /* Crescent 1161fc9 Granular live grain visualization (SCAN / CLOUD / HIT) */
+            float scan_u = -1.0f, g_u[SAMPLE_MAX_GRAINS], g_env[SAMPLE_MAX_GRAINS];
+            uint8_t g_rev[SAMPLE_MAX_GRAINS];
+            int ng = voice_sample_gran_viz((int)last_trk, &scan_u, g_u, g_env, g_rev);
+            float anc_u = (sm == SMODE_SCAN) ? (scan_u >= 0.0f ? scan_u : (k0 < 0.48f ? 1.0f : 0.0f)) : k0;
+            float spread = (sm == SMODE_SCAN) ? (k3 * 0.25f) : (sm == SMODE_CLOUD ? (k3 * 0.45f) : (k3 * 0.50f));
+            int32_t x_anc = x0 + (int32_t)(anc_u * (float)w);
+            int32_t x_lo = x_anc - (int32_t)(spread * (float)w);
+            int32_t x_hi = x_anc + (int32_t)(spread * (float)w);
+            if (x_lo < x0) x_lo = x0;
+            if (x_hi > x1) x_hi = x1;
+            for (i = 0; i < 64; i++) {
+                int32_t sx = x0 + (i * w) / 63;
+                int32_t h = ((int32_t)smpl_viz_env[i] * half_h) / 255;
+                if (h < 1) h = 1;
+                uint16_t col = (sx >= x_lo && sx <= x_hi) ? FL_ORANGE_DIM : C_DIM;
+                cv_line(sx, cy - h, sx, cy + h, col);
+            }
+            /* Spray / chaos / rand bracket */
+            if (x_hi > x_lo + 2) {
+                cv_line(x_lo, y0 - 1, x_hi, y0 - 1, FL_ORANGE_DIM);
+                cv_line(x_lo, y1 + 1, x_hi, y1 + 1, FL_ORANGE_DIM);
+                cv_line(x_lo, y0 - 1, x_lo, y0 + 3, FL_ORANGE);
+                cv_line(x_lo, y1 - 3, x_lo, y1 + 1, FL_ORANGE);
+                cv_line(x_hi, y0 - 1, x_hi, y0 + 3, FL_ORANGE);
+                cv_line(x_hi, y1 - 3, x_hi, y1 + 1, FL_ORANGE);
+            }
+            /* Live active grains */
+            for (i = 0; i < ng; i++) {
+                int32_t gx = x0 + (int32_t)(g_u[i] * (float)w);
+                int32_t gh = (int32_t)(g_env[i] * (float)half_h * 0.95f);
+                if (gx < x0) gx = x0;
+                if (gx > x1) gx = x1;
+                if (gh < 2) gh = 2;
+                if (sm == SMODE_HIT) {
+                    cv_line(gx, cy - gh, gx, cy + gh, g_env[i] > 0.55f ? FL_WHITE : FL_ORANGE);
+                    if (gx + 3 <= x1) cv_line(gx, cy - gh, gx + 3, cy, FL_YELLOW);
+                } else {
+                    uint16_t gc = g_rev[i] ? FL_YELLOW : FL_ORANGE;
+                    cv_line(gx, cy - gh, gx, cy + gh, gc);
+                    if (gx > x0 + 2 && gx < x1 - 2) {
+                        cv_line(gx - 2, cy, gx, cy - gh, gc);
+                        cv_line(gx, cy - gh, gx + 2, cy, gc);
+                    }
+                    cv_rect(gx - 1, cy - gh - 1, 2, 2, FL_WHITE);
+                }
+            }
+            /* Anchor / scan cursor in crisp white */
+            cv_line(x_anc, y0, x_anc, y1, FL_WHITE);
+            cv_pset(x_anc - 1, y0 - 2, FL_WHITE); cv_pset(x_anc, y0 - 1, FL_WHITE); cv_pset(x_anc + 1, y0 - 2, FL_WHITE);
         }
-        cv_line(st_x, 42, st_x, 154, pk > 0.04f ? FL_YELLOW : FL_WHITE);
     } else if (is_pl) {
         draw_plaity_viz(c->machine);
         if (c->machine >= MCH_PL_SIXOP1 && c->machine <= MCH_PL_SIXOP3) {
@@ -3810,7 +3980,8 @@ static void draw_screen_edit(void)
     }
 
     /* 2. Crisp 1:1 Header + Left KA/KS stack + Bottom K1..K4 */
-    draw_header(badge, title, hdr_r[0] ? hdr_r : 0, hdr_r[0] ? FL_WHITE : C_GRAY);
+    draw_header(badge, title, hdr_r[0] ? hdr_r : 0,
+                (c->machine == MCH_SAMPLE && sm != SMODE_PLAY) ? FL_YELLOW : (hdr_r[0] ? FL_WHITE : C_GRAY));
 
     const char *ka_lbl = "TYPE";
     float ka_norm = 0.0f;
@@ -3874,9 +4045,44 @@ static void draw_screen_edit(void)
         uint8_t rm = c->sub & 3u;
         const char *klbl = (c->machine == MCH_RINGY) ? ringy_k_label(rm, i) : MCH_K_LABELS[c->machine][i];
         int bip = 0;
-        if (c->machine == MCH_SAMPLE && i == 0) {
-            fmt_signed((kv - 50) * 12 / 50, "st", vt[i]);
-            bip = 1;
+        if (c->machine == MCH_SAMPLE) {
+            if (sm == SMODE_PLAY) {
+                if (i == 0) { fmt_signed((kv - 50) * 12 / 50, "st", vt[i]); bip = 1; }
+                else fmt_u_suf(kv, "%", vt[i]);
+            } else if (sm == SMODE_SCAN) {
+                static const char *const L_SCAN[4] = { "SPEED", "SIZE", "DENS", "SPRAY" };
+                klbl = L_SCAN[i];
+                if (i == 0) {
+                    float sp = (fv - 0.5f) * 2.0f;
+                    bip = 1;
+                    if (sp > -0.04f && sp < 0.04f) str_set(vt[i], "FRZ");
+                    else {
+                        float r = (sp > 0.0f ? (sp - 0.04f) : (sp + 0.04f)) * (2.0f / 0.96f);
+                        int32_t d10 = (int32_t)fm_floorf((r < 0.0f ? -r : r) * 10.0f + 0.5f);
+                        vt[i][0] = r < 0.0f ? '-' : '+';
+                        vt[i][1] = (char)('0' + (d10 / 10));
+                        vt[i][2] = '.';
+                        vt[i][3] = (char)('0' + (d10 % 10));
+                        vt[i][4] = 'X'; vt[i][5] = 0;
+                    }
+                } else if (i == 1) fmt_time_fl(vt[i], 0.014f + fv * fv * 0.206f);
+                else if (i == 2) fmt_hz_short_fl(vt[i], 3.0f + fv * fv * 33.0f);
+                else fmt_u_suf(kv, "%", vt[i]);
+            } else if (sm == SMODE_CLOUD) {
+                static const char *const L_CLOUD[4] = { "POS", "SIZE", "DENS", "CHAOS" };
+                klbl = L_CLOUD[i];
+                if (i == 1) fmt_time_fl(vt[i], 0.016f + fv * fv * 0.204f);
+                else if (i == 2) fmt_hz_short_fl(vt[i], 3.0f + fv * fv * 33.0f);
+                else fmt_u_suf(kv, "%", vt[i]);
+            } else { /* SMODE_HIT */
+                static const char *const L_HIT[4] = { "POS", "SIZE", "RATE", "RAND" };
+                klbl = L_HIT[i];
+                if (i == 1) fmt_time_fl(vt[i], 0.008f + fv * fv * 0.132f);
+                else if (i == 2) {
+                    if (fv < 0.03f) str_set(vt[i], "1SHOT");
+                    else fmt_hz_short_fl(vt[i], 1.5f + fv * fv * 30.5f);
+                } else fmt_u_suf(kv, "%", vt[i]);
+            }
         } else if ((c->machine == MCH_SWARMZ || c->machine == MCH_RIFTIA) && i == 2) {
             int ti = (int)((kv * 17 + 50) / 100);
             if (ti < 0) ti = 0; else if (ti > 17) ti = 17;
@@ -4339,34 +4545,50 @@ static void draw_screen_lfo(void)
         float sign_d = (dp < 0) ? -1.0f : 1.0f;
         float px = fx0, py = fcy;
         cv_line(68, (int32_t)fcy, 232, (int32_t)fcy, C_LINE);
-        if (has_fade) {
-            float span = 0.20f + 0.72f * fm_fabsf(fade);
-            float xf = fx0 + span * fw;
-            int side;
-            for (side = -1; side <= 1; side += 2) {
-                float ye = fcy - (float)side * amp;
-                if (fade > 0.0f) {
-                    cv_line_aa_clip(fx0, fcy, xf, ye, FL_ORANGE_DIM, 1, 36, 160);
-                    cv_line_aa_clip(xf, ye, fx1, ye, FL_ORANGE_DIM, 1, 36, 160);
-                } else {
-                    cv_line_aa_clip(fx0, ye, xf, fcy, FL_ORANGE_DIM, 1, 36, 160);
-                }
-            }
-        }
-        for (i = 0; i <= 54; i++) {
-            float frac = (float)i * (1.0f / 54.0f);
-            float wfrac = has_fade ? (frac * 3.0f - fm_floorf(frac * 3.0f)) : frac;
-            float env = 1.0f;
-            float v = fl_lfo_shape_at(c, wfrac) * sign_d;
+        if (sh == LW_ASR) {
+            float a = fl_lfo_asr_time_s(c->lfo_asr_a, 0);
+            float s = fl_lfo_asr_time_s(c->lfo_asr_s, 1);
+            float rel = fl_lfo_asr_time_s(c->lfo_asr_r, 0);
+            float inv_per = 1.0f / ((a + s + rel) > 0.010f ? (a + s + rel) : 0.010f);
+            float y_bot = oneshot ? fcy : (fcy + sign_d * amp);
+            float y_top = fcy - sign_d * amp;
+            float fx_a = fx0 + (a * inv_per) * fw;
+            float fx_s = fx_a + (s * inv_per) * fw;
+            draw_env_ribbon_fl(fx0, y_bot, fx_a, y_top, FL_ORANGE, FL_ORANGE_DIM);
+            if (fx_s > fx_a + 0.25f) draw_env_ribbon_fl(fx_a, y_top, fx_s, y_top, FL_ORANGE, FL_ORANGE_DIM);
+            draw_env_ribbon_fl(fx_s, y_top, fx1, y_bot, FL_ORANGE, FL_ORANGE_DIM);
+            draw_env_joint_fl(fx_a, y_top, FL_ORANGE);
+            if (fx_s > fx_a + 1.5f) draw_env_joint_fl(fx_s, y_top, FL_ORANGE);
+        } else {
             if (has_fade) {
                 float span = 0.20f + 0.72f * fm_fabsf(fade);
-                float r = frac < span ? (frac / span) : 1.0f;
-                env = fade > 0.0f ? r : (1.0f - r);
+                float xf = fx0 + span * fw;
+                int side;
+                for (side = -1; side <= 1; side += 2) {
+                    float ye = fcy - (float)side * amp;
+                    if (fade > 0.0f) {
+                        cv_line_aa_clip(fx0, fcy, xf, ye, FL_ORANGE_DIM, 1, 36, 160);
+                        cv_line_aa_clip(xf, ye, fx1, ye, FL_ORANGE_DIM, 1, 36, 160);
+                    } else {
+                        cv_line_aa_clip(fx0, ye, xf, fcy, FL_ORANGE_DIM, 1, 36, 160);
+                    }
+                }
             }
-            float fx = fx0 + frac * fw;
-            float fy = fcy - v * env * amp;
-            if (i > 0) cv_line_aa_clip(px, py, fx, fy, FL_ORANGE, 0, 36, 160);
-            px = fx; py = fy;
+            for (i = 0; i <= 72; i++) {
+                float frac = (float)i * (1.0f / 72.0f);
+                float wfrac = has_fade ? (frac * 3.0f - fm_floorf(frac * 3.0f)) : frac;
+                float env = 1.0f;
+                float v = fl_lfo_shape_at(c, wfrac) * sign_d;
+                if (has_fade) {
+                    float span = 0.20f + 0.72f * fm_fabsf(fade);
+                    float r = frac < span ? (frac / span) : 1.0f;
+                    env = fade > 0.0f ? r : (1.0f - r);
+                }
+                float fx = fx0 + frac * fw;
+                float fy = fcy - v * env * amp;
+                if (i > 0) draw_env_ribbon_fl(px, py, fx, fy, FL_ORANGE, FL_ORANGE_DIM);
+                px = fx; py = fy;
+            }
         }
         /* Smooth SDF jewel playhead bead on live phase position */
         float cfrac = fm_clampf(g_vviz.lfo_ph[last_trk], 0.0f, 1.0f);
@@ -4726,7 +4948,7 @@ static void draw_screen_seq(void)
     fmt_u_suf(glo.swing, "%", v2);
     v3[0] = (char)('1' + step_page); v3[1] = '/'; v3[2] = (char)('0' + npages); v3[3] = 0;
     draw_dial(KNOB_COL(0), KNOB_Y, KNOB_RAD, (float)(len - 1u) / 127.0f, 0, "LENGTH", v0, FL_ORANGE);
-    draw_dial(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)(glo.tempo_bpm - 40) / 200.0f, 0, "TEMPO", v1, FL_ORANGE);
+    draw_dial(KNOB_COL(1), KNOB_Y, KNOB_RAD, (float)(glo.tempo_bpm - 20) / 280.0f, 0, "TEMPO", v1, FL_ORANGE);
     draw_dial(KNOB_COL(2), KNOB_Y, KNOB_RAD, (float)(glo.swing - 50) / 25.0f, 0, "SWING", v2, FL_ORANGE);
     draw_dial(KNOB_COL(3), KNOB_Y, KNOB_RAD, npages > 1u ? (float)step_page / (float)(npages - 1u) : 0.0f, 0, "PAGE", v3, FL_ORANGE);
 }
@@ -5529,7 +5751,8 @@ static float glo_row_value(int idx, char *val)
         str_set(val, glo.large_ui ? "ON" : "OFF");
         return (float)glo.large_ui;
     case GLO_MIDI_CH:
-        if (glo.midi_ch == 0) str_set(val, "OMNI"); else fmt_u_suf(glo.midi_ch, "", val);
+        if (glo.midi_ch == 0) str_set(val, "OMNI");
+        else { val[0] = 'C'; val[1] = 'H'; val[2] = ' '; itoa_dec((int32_t)glo.midi_ch, val + 3); }
         return (float)glo.midi_ch / 16.0f;
     case GLO_PANIC:
         str_set(val, "TURN");
@@ -5552,7 +5775,7 @@ static float glo_row_value(int idx, char *val)
         return (float)(glo.swing - 50) / 25.0f;
     case GLO_TEMPO:
         fmt_u_suf(glo.tempo_bpm, " BPM", val);
-        return (float)(glo.tempo_bpm - 40) / 200.0f;
+        return (float)(glo.tempo_bpm - 20) / 280.0f;
     case GLO_VISUALS:
         str_set(val, glo.visuals ? "STILL" : "LIVE");
         return (float)glo.visuals;
@@ -6128,6 +6351,7 @@ void app_frame(void)
     uint32_t now = plat_ms();
     int in_splash = splash_active(now);
     if (!in_splash) {
+        sync_poll();
         handle_inputs();
         update_leds();
     }
@@ -6244,6 +6468,9 @@ int app_expect(const char *what, int *got)
     if (fl_str_eq(what, "euc_accent"))  { *got = (int)(sel_bus < N_TRACKS ? pat.trk[sel_bus].euc_accent : 0); return 1; }
     if (fl_str_eq(what, "euc_prob"))    { *got = (int)(sel_bus < N_TRACKS ? pat.trk[sel_bus].euc_prob : 0); return 1; }
     if (fl_str_eq(what, "samples"))     { *got = (int)g_sbank.count; return 1; }
+    if (fl_str_eq(what, "smpl_mode"))   { *got = (int)pat.trk[last_trk].smpl_mode; return 1; }
+    if (fl_str_eq(what, "clock_src"))   { *got = (int)glo.clock_src; return 1; }
+    if (fl_str_eq(what, "midi_clk_n"))  { *got = (int)midi_clk_n; return 1; }
     if (fl_str_eq(what, "tempo"))       { *got = (int)glo.tempo_bpm; return 1; }
     if (fl_str_eq(what, "scale"))       { *got = (int)glo.scale; return 1; }
     if (fl_str_eq(what, "scale_root"))  { *got = (int)glo.scale_root; return 1; }
@@ -6323,7 +6550,7 @@ int app_expect(const char *what, int *got)
         if (!seq_running || tc->lfo_wave != LW_WARBLY || tc->lfo_rate >= 50u) {
             *got = 0;
         } else {
-            float bpm = (float)(glo.tempo_bpm >= 40u ? glo.tempo_bpm : 120u);
+            float bpm = (float)(glo.tempo_bpm >= 20u ? glo.tempo_bpm : 120u);
             float base_step = (44100.0f * 15.0f) / bpm;
             float sl = seq_tick_len(seq_tick_cnt, base_step, (float)glo.swing * 0.01f);
             uint32_t ct = seq_tick_cnt > 0u ? (seq_tick_cnt - 1u) : 0u;

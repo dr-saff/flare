@@ -49,6 +49,8 @@ void voice_lfo_reset(int trk);
 const marbles_rseq_t *voice_lfo_viz_info(int trk, uint8_t *out_st_pos, float *out_step_ph,
                                          float *out_fade_env, uint8_t *out_oneshot_done);
 int  voice_poll_rains_events(int trk, uint32_t *cursor, voice_rains_ev_t *out, int max_n);
+int  voice_sample_gran_viz(int trk, float *scan_u, float g_u[SAMPLE_MAX_GRAINS],
+                           float g_env[SAMPLE_MAX_GRAINS], uint8_t g_rev[SAMPLE_MAX_GRAINS]);
 
 /* Crescent BARK transfer curve helpers (1:1 shared by DSP & verbatim Crescent BARK visual) */
 float fl_bark_drive_gain(uint8_t mode, float k0);

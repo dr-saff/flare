@@ -1,0 +1,170 @@
+# Flare 3.0 Unification test:
+# 1) SDF anti-aliased knobs + Wu-AA ENV/LFO ASR curves
+# 2) SAMPLE Granular modes (PLAY / SCAN / CLOUD / HIT) + live grain viz
+# 3) poll_midi_in() USB-MIDI CIN byte-unpacking fix (Note On, Start/Stop/Continue, 24-PPQN MIDI Clock)
+# 4) GLO MIDI CH ("CH 1") & TEMPO (20..300 BPM)
+wait 2000
+
+# --- 1. EDIT screen with SDF anti-aliased knobs (Track 8 = SWARMZ, b7) ---
+tap EDIT
+wait 60
+tapkey b7
+wait 120
+expect screen 1
+expect track 7
+shot flare_edit_sdf.png
+
+# --- 2. SAMPLE Granular modes (Track 5 = FLAT RIDE, MCH_SAMPLE, b4) ---
+tapkey b4
+wait 100
+expect track 4
+expect smpl_mode 0
+
+# Tap EDIT again -> SMODE_SCAN (1)
+tap EDIT
+wait 100
+expect smpl_mode 1
+# Set SPEED slightly forward (+0.4x), SIZE mid, DENS high, SPRAY 50%
+turn K1 8
+turn K2 15
+turn K3 25
+turn K4 10
+wait 60
+# Trigger track via MIDI Note On on ch 5 (0x94) -> verifies poll_midi_in() CIN byte-unpacking fix!
+peakreset
+midi 94 3C 64
+wait 180
+shot flare_sample_scan.png
+expect peak_db_min -48
+expect nan_cnt 0
+midi 84 3C 00
+wait 120
+
+# Tap EDIT again -> SMODE_CLOUD (2)
+tap EDIT
+wait 100
+expect smpl_mode 2
+peakreset
+midi 94 3C 64
+wait 180
+shot flare_sample_cloud.png
+expect peak_db_min -48
+expect nan_cnt 0
+midi 84 3C 00
+wait 120
+
+# Tap EDIT again -> SMODE_HIT (3)
+tap EDIT
+wait 100
+expect smpl_mode 3
+peakreset
+midi 94 3C 64
+wait 180
+expect peak_db_min -48
+expect nan_cnt 0
+midi 84 3C 00
+wait 120
+
+# Tap EDIT again -> back to SMODE_PLAY (0)
+tap EDIT
+wait 100
+expect smpl_mode 0
+peakreset
+midi 94 3C 64
+wait 120
+expect peak_db_min -48
+expect nan_cnt 0
+midi 84 3C 00
+wait 100
+
+# --- 3. ENV & LFO ASR Wu-AA curve polish ---
+tap ENV
+wait 120
+shot flare_env_aa.png
+tap LFO
+wait 120
+# Switch LFO to ASR (index 0)
+turn PRESET -5
+wait 120
+shot flare_lfo_asr_aa.png
+
+# --- 4. MIDI Start / Stop / Continue + 24-PPQN MIDI Clock follower ---
+midi FA
+wait 120
+expect playing 1
+midi FC
+wait 120
+expect playing 0
+midi FB
+wait 120
+expect playing 1
+midi FC
+wait 120
+expect playing 0
+
+# GLO screen: switch CLOCK (row 0) to MIDI (1) and follow 24-PPQN F8 pulses @ 25ms (= 100 BPM)
+tap GLO
+wait 120
+expect screen 10
+turn SELECT 1
+wait 100
+expect clock_src 1
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 25
+midi F8
+wait 100
+expect midi_clk_n >=24
+expect tempo >=90
+expect tempo <115
+
+# Select MIDI CH row (row 2) -> set to CH 1 and screenshot GLO
+turn PRESET 2
+wait 80
+turn SELECT 1
+wait 120
+shot flare_glo.png
+expect nan_cnt 0

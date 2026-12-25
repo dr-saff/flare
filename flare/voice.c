@@ -16,8 +16,9 @@
 #include "osc_tryad.h"
 #include "filter_multi.h"
 
-sample_bank_t g_sbank;
-voice_viz_t   g_vviz;
+sample_bank_t       g_sbank;
+sample_gran_cache_t g_sgran;
+voice_viz_t         g_vviz;
 
 /* Shared 72 KB 16-byte-aligned engine arena across all 8 tracks */
 #define TRACK_ARENA_BYTES (72u * 1024u)
@@ -503,7 +504,7 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
 
     int8_t raw_n = (int8_t)fl_clamp(note_st + 0.5f, 0.0f, 127.0f);
     float tune_off = (float)eff_tune;
-    if (r->cur_mch == MCH_SAMPLE) {
+    if (r->cur_mch == MCH_SAMPLE && c->smpl_mode == SMODE_PLAY) {
         tune_off += ((float)eff_k0 - 50.0f) * 0.24f;
     }
     r->raw_note = raw_n;
@@ -559,8 +560,8 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
 
     if (legato_glide) {
         /* True legato glide: keep AMP/FLT envelopes, blk24 ring, and oscillator phase running without re-attack! */
-        /* Non-legato LFO modes (NOTE, FREE RST) still reset; legato LFO modes (NOTE LEG, FREE LEG) hold smoothly. */
-        if (c->lfo_mode == LMODE_NOTE || c->lfo_mode == LMODE_FREE_RST) {
+        /* Non-legato LFO modes (NOTE, FREE RST) still reset; legato LFO modes (NOTE LEG, FREE LEG) and ASR hold smoothly. */
+        if ((c->lfo_mode == LMODE_NOTE || c->lfo_mode == LMODE_FREE_RST) && c->lfo_wave != LW_ASR) {
             r->lfo_ph = 0.0f;
             r->lfo_asr_t = 0.0f;
             r->lfo_oneshot_done = 0u;
@@ -574,6 +575,8 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
         }
         if (mch_is_lxr(r->cur_mch)) {
             lxr_voice_set_params((lxr_voice_t *)r->eng, k0, k1, k2, k3);
+        } else if (r->cur_mch == MCH_SAMPLE && c->smpl_mode != SMODE_PLAY) {
+            sample_voice_set_gran((sample_voice_t *)r->eng, c->smpl_mode, k0, k1, k2, k3, r->note_f);
         } else if (r->cur_mch == MCH_RIFTIA) {
             osc_riftia_set_params((osc_riftia_t *)r->eng, k0, k1, k2, k3, 0.0f, sub01);
         } else if (r->cur_mch == MCH_SWARMZ) {
@@ -636,7 +639,8 @@ void voice_trigger(int trk, const pattern_t *pat, float note_st, float vel01, in
         lxr_voice_set_params(lv, k0, k1, k2, k3);
         lxr_voice_trigger(lv, r->note_f, dec01, r->vel);
     } else if (r->cur_mch == MCH_SAMPLE) {
-        sample_voice_trigger((sample_voice_t *)r->eng, &g_sbank, eff_sub, r->note_f, k1, k2, k3, r->vel);
+        uint8_t sm = c->smpl_mode < N_SMODE ? c->smpl_mode : SMODE_PLAY;
+        sample_voice_trigger_ex((sample_voice_t *)r->eng, &g_sbank, eff_sub, sm, r->note_f, k0, k1, k2, k3, r->vel);
     } else if (r->cur_mch == MCH_RIFTIA) {
         osc_riftia_set_params((osc_riftia_t *)r->eng, k0, k1, k2, k3, 0.0f, sub01);
         osc_riftia_note_on((osc_riftia_t *)r->eng, r->note_f);
@@ -756,7 +760,7 @@ static float lfo_step_block(trk_rt_t *r, const track_cfg_t *c, uint16_t tempo_bp
     uint8_t rate_u = (r->lk.mask & (1u << PL_LFO_RATE)) ? r->lk.lfo_rate : c->lfo_rate;
     int8_t  dep_i  = (r->lk.mask & (1u << PL_LFO_DEPTH)) ? r->lk.lfo_depth : c->lfo_depth;
     float depth = (float)dep_i * 0.01f;
-    float bpm = (tempo_bpm >= 40u && tempo_bpm <= 240u) ? (float)tempo_bpm : 120.0f;
+    float bpm = (tempo_bpm >= 20u && tempo_bpm <= 300u) ? (float)tempo_bpm : 120.0f;
     float dt_s = (float)n * (1.0f / 44100.0f);
     uint8_t sh = c->lfo_wave < N_LW ? c->lfo_wave : LW_TRI;
     int oneshot = lfo_is_oneshot(c->lfo_mode);
@@ -1539,7 +1543,18 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
             if (!lv->active) r->sounding = 0;
         } else if (r->cur_mch == MCH_SAMPLE) {
             sample_voice_t *sv = (sample_voice_t *)r->eng;
-            if (gliding) {
+            if (sv->mode != SMODE_PLAY) {
+                uint8_t sm = c->smpl_mode < N_SMODE ? c->smpl_mode : SMODE_PLAY;
+                if (sm == SMODE_PLAY) sm = sv->mode;
+                if (gliding) {
+                    float dt = (float)n * (1.0f / 44100.0f);
+                    r->pitch_cur += (r->pitch_target - r->pitch_cur) * (dt / (gld_tau + dt));
+                    r->note_f = r->pitch_cur;
+                    eff_note = fl_clamp(r->note_f + tune_mod, 12.0f, 116.0f);
+                }
+                sample_voice_set_gran(sv, sm, k0, k1, k2, k3, eff_note);
+                sample_voice_render_granular(sv, v_tmp, n);
+            } else if (gliding) {
                 uint32_t off = 0u;
                 while (off < n) {
                     uint32_t ch = n - off; if (ch > 32u) ch = 32u;
@@ -1699,7 +1714,7 @@ void voice_render_mask(const pattern_t *pat, uint16_t tempo_bpm, uint8_t trk_mas
         }
 
         /* 3. Per-track AMP Envelope / VCA (AD / AHD / GATE + tempo-synced Note Length; cleanly shapes self-oscillation!) */
-        int self_enveloped = mch_is_lxr(r->cur_mch) || (r->cur_mch == MCH_SAMPLE) ||
+        int self_enveloped = mch_is_lxr(r->cur_mch) || (r->cur_mch == MCH_SAMPLE && c->smpl_mode == SMODE_PLAY) ||
                              r->cur_mch == MCH_PL_BD || r->cur_mch == MCH_PL_SD ||
                              r->cur_mch == MCH_PL_HH;
         uint8_t emode = c->env_mode;
@@ -1866,4 +1881,36 @@ void voice_render_block(const pattern_t *pat, uint16_t tempo_bpm, int sel_trk,
     voice_publish_viz();
     for (t = 0; t < N_TRACKS; t++) if (trk_rt[t].sounding) am |= (uint8_t)(1u << t);
     g_vviz.active_mask = am;
+}
+
+int voice_sample_gran_viz(int trk, float *scan_u, float g_u[SAMPLE_MAX_GRAINS],
+                          float g_env[SAMPLE_MAX_GRAINS], uint8_t g_rev[SAMPLE_MAX_GRAINS])
+{
+    int n_out = 0;
+    uint32_t i;
+    if (scan_u) *scan_u = -1.0f;
+    if (trk < 0 || trk >= N_TRACKS) return 0;
+    trk_rt_t *r = &trk_rt[trk];
+    if (r->cur_mch != MCH_SAMPLE || !r->eng || !r->sounding || g_sgran.len < 16u) return 0;
+    const sample_voice_t *sv = (const sample_voice_t *)r->eng;
+    if (!sv->active || sv->mode == SMODE_PLAY) return 0;
+    float inv_nf = 1.0f / (float)g_sgran.len;
+    if (scan_u) *scan_u = fl_clamp(sv->scan_pos * inv_nf, 0.0f, 1.0f);
+    for (i = 0u; i < SAMPLE_MAX_GRAINS; i++) {
+        const sample_grain_t *g = &sv->grains[i];
+        float ph, env;
+        if (!g->active) continue;
+        ph = g->phase;
+        if (g->perc) {
+            env = ph < 0.04f ? (ph * 25.0f) : ((1.0f - ph) * (1.0f - ph));
+        } else {
+            float om = 1.0f - ph;
+            env = 16.0f * ph * ph * om * om;
+        }
+        g_u[n_out] = fl_clamp(g->pos * inv_nf, 0.0f, 1.0f);
+        g_env[n_out] = fl_clamp(env, 0.0f, 1.0f);
+        g_rev[n_out] = (g->step < 0.0f) ? 1u : 0u;
+        n_out++;
+    }
+    return n_out;
 }

@@ -98,6 +98,19 @@ static const char *const MCH_NAMES[N_MCH] = {
     "PL WAVTBL",
 };
 
+/* SAMPLE machine playback / granular modes (Crescent 1161fc9 parity: PLAY / SCAN / CLOUD / HIT) */
+enum {
+    SMODE_PLAY = 0,
+    SMODE_SCAN,
+    SMODE_CLOUD,
+    SMODE_HIT,
+    N_SMODE
+};
+
+static const char *const SMODE_NAMES[N_SMODE] = {
+    "PLAY", "SCAN", "CLOUD", "HIT"
+};
+
 /* Grouped top-level EDIT oscillator families on PRESET (strictly alphabetical, matching Crescent) */
 enum {
     OSCFAM_DRYAD = 0,
@@ -725,6 +738,7 @@ typedef struct {
     uint8_t euc_rot;     /* 0..127 Euclidean rotation offset (clockwise) */
     uint8_t euc_accent;  /* 0..128 nested Euclidean accented hits */
     uint8_t euc_prob;    /* 0..100 Euclidean trig probability (%) */
+    uint8_t smpl_mode;   /* SMODE_* (0=PLAY, 1=SCAN, 2=CLOUD, 3=HIT) */
 } track_cfg_t;
 
 typedef struct {
@@ -769,7 +783,7 @@ static const char *const SCALE_ROOT_NAMES[12] = {
 };
 
 typedef struct {
-    uint16_t tempo_bpm;  /* 40..240 */
+    uint16_t tempo_bpm;  /* 20..300 */
     uint8_t  swing;      /* 50..75 (%) */
     uint8_t  clock_src;  /* 0=INT, 1=MIDI, 2=TRS */
     uint8_t  midi_ch;    /* 0=OMNI, 1..16 */

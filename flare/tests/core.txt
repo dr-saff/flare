@@ -619,3 +619,18 @@ expect active_slot 4
 expect save_cursor 4
 expect tempo 134
 expect nan_cnt 0
+# Switch to slot 02 (SILKY JAZZ) and reboot again: must boot straight into slot 02!
+tap SAVE
+wait 40
+turn PRESET -2
+wait 40
+expect save_cursor 2
+turn K2 1
+wait 60
+expect active_slot 2
+reboot
+wait 1600
+expect active_slot 2
+expect save_cursor 2
+expect tempo 134
+expect nan_cnt 0

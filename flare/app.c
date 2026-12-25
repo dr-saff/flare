@@ -659,11 +659,13 @@ int  app_backup_playing(void) { return (int)seq_running; }
 void app_backup_flush(void)
 {
     glo_save_t gs;
-    uint32_t off = pack_state_payload(flare_store_buf, APP_STORE_PAYLOAD_MAX);
+    /* Pack into pat_revert_buf (NEVER flare_store_buf == APP_STORE_BUF, which st_save overwrites in st_current!) */
+    uint32_t off = pack_state_payload(pat_revert_buf, APP_STORE_PAYLOAD_MAX);
+    pat_revert_valid = 0u;
     gs.magic = GLO_MAGIC;
     gs.glo = glo;
     (void)plat_store_save(OBJ_GLO, &gs, (uint32_t)sizeof(gs));
-    if (off > 0u) (void)plat_store_save(OBJ_STATE, flare_store_buf, off);
+    if (off > 0u) (void)plat_store_save(OBJ_STATE, pat_revert_buf, off);
     dirty = 0u;
     glo_dirty = 0u;
 }

@@ -3720,48 +3720,157 @@ static PV_NOINLINE void rv_draw_cry_glass(float m_cg, float grow, float t)
     }
 }
 
-/* 1.38 Coarse Tectonic Shards -> 1.58 Subdividing Geode -> 2.0 CRYSTAL -> 3.0 GLASS */
+/* Map vertex i of a 4/5/6-vertex RV_PLATES polygon onto its target 2x2 geode hull quad (TL, TR, BR, BL). */
+static PV_NOINLINE void rv_plate_tgt_pt(int nv, int i,
+                                        float ax, float ay, float bx, float by,
+                                        float ex, float ey, float dx, float dy,
+                                        float *ox, float *oy)
+{
+    if (nv == 4) {
+        if (i == 0)      { *ox = ax; *oy = ay; }
+        else if (i == 1) { *ox = bx; *oy = by; }
+        else if (i == 2) { *ox = ex; *oy = ey; }
+        else             { *ox = dx; *oy = dy; }
+    } else if (nv == 5) {
+        if (i == 0)      { *ox = ax; *oy = ay; }
+        else if (i == 1) { *ox = 0.5f * (ax + bx); *oy = 0.5f * (ay + by); }
+        else if (i == 2) { *ox = bx; *oy = by; }
+        else if (i == 3) { *ox = ex; *oy = ey; }
+        else             { *ox = dx; *oy = dy; }
+    } else {
+        if (i == 0)      { *ox = ax; *oy = ay; }
+        else if (i == 1) { *ox = 0.5f * (ax + bx); *oy = 0.5f * (ay + by); }
+        else if (i == 2) { *ox = bx; *oy = by; }
+        else if (i == 3) { *ox = ex; *oy = ey; }
+        else if (i == 4) { *ox = 0.5f * (ex + dx); *oy = 0.5f * (ey + dy); }
+        else             { *ox = dx; *oy = dy; }
+    }
+}
+
+/* Option B (1.0 METAL -> 1.56 Welded Geode Hull): 9 metal plates morph vertex-by-vertex onto their
+ * spatially matched 2x2 geode hull panels (with 2 bridge panels unfolding at top/bottom center) and
+ * flash warm amber along the newly welded seams as they fuse into obsidian. */
+static PV_NOINLINE void rv_draw_metal_weld(float bf, float t)
+{
+    static const uint8_t P2G[RV_NPLATES][2] = {
+        {0, 2}, {2, 2}, {2, 4}, {2, 0}, {4, 2}, {6, 0}, {8, 2}, {6, 2}, {6, 4}
+    };
+    static const uint8_t BRG[2][3] = { {4, 0, 1}, {4, 4, 0} }; /* c, r, is_top */
+    float m = pv_smoothstep(1.0f, 1.56f, bf);
+    float z_sc = 0.15f + 0.41f * m;
+    float met_w = 1.0f - pv_smoothstep(0.68f, 1.0f, m);
+    float seam = pv_sin(rv_clampf((m - 0.72f) * (1.0f / 0.28f), 0.0f, 1.0f) * FM_PI);
+    float br_m = pv_smoothstep(0.35f, 1.0f, m);
+    int k, i;
+
+    /* 1. Top-center (4,0) and bottom-center (4,4) bridge panels unfold cleanly from the converging seam */
+    if (br_m > 0.02f) {
+        for (k = 0; k < 2; k++) {
+            int c = BRG[k][0], r = BRG[k][1], is_top = BRG[k][2];
+            float ax, ay, bx, by, dx, dy, ex, ey, mx, my;
+            int16_t px[4], py[4];
+            uint16_t col = (seam > 0.35f) ? PV_Y : ((seam > 0.10f || m < 0.75f) ? PV_YD : PV_L);
+            rv_geode_vert(c,     r,     z_sc, 0.0f, &ax, &ay);
+            rv_geode_vert(c + 2, r,     z_sc, 0.0f, &bx, &by);
+            rv_geode_vert(c,     r + 2, z_sc, 0.0f, &dx, &dy);
+            rv_geode_vert(c + 2, r + 2, z_sc, 0.0f, &ex, &ey);
+            mx = 0.25f * (ax + bx + dx + ex);
+            my = is_top ? 0.5f * (dy + ey) : 0.5f * (ay + by);
+            px[0] = (int16_t)pv_irnd(pv_lerp(mx, ax, br_m)); py[0] = (int16_t)pv_irnd(pv_lerp(my, ay, br_m));
+            px[1] = (int16_t)pv_irnd(pv_lerp(mx, bx, br_m)); py[1] = (int16_t)pv_irnd(pv_lerp(my, by, br_m));
+            px[2] = (int16_t)pv_irnd(pv_lerp(mx, ex, br_m)); py[2] = (int16_t)pv_irnd(pv_lerp(my, ey, br_m));
+            px[3] = (int16_t)pv_irnd(pv_lerp(mx, dx, br_m)); py[3] = (int16_t)pv_irnd(pv_lerp(my, dy, br_m));
+            pv_fill_poly(px, py, 4, PV_BG, col);
+            if (br_m > 0.45f) pv_line(px[0], py[0], px[2], py[2], PV_FILL);
+        }
+    }
+
+    /* 2. All 9 metal plates morph vertex-by-vertex onto their target 2x2 geode hull quad */
+    for (k = 0; k < RV_NPLATES; k++) {
+        const rv_plate_t *pl = &RV_PLATES[k];
+        int c = P2G[k][0], r = P2G[k][1], nv = (int)pl->nv;
+        float e = rv.obj_glow[k], ton = rv.obj_tonal[k];
+        float wob = pv_sin(t * 32.0f + (float)k * 2.1f) * e * (0.24f * met_w);
+        float bob = pv_sin(t * 20.0f + (float)k) * e * (1.8f * met_w);
+        float rot = ((float)pl->tilt_q * (1.0f / 64.0f)) * (1.0f - m) + wob;
+        float cs = pv_cos(rot), sn = pv_sin(rot);
+        float ax, ay, bx, by, dx, dy, ex, ey, qcx, qcy;
+        float mx[6], my[6];
+        int16_t vx[6], vy[6];
+        uint16_t edge, sec;
+
+        rv_geode_vert(c,     r,     z_sc, 0.0f, &ax, &ay);
+        rv_geode_vert(c + 2, r,     z_sc, 0.0f, &bx, &by);
+        rv_geode_vert(c,     r + 2, z_sc, 0.0f, &dx, &dy);
+        rv_geode_vert(c + 2, r + 2, z_sc, 0.0f, &ex, &ey);
+        qcx = 0.25f * (ax + bx + dx + ex);
+        qcy = 0.25f * (ay + by + dy + ey);
+
+        for (i = 0; i < nv; i++) {
+            float sx, sy, tx, ty;
+            rv_plate_pt(pl, i, (float)pl->met_x, (float)pl->met_y + bob, 1.0f, cs, sn, &sx, &sy);
+            rv_plate_tgt_pt(nv, i, ax, ay, bx, by, ex, ey, dx, dy, &tx, &ty);
+            mx[i] = pv_lerp(sx, tx, m);
+            my[i] = pv_lerp(sy, ty, m);
+            vx[i] = (int16_t)pv_irnd(mx[i]);
+            vy[i] = (int16_t)pv_irnd(my[i]);
+        }
+
+        if (met_w > 0.14f) {
+            int16_t bvy[6];
+            int16_t bdy = (int16_t)pv_irnd(2.6f * met_w);
+            for (i = 0; i < nv; i++) bvy[i] = (int16_t)(vy[i] + bdy);
+            pv_fill_poly(vx, bvy, nv, PV_BG, RGB(64, 46, 12));
+        }
+
+        if (e > 0.06f) {
+            edge = rv_tone_col(ton, 0.34f + e * 0.66f);
+            sec  = rv_tone_col(ton, 0.16f + e * 0.32f);
+        } else if (seam > 0.42f) {
+            edge = PV_Y;
+            sec  = PV_YD;
+        } else if (seam > 0.14f) {
+            edge = PV_YD;
+            sec  = PV_L;
+        } else if (met_w > 0.45f) {
+            edge = (k & 1) ? RGB(214, 154, 34) : RGB(178, 126, 24);
+            sec  = RGB(96, 68, 16);
+        } else {
+            edge = (r < 3) ? PV_D : PV_L;
+            sec  = PV_FILL;
+        }
+
+        pv_fill_poly(vx, vy, nv, PV_BG, edge);
+
+        if (met_w > 0.28f) {
+            int16_t ix[6], iy[6];
+            for (i = 0; i < nv; i++) {
+                float sx, sy, tx, ty;
+                rv_plate_pt(pl, i, (float)pl->met_x, (float)pl->met_y + bob + 1.1f * met_w, 0.66f, cs, sn, &sx, &sy);
+                rv_plate_tgt_pt(nv, i, ax, ay, bx, by, ex, ey, dx, dy, &tx, &ty);
+                ix[i] = (int16_t)pv_irnd(pv_lerp(sx, pv_lerp(qcx, tx, 0.66f), m));
+                iy[i] = (int16_t)pv_irnd(pv_lerp(sy, pv_lerp(qcy, ty, 0.66f), m));
+            }
+            pv_fill_poly(ix, iy, nv, PV_BG, sec);
+        }
+        if (m > 0.35f) {
+            int d_idx = (nv == 4) ? 2 : 3;
+            pv_linef(mx[0], my[0], mx[d_idx], my[d_idx], m > 0.72f ? PV_L : PV_FILL);
+        }
+    }
+}
+
+/* 1.56 Welded Hull -> 1.84 Subdividing Geode -> 2.0 CRYSTAL -> 3.0 GLASS */
 static PV_NOINLINE void rv_draw_geode_stage(float z_sc, float flat, float m_cg, float grow,
                                             float detail, float sep, float t)
 {
     int r, c;
     float vx[11 * 7], vy[11 * 7];
+    (void)sep;
     if (flat < 0.92f) {
         for (r = 0; r <= 6; r++)
             for (c = 0; c <= 10; c++)
                 rv_geode_vert(c, r, z_sc, flat, &vx[r * 11 + c], &vy[r * 11 + c]);
-
-        if (detail <= 0.01f) {
-            /* Intermediary Stage 1: 11 coarse 2x2 irregular obsidian shards drifting together & welding shut */
-            for (r = 0; r < 6; r += 2) {
-                for (c = 0; c < 10; c += 2) {
-                    float mu = ((float)c + 1.0f) * (2.0f / 10.0f) - 1.0f;
-                    float mv = ((float)r + 1.0f) * (2.0f / 6.0f) - 1.0f;
-                    if (mu * mu + mv * mv > 1.06f) continue;
-                    {
-                        int a = r * 11 + c, b = a + 2, d = a + 22, e = d + 2;
-                        float cx = (vx[a] + vx[b] + vx[d] + vx[e]) * 0.25f;
-                        float cy = (vy[a] + vy[b] + vy[d] + vy[e]) * 0.25f;
-                        float jx = rv_geode_jh(c, r, 4) * sep * 34.0f;
-                        float jy = rv_geode_jh(c, r, 5) * sep * 26.0f;
-                        float sk = rv_geode_jh(c, r, 6) * sep * 22.0f;
-                        float ax = pv_lerp(vx[a], cx, sep) + jx + sk, ay = pv_lerp(vy[a], cy, sep) + jy;
-                        float bx = pv_lerp(vx[b], cx, sep) + jx + sk, by = pv_lerp(vy[b], cy, sep) + jy - sk * 0.4f;
-                        float dx = pv_lerp(vx[d], cx, sep) + jx - sk, dy = pv_lerp(vy[d], cy, sep) + jy + sk * 0.4f;
-                        float ex = pv_lerp(vx[e], cx, sep) + jx - sk, ey = pv_lerp(vy[e], cy, sep) + jy;
-                        float lit1 = (r < 3) ? (0.45f + (float)c * 0.04f) : (0.18f + (float)(10 - c) * 0.04f);
-                        if ((((c + r) >> 1) & 1) == 0) {
-                            rv_draw_facet(ax, ay, bx, by, ex, ey, lit1, flat);
-                            rv_draw_facet(ax, ay, ex, ey, dx, dy, lit1 * 0.72f, flat);
-                        } else {
-                            rv_draw_facet(ax, ay, bx, by, dx, dy, lit1, flat);
-                            rv_draw_facet(bx, by, ex, ey, dx, dy, lit1 * 0.72f, flat);
-                        }
-                    }
-                }
-            }
-            return;
-        }
 
         /* Intermediary Stage 2 (detail 0->1): subdivision vertices smoothly split out from coarse edges into geode */
         if (detail < 0.99f) {
@@ -3804,6 +3913,24 @@ static PV_NOINLINE void rv_draw_geode_stage(float z_sc, float flat, float m_cg, 
                     } else {
                         rv_draw_facet(vx[a], vy[a], vx[b], vy[b], vx[d], vy[d], lit1, flat);
                         rv_draw_facet(vx[b], vy[b], vx[e], vy[e], vx[d], vy[d], lit1 * 0.72f, flat);
+                    }
+                }
+            }
+        }
+        /* Option B: fading warm seam afterglow on the 11 newly welded coarse seams as subdivision begins */
+        if (detail < 0.35f && flat < 0.05f) {
+            uint16_t gc = (detail < 0.16f) ? PV_Y : PV_YD;
+            for (r = 0; r < 6; r += 2) {
+                for (c = 0; c < 10; c += 2) {
+                    float mu = ((float)c + 1.0f) * (2.0f / 10.0f) - 1.0f;
+                    float mv = ((float)r + 1.0f) * (2.0f / 6.0f) - 1.0f;
+                    if (mu * mu + mv * mv > 1.06f) continue;
+                    {
+                        int a = r * 11 + c, b = a + 2, d = a + 22, e = d + 2;
+                        pv_linef(vx[a], vy[a], vx[b], vy[b], gc);
+                        pv_linef(vx[b], vy[b], vx[e], vy[e], gc);
+                        pv_linef(vx[e], vy[e], vx[d], vy[d], gc);
+                        pv_linef(vx[d], vy[d], vx[a], vy[a], gc);
                     }
                 }
             }
@@ -4070,11 +4197,10 @@ static PV_NOINLINE void draw_rains_viz(float env, float body01)
 
     /* Continuous 4-transition physical morphing body behind particles (with Wu AA strokes!) */
     pv_aa_on = 1u;
-    if (bf < 1.38f) {
+    if (bf <= 1.0f) {
         rv_draw_plates(bf, t, dt);
     } else if (bf < 1.56f) {
-        float p_weld = pv_smoothstep(1.38f, 1.56f, bf);
-        rv_draw_geode_stage(0.22f + 0.34f * p_weld, 0.0f, 0.0f, 0.0f, 0.0f, 0.24f * (1.0f - p_weld), t);
+        rv_draw_metal_weld(bf, t);
     } else if (bf <= 2.16f) {
         float p_sub = pv_smoothstep(1.56f, 1.84f, bf);
         float p_grow = pv_smoothstep(1.62f, 1.86f, bf);

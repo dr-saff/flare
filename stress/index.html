@@ -1,0 +1,1755 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>CRESCENT — Hardware Performance &amp; Audio Stress Suite</title>
+<meta name="description" content="Run automated Crescent FM-1 hardware CPU stress tests and stereo USB audio crackle/dropout diagnostics directly from Chrome or Android over USB.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root {
+  --bg: #09090b;
+  --surface: #121215;
+  --surface-2: #19191d;
+  --surface-3: #222228;
+  --border: #27272e;
+  --border-hi: #3a3a44;
+  --text: #f0e8d8;
+  --muted: #989288;
+  --dim: #5c5955;
+  --yellow: #ffb800;
+  --yellow-dim: #5f4500;
+  --yellow-soft: rgba(255, 184, 0, 0.14);
+  --green: #96e1aa;
+  --green-dim: #385f44;
+  --green-soft: rgba(150, 225, 170, 0.14);
+  --red: #ff5a46;
+  --red-dim: #6e241b;
+  --red-soft: rgba(255, 90, 70, 0.14);
+  --font-ui: "Barlow Semi Condensed", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--yellow); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.brand { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.brand h1 { font-size: 20px; font-weight: 700; letter-spacing: 0.14em; color: var(--yellow); }
+.brand .sub { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.nav-links { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+.pill.ok { border-color: var(--green-dim); color: var(--green); background: var(--green-soft); }
+.pill.ok .dot { background: var(--green); }
+.pill.warn { border-color: var(--yellow-dim); color: var(--yellow); background: var(--yellow-soft); }
+.pill.warn .dot { background: var(--yellow); }
+
+main { max-width: 1120px; margin: 0 auto; padding: 14px 14px 48px; display: flex; flex-direction: column; gap: 12px; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+}
+.controls { display: flex; flex-direction: column; gap: 12px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.row.spread { justify-content: space-between; }
+
+button, select {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 600;
+  min-height: 40px;
+  padding: 0 13px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hi);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+select { padding-right: 26px; font-weight: 500; max-width: 100%; }
+button:hover:not(:disabled) { border-color: var(--yellow); }
+button:disabled, select:disabled { opacity: 0.45; cursor: not-allowed; }
+button.primary { background: var(--yellow); color: #120d00; border-color: var(--yellow); }
+button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+button.danger { background: var(--red-soft); color: var(--red); border-color: var(--red-dim); }
+button.good { background: var(--green-soft); color: var(--green); border-color: var(--green-dim); }
+button.sm { min-height: 30px; padding: 0 9px; font-size: 12px; border-radius: 6px; }
+
+label.chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  color: var(--text);
+  cursor: pointer;
+  min-height: 36px;
+  user-select: none;
+}
+label.chk input { width: 17px; height: 17px; accent-color: var(--yellow); }
+
+.field { display: flex; flex-direction: column; gap: 3px; min-width: 150px; flex: 1 1 180px; }
+.field span { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+
+.meter-wrap { display: flex; align-items: center; gap: 8px; flex: 1 1 160px; min-width: 140px; }
+.meter-bar { flex: 1; height: 10px; background: var(--surface-3); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+.meter-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--green) 0%, var(--yellow) 75%, var(--red) 95%); transition: width 45ms linear; }
+.meter-lbl { font-family: var(--font-mono); font-size: 11px; color: var(--muted); min-width: 44px; text-align: right; }
+
+.progress-wrap { display: flex; flex-direction: column; gap: 6px; }
+.progress-bar { width: 100%; height: 8px; background: var(--surface-3); border-radius: 999px; overflow: hidden; }
+.progress-fill { height: 100%; width: 0%; background: var(--yellow); transition: width 150ms ease; }
+.status-line { font-family: var(--font-mono); font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.status-line .err { color: var(--red); }
+.status-line .ok { color: var(--green); }
+
+.stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; }
+.stat-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+.stat-box .k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.stat-box .v { font-family: var(--font-mono); font-size: 16px; font-weight: 600; margin-top: 2px; }
+.v.ok { color: var(--green); }
+.v.warn { color: var(--yellow); }
+.v.bad { color: var(--red); }
+
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+table { width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: 12px; min-width: 720px; }
+th, td { padding: 8px 7px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { font-family: var(--font-ui); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); background: var(--surface-2); position: sticky; top: 0; }
+tr.running { background: var(--yellow-soft); }
+tr.bad { background: rgba(255, 90, 70, 0.08); }
+tr.warn-row { background: rgba(255, 184, 0, 0.06); }
+td.num, th.num { text-align: right; }
+.badge { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; margin-right: 4px; }
+.badge.ok { background: var(--green-soft); color: var(--green); }
+.badge.warn { background: var(--yellow-soft); color: var(--yellow); }
+.badge.bad { background: var(--red-soft); color: var(--red); }
+.scen-name { font-weight: 600; color: var(--text); }
+.scen-scr { color: var(--dim); font-size: 10px; margin-left: 4px; }
+
+.note-box { font-size: 13px; color: var(--muted); line-height: 1.45; }
+.note-box strong { color: var(--text); }
+.note-box.err { color: var(--red); border-color: var(--red-dim); background: var(--red-soft); }
+
+@media (max-width: 600px) {
+  header { padding: 10px 12px; }
+  main { padding: 10px 10px 44px; }
+  .card { padding: 11px; }
+  button.primary { flex: 1 1 100%; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>CRESCENT</h1>
+    <span class="sub">Hardware Performance &amp; USB Audio Stress Suite</span>
+  </div>
+  <div class="nav-links">
+    <span id="connPill" class="pill"><span class="dot"></span><span id="connText">Disconnected</span></span>
+    <a href="../">Home</a>
+    <a href="../install-dev/">Install dev</a>
+    <a href="../emu-dev/">Dev emu</a>
+  </div>
+</header>
+
+<main>
+  <section class="card controls">
+    <div class="row">
+      <button id="btnConnect" class="primary" type="button">1. Connect FM-1 (USB MIDI + Audio)</button>
+      <button id="btnRun" class="good" type="button" disabled>2. Run Suite</button>
+      <button id="btnStop" class="danger" type="button" disabled>Stop</button>
+      <label class="chk" title="Capture 44.1 kHz stereo USB audio from CRESCENT FM-1 for every scenario">
+        <input id="chkAudio" type="checkbox" checked> Record USB Audio
+      </label>
+    </div>
+
+    <div class="row">
+      <div class="field">
+        <span>Suite</span>
+        <select id="selSuite">
+          <option value="heavy" selected>Heavy Worst-Case Combos (24 scenarios, ~75 s)</option>
+          <option value="osc">All 30 Oscillators (~60 s)</option>
+          <option value="fx">All 14 Active FX (~40 s)</option>
+          <option value="all">Full Sweep: 30 Osc + 14 FX + 24 Heavy (68 scenarios, ~3.5 min)</option>
+        </select>
+      </div>
+      <div class="field">
+        <span>MIDI Port</span>
+        <select id="selMidi" disabled><option value="">Connect first…</option></select>
+      </div>
+      <div class="field">
+        <span>USB Audio Input</span>
+        <select id="selAudio" disabled><option value="">Connect first…</option></select>
+      </div>
+      <div class="field" style="flex:0 1 120px; min-width:96px;">
+        <span>MIDI Ch</span>
+        <select id="selCh">
+          <option value="0" selected>Ch 1</option><option value="1">Ch 2</option><option value="2">Ch 3</option><option value="3">Ch 4</option>
+          <option value="4">Ch 5</option><option value="5">Ch 6</option><option value="6">Ch 7</option><option value="7">Ch 8</option>
+          <option value="8">Ch 9</option><option value="9">Ch 10</option><option value="10">Ch 11</option><option value="11">Ch 12</option>
+          <option value="12">Ch 13</option><option value="13">Ch 14</option><option value="14">Ch 15</option><option value="15">Ch 16</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="meter-wrap">
+        <span style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);">USB Audio Level</span>
+        <div class="meter-bar"><div id="meterFill" class="meter-fill"></div></div>
+        <span id="meterLbl" class="meter-lbl">-- dB</span>
+      </div>
+    </div>
+
+    <div class="progress-wrap">
+      <div class="progress-bar"><div id="progFill" class="progress-fill"></div></div>
+      <div class="status-line">
+        <span id="statusMsg">Plug your FM-1 into USB-C (phone or laptop Chrome/Edge), then tap Connect FM-1.</span>
+        <span id="progCount">0 / 24</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="errBox" class="card note-box err" style="display:none;"></section>
+
+  <section class="stats-grid">
+    <div class="stat-box"><div class="k">Firmware Build</div><div id="stBuild" class="v">--</div></div>
+    <div class="stat-box"><div class="k">Worst Peak CPU</div><div id="stCpu" class="v">--</div></div>
+    <div class="stat-box"><div class="k">Flagged Scenarios</div><div id="stFlag" class="v">0</div></div>
+    <div class="stat-box"><div class="k">Dropouts / Clicks</div><div id="stGlitch" class="v">0 / 0</div></div>
+    <div class="stat-box"><div class="k">Flash Crashes</div><div id="stCrash" class="v">--</div></div>
+    <div class="stat-box"><div class="k">Recorded Audio</div><div id="stAudio" class="v">0 clips</div></div>
+  </section>
+
+  <section class="card">
+    <div class="row spread" style="margin-bottom:10px;">
+      <div class="row">
+        <button id="btnZip" class="primary" type="button" disabled>Download stress_bundle.zip</button>
+        <button id="btnShare" class="good" type="button" style="display:none;" disabled>Share ZIP…</button>
+        <button id="btnCopy" type="button" disabled>Copy Summary</button>
+        <button id="btnJson" type="button" disabled>Download report.json</button>
+      </div>
+      <label class="chk" title="Bundle every recorded WAV in the ZIP instead of only flagged/high-CPU WAVs">
+        <input id="chkZipAll" type="checkbox"> Include all WAVs in ZIP
+      </label>
+    </div>
+    <div class="note-box">
+      <strong>Phone tip:</strong> Works directly on <strong>Android Chrome</strong> over USB-C OTG (Screen Wake Lock keeps the test running).
+      When finished, tap <strong>Download stress_bundle.zip</strong> (or <strong>Share ZIP…</strong>) to export <code>summary.txt</code>, <code>report.json</code>, and every flagged / &ge;85% CPU WAV clip.
+      You can also tap <strong>&#9654;</strong> on any row to re-run or audition a single scenario.
+    </div>
+  </section>
+
+  <section class="card" style="padding:0; overflow:hidden;">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Scenario</th>
+            <th class="num">CPU%</th>
+            <th class="num">C1/C2</th>
+            <th class="num">Late</th>
+            <th class="num">T5 Late</th>
+            <th class="num">Gap us</th>
+            <th class="num">RMS</th>
+            <th class="num">Peak</th>
+            <th class="num">Drop</th>
+            <th class="num">Clk</th>
+            <th class="num">Crk</th>
+            <th>Status</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<audio id="audPlayer" style="display:none;"></audio>
+
+<script>
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// =========================================================================
+// Constants matching crescent/state.h, crescent/app.c & tools/fm1_stress_test.py
+// =========================================================================
+const OSC_LIST = [
+  [0, "virt_an"], [1, "wavshp"], [2, "fm"], [3, "grain"], [4, "wavtbl"],
+  [5, "string"], [6, "swarm"], [7, "modal"], [8, "additive"], [9, "chord"],
+  [10, "noise"], [11, "particle"], [12, "bass_drum"], [13, "snare_drum"], [14, "hi_hat"],
+  [15, "speech"], [16, "va_vcf"], [17, "phase_dist"], [18, "wave_terrain"], [19, "string_machine"],
+  [20, "chiptune"], [21, "six_op_1"], [22, "six_op_2"], [23, "six_op_3"], [24, "sampler"],
+  [25, "ringy"], [26, "riftia"], [27, "rains"], [29, "dryads"], [30, "tryads"],
+];
+const FX_LIST = [
+  [0, "distort"], [1, "cloudy_granular"], [2, "cloudy_stretch"], [3, "cloudy_loop"],
+  [4, "cloudy_spectral"], [5, "beady"], [6, "ping_pong"], [7, "reverb"],
+  [9, "tape_delay"], [10, "ring_mod"], [11, "ringy"], [12, "dryads"],
+  [13, "tryads"], [14, "sap"],
+];
+
+const BTN = ["FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ", "PLAY", "REC", "OCT-", "OCT+"];
+const ENC = ["SELECT", "ALGO", "PRESET", "K1", "K2", "K3", "K4"];
+const GLO_PERF_INDEX = 7;
+
+const CC = {
+  LFO_DEPTH: 1, PORTA: 5,
+  OSC_ALGO: 20, OSC_K1: 21, OSC_K2: 22, OSC_K3: 23, OSC_K4: 24, SAMPLER_INST: 25,
+  HOLD: 64, LEGATO: 68,
+  ENV_S: 70, FLT_RESO: 71, ENV_R: 72, ENV_A: 73, FLT_CUTOFF: 74, ENV_D: 75,
+  FLT_DRIVE: 76, FLT_ENV: 77, FLT_KEY: 78, FLT_TYPE: 79, ENV_SHAPE: 80,
+  LFO_SHAPE: 81, LFO_DEST: 82, LFO_K1: 83, LFO_K2: 84, LFO_K3: 85, LFO_EXTRA: 86,
+  FX_ALGO: 87, FX_MIX: 88, FX_K1: 89, FX_K2: 90, REV_MIX: 91, FX_K3: 92, FX_K4: 93,
+  FX_ALGO_PARAM: 94, FX_FREEZE: 95,
+  REV_DECAY: 96, REV_LO: 97, REV_HI: 98, REV_WIDTH: 99,
+  FX2_ALGO: 100, FX2_ALGO_PARAM: 101, FX2_FREEZE: 113,
+  ARP_MODE: 102, ARP_K1: 103, ARP_K2: 104, ARP_K3: 105, ARP_K4: 106, ARP_SEL: 107,
+  SEQ_MODE: 108, SEQ_LEN: 109, SEQ_RATE: 110, TEMPO: 111, VOICE_MODE: 112,
+  ENV_MODE: 114, FX_ROUTE: 115, DRONE_BIAS: 116,
+  ALL_SOUND_OFF: 120, ALL_NOTES_OFF: 123,
+};
+const DEST = {
+  NONE: 0, CUTOFF: 1,
+  OSCK1: 2, OSCK2: 3, OSCK3: 4, OSCK4: 5,
+  FXK1: 8, FXK2: 9, FXK3: 10, FXK4: 11,
+  FLT_RESO: 14, REV_DCY: 24,
+};
+
+// =========================================================================
+// 7-bit SysEx pack/unpack & pure-JS ZIP (STORE + CRC32)
+// =========================================================================
+function pack7(bytes) {
+  const out = [];
+  for (let i = 0; i < bytes.length; i += 7) {
+    const n = Math.min(7, bytes.length - i);
+    let hi = 0;
+    for (let k = 0; k < n; k++) if (bytes[i + k] & 0x80) hi |= 1 << k;
+    out.push(hi);
+    for (let k = 0; k < n; k++) out.push(bytes[i + k] & 0x7F);
+  }
+  return out;
+}
+function unpack7(src) {
+  const out = [];
+  let i = 0;
+  while (i < src.length) {
+    const hi = src[i++];
+    const n = Math.min(7, src.length - i);
+    for (let k = 0; k < n; k++) out.push((src[i + k] & 0x7F) | ((hi & (1 << k)) ? 0x80 : 0));
+    i += n;
+  }
+  return new Uint8Array(out);
+}
+function u32le(b, off) {
+  return ((b[off]) | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)) >>> 0;
+}
+
+const CRC_TAB = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(u8) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < u8.length; i++) c = CRC_TAB[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function makeZip(files) {
+  // files: [{ name: string, data: Uint8Array }]
+  const enc = new TextEncoder();
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  const now = new Date();
+  const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)) & 0xFFFF;
+  const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xFFFF;
+
+  for (const f of files) {
+    const nameB = enc.encode(f.name);
+    const data = f.data;
+    const crc = crc32(data);
+    const lh = new Uint8Array(30 + nameB.length);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034B50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true); // UTF-8
+    lv.setUint16(8, 0, true);      // STORE
+    lv.setUint16(10, dosTime, true);
+    lv.setUint16(12, dosDate, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameB.length, true);
+    lh.set(nameB, 30);
+    locals.push(lh, data);
+
+    const ch = new Uint8Array(46 + nameB.length);
+    const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014B50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, dosTime, true);
+    cv.setUint16(14, dosDate, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameB.length, true);
+    cv.setUint32(42, offset, true);
+    ch.set(nameB, 46);
+    centrals.push(ch);
+
+    offset += lh.length + data.length;
+  }
+  const cdSize = centrals.reduce((s, a) => s + a.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054B50, true);
+  ev.setUint16(8, files.length, true);
+  ev.setUint16(10, files.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  return new Blob([...locals, ...centrals, eocd], { type: "application/zip" });
+}
+
+// =========================================================================
+// Stereo USB Audio Recorder (mobile-safe, continuous stream) & WAV Analyzer
+// =========================================================================
+function encodeStereoWav(leftChunks, rightChunks, sr) {
+  let n = 0;
+  for (const c of leftChunks) n += c.length;
+  const buf = new ArrayBuffer(44 + n * 4);
+  const v = new DataView(buf);
+  const w4 = (o, s) => { for (let i = 0; i < 4; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w4(0, "RIFF"); v.setUint32(4, 36 + n * 4, true); w4(8, "WAVE");
+  w4(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true);
+  w4(36, "data"); v.setUint32(40, n * 4, true);
+  let p = 44;
+  for (let ci = 0; ci < leftChunks.length; ci++) {
+    const l = leftChunks[ci], r = rightChunks[ci];
+    for (let i = 0; i < l.length; i++) {
+      const sl = Math.max(-1, Math.min(1, l[i]));
+      const srS = Math.max(-1, Math.min(1, r[i]));
+      v.setInt16(p, sl < 0 ? (sl * 32768) | 0 : (sl * 32767) | 0, true); p += 2;
+      v.setInt16(p, srS < 0 ? (srS * 32768) | 0 : (srS * 32767) | 0, true); p += 2;
+    }
+  }
+  return new Uint8Array(buf);
+}
+
+function concatFloat(chunks) {
+  let n = 0;
+  for (const c of chunks) n += c.length;
+  const out = new Float32Array(n);
+  let p = 0;
+  for (const c of chunks) { out.set(c, p); p += c.length; }
+  return out;
+}
+
+function analyzeChannel(arr, sr) {
+  const n = arr.length;
+  if (n < 256) return null;
+  let sq = 0, peak = 0, dc = 0, clip = 0, nearClip = 0;
+  const clipThr = 32760 / 32768, nearThr = 29500 / 32768, zeroThr = 2.5 / 32768;
+  for (let i = 0; i < n; i++) {
+    const s = arr[i], a = Math.abs(s);
+    if (a > peak) peak = a;
+    if (a >= clipThr) clip++;
+    if (a >= nearThr) nearClip++;
+    sq += s * s;
+    dc += s;
+  }
+  const rms = Math.sqrt(sq / n);
+  const win = 256;
+  const nBlk = Math.floor(n / win);
+  const clickEvents = [], dropoutEvents = [];
+  let crackles = 0, activeSeen = false, zeroRun = 0, zeroStart = 0, maxStepJump = 0;
+  for (let bi = 0; bi < nBlk; bi++) {
+    const base = bi * win;
+    let bsq = 0, sumD = 0, maxD = 0;
+    for (let j = 0; j < win; j++) {
+      const x = arr[base + j];
+      bsq += x * x;
+      if (j > 0) {
+        const d = Math.abs(x - arr[base + j - 1]);
+        sumD += d;
+        if (d > maxD) maxD = d;
+      }
+    }
+    if (maxD > maxStepJump) maxStepJump = maxD;
+    const brms = Math.sqrt(bsq / win);
+    if (brms > 0.01) activeSeen = true;
+    const avgD = sumD / (win - 1) + 1e-5;
+    if (brms > 0.015 && maxD > 0.38 && maxD > avgD * 10.5) {
+      if (clickEvents.length < 10) clickEvents.push(Math.round(10000 * base / sr) / 10);
+      else clickEvents.push(null); // keep count accurate
+    } else if (brms > 0.015 && maxD > 0.18 && maxD > avgD * 9.0) {
+      crackles++;
+    }
+    for (let j = 0; j < win; j++) {
+      if (Math.abs(arr[base + j]) <= zeroThr) {
+        if (zeroRun === 0) zeroStart = base + j;
+        zeroRun++;
+      } else {
+        if (activeSeen && zeroRun >= 48 && zeroStart > Math.floor(sr / 20) && brms > 0.008) {
+          dropoutEvents.push({
+            at_ms: Math.round(10000 * zeroStart / sr) / 10,
+            len_ms: Math.round(10000 * zeroRun / sr) / 10,
+          });
+        }
+        zeroRun = 0;
+      }
+    }
+  }
+  const rmsEnv = [];
+  const slLen = Math.max(1, Math.floor(n / 8));
+  for (let k = 0; k < 8; k++) {
+    const a = k * slLen, b = Math.min(n, (k + 1) * slLen);
+    let s2 = 0;
+    for (let i = a; i < b; i++) s2 += arr[i] * arr[i];
+    const sv = Math.sqrt(s2 / Math.max(1, b - a));
+    rmsEnv.push(Math.round(200 * Math.log10(Math.max(sv, 1e-7))) / 10);
+  }
+  return {
+    rms_db: Math.round(2000 * Math.log10(Math.max(rms, 1e-7))) / 100,
+    peak_db: Math.round(2000 * Math.log10(Math.max(peak, 1e-7))) / 100,
+    dc_offset: Math.round(10000 * (dc / n)) / 10000,
+    clip_samples: clip,
+    near_clip_pct: Math.round(10000 * nearClip / n) / 100,
+    dropouts: dropoutEvents.length,
+    clicks: clickEvents.length,
+    crackles,
+    max_step_jump: Math.round(10000 * maxStepJump) / 10000,
+    rms_env_db: rmsEnv,
+    dropout_events: dropoutEvents.slice(0, 10),
+    click_events_ms: clickEvents.filter((x) => x !== null).slice(0, 10),
+  };
+}
+
+function analyzeStereo(leftChunks, rightChunks, sr) {
+  const l = concatFloat(leftChunks), r = concatFloat(rightChunks);
+  if (l.length < 256) return { error: `too short (${l.length} frames)` };
+  const ml = analyzeChannel(l, sr), mr = analyzeChannel(r, sr);
+  const rms_db = Math.max(ml.rms_db, mr.rms_db);
+  const peak_db = Math.max(ml.peak_db, mr.peak_db);
+  const clip_samples = ml.clip_samples + mr.clip_samples;
+  const near_clip_pct = Math.max(ml.near_clip_pct, mr.near_clip_pct);
+  const dropouts = Math.max(ml.dropouts, mr.dropouts);
+  const clicks = Math.max(ml.clicks, mr.clicks);
+  const crackles = Math.max(ml.crackles, mr.crackles);
+  const max_step_jump = Math.max(ml.max_step_jump, mr.max_step_jump);
+  const dc_offset = Math.abs(ml.dc_offset) >= Math.abs(mr.dc_offset) ? ml.dc_offset : mr.dc_offset;
+
+  const warnings = [];
+  if (rms_db < -55) warnings.push("near-silent");
+  if (rms_db > -40 && Math.abs(ml.rms_db - mr.rms_db) > 18) warnings.push(`lr-imbalance(${ml.rms_db.toFixed(0)}/${mr.rms_db.toFixed(0)}dB)`);
+  if (clip_samples > Math.max(64, Math.floor(l.length / 200))) warnings.push(`clipping(${clip_samples})`);
+  else if (near_clip_pct > 5) warnings.push(`hot-sat(${near_clip_pct.toFixed(1)}%)`);
+  if (dropouts > 0) warnings.push(`dropouts(${dropouts})`);
+  if (clicks > 3) warnings.push(`clicks(${clicks})`);
+  if (crackles > 12) warnings.push(`crackles(${crackles})`);
+  if (Math.abs(dc_offset) > 0.05) warnings.push(`dc(${dc_offset >= 0 ? "+" : ""}${dc_offset.toFixed(3)})`);
+
+  const out = {
+    duration_s: Math.round(100 * l.length / sr) / 100,
+    channels: 2, samplerate: sr,
+    rms_db, rms_l_db: ml.rms_db, rms_r_db: mr.rms_db, peak_db,
+    clip_samples, near_clip_pct, dropouts, clicks, crackles, max_step_jump, dc_offset,
+    rms_env_db: ml.rms_env_db, warnings,
+  };
+  if (ml.dropout_events.length || mr.dropout_events.length) out.dropout_events = (ml.dropout_events.length ? ml.dropout_events : mr.dropout_events).slice(0, 10);
+  if (ml.click_events_ms.length || mr.click_events_ms.length) out.click_events_ms = (ml.click_events_ms.length ? ml.click_events_ms : mr.click_events_ms).slice(0, 10);
+  return out;
+}
+
+class UsbAudioRecorder {
+  constructor(onLevel) {
+    this.onLevel = onLevel;
+    this.stream = null;
+    this.ctx = null;
+    this.src = null;
+    this.proc = null;
+    this.gain = null;
+    this.sampleRate = 44100;
+    this.left = [];
+    this.right = [];
+    this.armed = false;
+    this.label = "";
+  }
+  async open(deviceId) {
+    await this.close();
+    const rawBase = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    const attempts = [];
+    if (deviceId) {
+      attempts.push({ audio: { ...rawBase, deviceId: { exact: deviceId }, channelCount: { ideal: 2 }, sampleRate: { ideal: 44100 } } });
+      attempts.push({ audio: { ...rawBase, deviceId: { ideal: deviceId } } });
+    }
+    attempts.push({ audio: { ...rawBase, channelCount: { ideal: 2 }, sampleRate: { ideal: 44100 } } });
+    attempts.push({ audio: rawBase });
+    attempts.push({ audio: true });
+
+    let lastErr = null;
+    for (const c of attempts) {
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia(c);
+        break;
+      } catch (e) {
+        lastErr = e;
+        if (e && (e.name === "NotAllowedError" || e.name === "PermissionDeniedError" || e.name === "SecurityError")) throw e;
+      }
+    }
+    if (!this.stream) throw lastErr || new Error("Could not open USB audio input");
+    const tr = this.stream.getAudioTracks()[0];
+    this.label = tr ? tr.label : "USB Audio";
+
+    const AC = window.AudioContext || window.webkitAudioContext;
+    try { this.ctx = new AC({ sampleRate: 44100 }); } catch (_) { this.ctx = new AC(); }
+    if (this.ctx.state === "suspended") { try { await this.ctx.resume(); } catch (_) {} }
+    this.sampleRate = this.ctx.sampleRate;
+    this.src = this.ctx.createMediaStreamSource(this.stream);
+    this.proc = this.ctx.createScriptProcessor(4096, 2, 2);
+    this.gain = this.ctx.createGain();
+    this.gain.gain.value = 0; // silent monitor
+    this.proc.onaudioprocess = (e) => {
+      const ch0 = e.inputBuffer.getChannelData(0);
+      const ch1 = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : ch0;
+      if (this.armed) {
+        this.left.push(new Float32Array(ch0));
+        this.right.push(new Float32Array(ch1));
+      }
+      if (this.onLevel) {
+        let pk = 0;
+        for (let i = 0; i < ch0.length; i += 8) {
+          const v = Math.max(Math.abs(ch0[i]), Math.abs(ch1[i]));
+          if (v > pk) pk = v;
+        }
+        this.onLevel(pk);
+      }
+    };
+    this.src.connect(this.proc);
+    this.proc.connect(this.gain);
+    this.gain.connect(this.ctx.destination);
+    await sleep(220); // let USB audio stream settle & speaker mute latch
+  }
+  arm() { this.left = []; this.right = []; this.armed = true; }
+  take() {
+    this.armed = false;
+    const l = this.left, r = this.right;
+    this.left = []; this.right = [];
+    return {
+      wav: encodeStereoWav(l, r, this.sampleRate),
+      metrics: analyzeStereo(l, r, this.sampleRate),
+    };
+  }
+  async close() {
+    this.armed = false;
+    if (this.proc) { this.proc.onaudioprocess = null; try { this.proc.disconnect(); } catch (_) {} this.proc = null; }
+    if (this.src) { try { this.src.disconnect(); } catch (_) {} this.src = null; }
+    if (this.gain) { try { this.gain.disconnect(); } catch (_) {} this.gain = null; }
+    if (this.stream) { this.stream.getTracks().forEach((t) => t.stop()); this.stream = null; }
+    if (this.ctx) { try { await this.ctx.close(); } catch (_) {} this.ctx = null; }
+    if (this.onLevel) this.onLevel(0);
+  }
+}
+
+// =========================================================================
+// Web MIDI + SysEx Driver (matches tools/fm1_stress_test.py)
+// =========================================================================
+class WebCrescentDriver {
+  constructor() {
+    this.access = null;
+    this.input = null;
+    this.output = null;
+    this.ch = 0;
+    this.btn = 0;
+    this.sxSeq = 1;
+    this.buildHex = null;
+    this.perfResetReady = false;
+    this.sxQueue = [];
+    this.aborted = false;
+  }
+  async requestAccess() {
+    if (!navigator.requestMIDIAccess) throw new Error("Web MIDI is not supported in this browser. Use Chrome or Edge (desktop or Android).");
+    this.access = await navigator.requestMIDIAccess({ sysex: true });
+    return this.listPairs();
+  }
+  listPairs() {
+    const ins = [...this.access.inputs.values()];
+    const outs = [...this.access.outputs.values()];
+    const pairs = [];
+    for (const o of outs) {
+      const m = ins.find((i) => i.name === o.name) || ins.find((i) => /crescent|fm-?1/i.test(i.name || "")) || ins[0] || null;
+      pairs.push({ id: o.id, name: o.name || o.id, input: m, output: o });
+    }
+    return pairs;
+  }
+  attach(pair) {
+    if (this.input) this.input.onmidimessage = null;
+    this.input = pair ? pair.input : null;
+    this.output = pair ? pair.output : null;
+    this.sxQueue = [];
+    if (this.input) {
+      this.input.onmidimessage = (ev) => {
+        const d = ev.data;
+        if (d && d.length >= 4 && d[0] === 0xF0) this.sxQueue.push(new Uint8Array(d));
+      };
+    }
+  }
+  send(bytes) { if (this.output) this.output.send(bytes); }
+  cc(num, val) { this.send([0xB0 | (this.ch & 0x0F), num & 0x7F, Math.max(0, Math.min(127, val | 0))]); }
+  pc(prog) { this.send([0xC0 | (this.ch & 0x0F), Math.max(0, Math.min(127, prog | 0))]); }
+  noteOn(n, vel = 105) { this.send([0x90 | (this.ch & 0x0F), n & 0x7F, vel & 0x7F]); }
+  noteOff(n) { this.send([0x80 | (this.ch & 0x0F), n & 0x7F, 0]); }
+  async panic() { this.cc(CC.ALL_SOUND_OFF, 0); await sleep(60); }
+  async tapBtn(name) {
+    const bit = 1 << BTN.indexOf(name.toUpperCase());
+    this.btn |= bit;
+    this.send([0xF0, 0x7D, 0x4C, 0x43, 1, this.btn & 0x7F, (this.btn >> 7) & 0x7F, 0xF7]);
+    await sleep(60);
+    this.btn &= ~bit;
+    this.send([0xF0, 0x7D, 0x4C, 0x43, 1, this.btn & 0x7F, (this.btn >> 7) & 0x7F, 0xF7]);
+    await sleep(30);
+  }
+  async turnEnc(name, clicks) {
+    const idx = ENC.indexOf(name.toUpperCase());
+    let n = clicks | 0;
+    while (n !== 0) {
+      const step = Math.max(-63, Math.min(63, n));
+      this.send([0xF0, 0x7D, 0x4C, 0x43, 3, idx, 64 + step, 0xF7]);
+      n -= step;
+    }
+    await sleep(40);
+  }
+  async queryCrescentSx(cmd, body = [], timeoutMs = 800) {
+    const seq = this.sxSeq & 0x7F;
+    this.sxSeq = (this.sxSeq + 1) & 0x7F;
+    this.sxQueue = [];
+    this.send([0xF0, 0x7D, 0x43, 0x52, cmd & 0x7F, seq, ...pack7(body), 0xF7]);
+    const want = (cmd | 0x40) & 0x7F;
+    const t0 = performance.now();
+    while (performance.now() - t0 < timeoutMs) {
+      while (this.sxQueue.length) {
+        const d = this.sxQueue.shift();
+        if (d.length >= 7 && d[1] === 0x7D && d[2] === 0x43 && d[3] === 0x52 && d[4] === want && d[5] === seq) {
+          return unpack7(d.subarray(6, d.length - 1));
+        }
+      }
+      await sleep(8);
+    }
+    return null;
+  }
+  async queryAsciiSx(h1, h2, timeoutMs = 900, untilFn = null) {
+    this.sxQueue = [];
+    this.send([0xF0, 0x7D, h1, h2, 0xF7]);
+    const dec = new TextDecoder("latin1");
+    const got = [];
+    const t0 = performance.now();
+    while (performance.now() - t0 < timeoutMs) {
+      while (this.sxQueue.length) {
+        const d = this.sxQueue.shift();
+        if (d.length >= 5 && d[1] === 0x7D && d[2] === h1 && d[3] === h2) {
+          const s = dec.decode(d.subarray(4, d.length - 1)).trim();
+          got.push(s);
+          if (untilFn && untilFn(s)) return got;
+        }
+      }
+      await sleep(10);
+    }
+    return got;
+  }
+  async readPerfTelemetry() {
+    const rep = await this.queryCrescentSx(0x0B);
+    if (rep && rep.length >= 17) {
+      this.buildHex = u32le(rep, 12).toString(16).toUpperCase().padStart(8, "0");
+      const out = { build: this.buildHex, peak_cpu_pct: rep[16] };
+      if (rep.length >= 21) {
+        out.c1_cpu_pct = rep[17];
+        out.c2_cpu_pct = rep[18];
+        out.xruns = rep[19] | (rep[20] << 8);
+      }
+      return out;
+    }
+    return {};
+  }
+  async initPerfMonitor() {
+    const rep = await this.queryCrescentSx(0x0A);
+    await this.queryCrescentSx(0x0B);
+    if (!rep || rep.length < 8) return false;
+    this.buildHex = u32le(rep, 1).toString(16).toUpperCase().padStart(8, "0");
+    const gloItem = rep[7];
+    await this.tapBtn("GLO");
+    if (gloItem !== GLO_PERF_INDEX) await this.turnEnc("PRESET", GLO_PERF_INDEX - gloItem);
+    const rep2 = await this.queryCrescentSx(0x0A);
+    await this.queryCrescentSx(0x0B);
+    this.perfResetReady = !!(rep2 && rep2.length >= 8 && rep2[7] === GLO_PERF_INDEX);
+    return this.perfResetReady;
+  }
+  async resetPeakCpu(activeScreen = "GLO") {
+    if (this.perfResetReady) {
+      await this.tapBtn("GLO");
+      await this.turnEnc("SELECT", 1);
+      if (activeScreen && activeScreen !== "GLO") await this.tapBtn(activeScreen);
+    } else if (activeScreen) {
+      await this.tapBtn(activeScreen);
+    }
+  }
+  async readLgTiming() {
+    const lines = await this.queryAsciiSx(0x4C, 0x47, 700, (s) => s === "end");
+    const out = {};
+    for (const ln of lines) {
+      let m = ln.match(/^gap\s+([0-9A-Fa-f]+)\s+late\s+([0-9A-Fa-f]+)\s+tick\s+([0-9A-Fa-f]+)/);
+      if (m) {
+        out.t5_gap_max_us = parseInt(m[1], 16);
+        out.t5_late = parseInt(m[2], 16);
+        out.t5_tick_max_us = parseInt(m[3], 16);
+      }
+      m = ln.match(/^lock\s+([0-9A-Fa-f]+)\s+from\s+([0-9A-Fa-f]+)/);
+      if (m) {
+        out.lock_max_us = parseInt(m[1], 16);
+        out.lock_from = "0x" + parseInt(m[2], 16).toString(16).toUpperCase().padStart(8, "0");
+      }
+    }
+    return out;
+  }
+  async readCrashCount() {
+    const lines = await this.queryAsciiSx(0x4C, 0x48, 1200, (s) => s.startsWith("end "));
+    let count = 0;
+    for (const ln of lines) {
+      const m = ln.match(/^end\s+(\d+)/);
+      if (m) return parseInt(m[1], 10);
+      if (ln.startsWith("crash ")) count++;
+    }
+    return count;
+  }
+  async resetBaselinePatch() {
+    await this.panic();
+    this.cc(CC.SEQ_MODE, 0);
+    this.cc(CC.ARP_MODE, 0);
+    this.cc(CC.VOICE_MODE, 0);
+    this.cc(CC.TEMPO, 40);
+    this.cc(CC.HOLD, 0);
+    this.cc(CC.LEGATO, 0);
+    this.cc(CC.PORTA, 0);
+    this.cc(CC.ENV_MODE, 0);
+    this.cc(CC.FX_ROUTE, 0);
+    this.cc(CC.FLT_TYPE, 0);
+    this.cc(CC.FLT_CUTOFF, 127);
+    this.cc(CC.FLT_RESO, 0);
+    this.cc(CC.FLT_DRIVE, 0);
+    this.cc(CC.FLT_ENV, 64); // bipolar center = 0%
+    this.cc(CC.FLT_KEY, 0);
+    this.cc(CC.ENV_A, 10);
+    this.cc(CC.ENV_D, 70);
+    this.cc(CC.ENV_S, 100);
+    this.cc(CC.ENV_R, 50);
+    this.cc(CC.ENV_SHAPE, 64);
+    this.cc(CC.LFO_SHAPE, 0);
+    this.cc(CC.LFO_DEST, 0);
+    this.cc(CC.LFO_DEPTH, 0);
+    this.cc(CC.FX_ALGO, 8);
+    this.cc(CC.FX_MIX, 0);
+    this.cc(CC.FX_FREEZE, 0);
+    this.cc(CC.FX2_ALGO, 8);
+    this.cc(CC.FX2_FREEZE, 0);
+    this.cc(CC.REV_MIX, 0);
+    this.cc(CC.OSC_K1, 64);
+    this.cc(CC.OSC_K2, 64);
+    this.cc(CC.OSC_K3, 48);
+    this.cc(CC.OSC_K4, 48);
+    await sleep(60);
+  }
+  async playChordSweep(notes, durS, modCcs = [], restrikeS = 0) {
+    for (const n of notes) this.noteOn(n, 105);
+    const steps = Math.max(1, Math.floor(durS * 20));
+    const t0 = performance.now();
+    let lastStrike = t0;
+    for (let i = 0; i < steps; i++) {
+      if (this.aborted) break;
+      const now = performance.now();
+      if (restrikeS > 0 && (now - lastStrike) >= restrikeS * 1000) {
+        for (const n of notes) this.noteOff(n);
+        await sleep(20);
+        for (const n of notes) this.noteOn(n, 105);
+        lastStrike = performance.now();
+      }
+      const phase = i / Math.max(1, steps - 1);
+      const tri = 1 - Math.abs(2 * phase - 1);
+      for (let idx = 0; idx < modCcs.length; idx++) {
+        const v = Math.round((0.15 + 0.75 * (idx % 2 === 0 ? tri : 1 - tri)) * 127);
+        this.cc(modCcs[idx], v);
+      }
+      const waitMs = t0 + (i + 1) * (durS * 1000 / steps) - performance.now();
+      if (waitMs > 0) await sleep(waitMs);
+    }
+    for (const n of notes) this.noteOff(n);
+    await sleep(180);
+  }
+}
+
+// =========================================================================
+// Scenarios (exact parity with tools/fm1_stress_test.py)
+// =========================================================================
+function setFx1(d, algo, mix = 95, k = [64, 76, 88, 72], ap = null, frz = 0) {
+  d.cc(CC.FX_ALGO, algo); d.cc(CC.FX_MIX, mix);
+  d.cc(CC.FX_K1, k[0]); d.cc(CC.FX_K2, k[1]); d.cc(CC.FX_K3, k[2]); d.cc(CC.FX_K4, k[3]);
+  if (ap !== null) d.cc(CC.FX_ALGO_PARAM, ap);
+  d.cc(CC.FX_FREEZE, frz ? 127 : 0);
+}
+function setFx2(d, algo, mix = 85, k = [96, 56, 64, 100], ap = null, frz = 0) {
+  d.cc(CC.FX2_ALGO, algo); d.cc(CC.REV_MIX, mix);
+  d.cc(CC.REV_DECAY, k[0]); d.cc(CC.REV_LO, k[1]); d.cc(CC.REV_HI, k[2]); d.cc(CC.REV_WIDTH, k[3]);
+  if (ap !== null) d.cc(CC.FX2_ALGO_PARAM, ap);
+  d.cc(CC.FX2_FREEZE, frz ? 127 : 0);
+}
+function setLfo(d, shape = 0, dest = DEST.CUTOFF, k1 = 95, k2 = 0, k3 = 64, depth = 85) {
+  d.cc(CC.LFO_SHAPE, shape); d.cc(CC.LFO_DEST, dest);
+  d.cc(CC.LFO_K1, k1); d.cc(CC.LFO_K2, k2); d.cc(CC.LFO_K3, k3); d.cc(CC.LFO_DEPTH, depth);
+}
+function setDrone(d, dest = DEST.OSCK1, div = 0, dv = 40, bias = 64, depth = 85, len = 16) {
+  d.cc(CC.ARP_MODE, 5); d.cc(CC.ARP_K3, dest); d.cc(CC.ARP_K1, div);
+  d.cc(CC.ARP_K2, dv); d.cc(CC.DRONE_BIAS, bias); d.cc(CC.ARP_K4, depth); d.cc(CC.ARP_SEL, len);
+}
+
+function buildScenarios(suite) {
+  const chord4 = [60, 64, 67, 71];
+  const chord4Low = [48, 55, 60, 64];
+  const list = [];
+
+  if (suite === "all" || suite === "osc") {
+    for (const [idx, nm] of OSC_LIST) {
+      list.push({
+        name: `osc_${String(idx).padStart(2, "0")}_${nm}`,
+        screen: "SEL",
+        setup: async (d) => {
+          await d.resetBaselinePatch();
+          d.pc(idx); await sleep(80);
+          if (idx === 25) { d.cc(CC.SAMPLER_INST, 1); await sleep(60); }
+          else if (idx === 27) d.cc(CC.OSC_K4, 115);
+          else if (idx === 29 || idx === 30) { d.cc(CC.OSC_K1, 88); d.cc(CC.OSC_K2, 92); d.cc(CC.OSC_K3, 72); d.cc(CC.OSC_K4, 70); }
+        },
+        play: async (d) => d.playChordSweep(chord4, 1.6, [CC.OSC_K1, CC.OSC_K2, CC.OSC_K3, CC.OSC_K4], [7, 12, 13, 14, 25].includes(idx) ? 0.55 : 0),
+      });
+    }
+  }
+  if (suite === "all" || suite === "fx") {
+    for (const [idx, nm] of FX_LIST) {
+      list.push({
+        name: `fx_${String(idx).padStart(2, "0")}_${nm}`,
+        screen: "FX",
+        setup: async (d) => {
+          await d.resetBaselinePatch();
+          d.pc(6); await sleep(80);
+          const ap = idx === 11 ? 1 : (idx === 14 ? 4 : (idx === 0 ? 4 : (idx === 10 ? 1 : 76)));
+          setFx1(d, idx, 95, [72, 78, 86, 70], ap);
+          setFx2(d, 7, 50, [85, 50, 56, 96]);
+          await sleep(50);
+        },
+        play: async (d) => d.playChordSweep(chord4, 2.2, [CC.FX_K1, CC.FX_K2, CC.FX_K3, CC.FX_K4]),
+      });
+    }
+  }
+  if (suite === "all" || suite === "heavy") {
+    const holdArp = async (d) => {
+      for (const n of chord4) d.noteOn(n, 105);
+      for (let t = 0; t < 32 && !d.aborted; t++) await sleep(100);
+      for (const n of chord4) d.noteOff(n);
+      await sleep(200);
+    };
+    const holdCosteria = async (d) => {
+      for (const n of chord4) { d.noteOn(n, 105); await sleep(120); if (d.aborted) break; }
+      for (let t = 0; t < 30 && !d.aborted; t++) await sleep(100);
+      for (const n of chord4) d.noteOff(n);
+      await sleep(180);
+    };
+    list.push(
+      {
+        name: "heavy_01_modal_raintree_ringy_sympath_rev", screen: "ARP",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(7); await sleep(80);
+          d.cc(CC.FLT_TYPE, 1); d.cc(CC.FLT_CUTOFF, 92); d.cc(CC.FLT_RESO, 68); d.cc(CC.FLT_DRIVE, 55); d.cc(CC.FLT_ENV, 96);
+          setLfo(d, 0, DEST.CUTOFF, 90, 0, 64, 80);
+          d.cc(CC.ARP_MODE, 3); d.cc(CC.ARP_SEL, 4); await sleep(100);
+          d.cc(CC.ARP_K1, 118); d.cc(CC.ARP_K2, 64); d.cc(CC.ARP_K3, 105); d.cc(CC.ARP_K4, 75);
+          setFx1(d, 11, 95, [76, 80, 88, 70], 1); setFx2(d, 7, 85, [100, 52, 60, 108]); await sleep(50);
+        }, play: holdArp,
+      },
+      {
+        name: "heavy_02_sixop1_lp24_lfo_drone_spectral_rev", screen: "SEL",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(21); await sleep(80);
+          d.cc(CC.FLT_TYPE, 1); d.cc(CC.FLT_CUTOFF, 88); d.cc(CC.FLT_RESO, 72); d.cc(CC.FLT_DRIVE, 60); d.cc(CC.FLT_ENV, 100); d.cc(CC.FLT_KEY, 64);
+          setLfo(d, 0, DEST.CUTOFF, 95, 0, 64, 90); setDrone(d, DEST.OSCK1, 0, 40, 64, 85);
+          setFx1(d, 4, 100, [64, 80, 96, 80], 76); setFx2(d, 7, 90, [102, 56, 62, 112]); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.8, [CC.OSC_K1, CC.FLT_CUTOFF, CC.FX_K1, CC.REV_DECAY]),
+      },
+      {
+        name: "heavy_03_swarm_comb_gate_granular_rev", screen: "EDIT",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(6); await sleep(80);
+          d.cc(CC.ENV_MODE, 1); d.cc(CC.ENV_A, 12); d.cc(CC.ENV_D, 85); d.cc(CC.ENV_S, 60); d.cc(CC.ENV_R, 100);
+          d.cc(CC.FLT_TYPE, 5); d.cc(CC.FLT_CUTOFF, 80); d.cc(CC.FLT_RESO, 12); d.cc(CC.FLT_DRIVE, 65); d.cc(CC.FLT_ENV, 105);
+          setLfo(d, 3, DEST.CUTOFF, 0, 40, 64, 85); setDrone(d, DEST.FLT_RESO, 0, 40, 64, 75);
+          setFx1(d, 1, 100, [64, 84, 96, 82], 76); setFx2(d, 7, 90, [100, 52, 60, 110]); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.6, [CC.OSC_K2, CC.FLT_CUTOFF, CC.FX_K1, CC.FX_K3], 0.65),
+      },
+      {
+        name: "heavy_04_chord_lp24_stretch_sap_burl", screen: "FX",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(9); await sleep(80);
+          d.cc(CC.FLT_TYPE, 1); d.cc(CC.FLT_CUTOFF, 90); d.cc(CC.FLT_RESO, 65); d.cc(CC.FLT_DRIVE, 50);
+          setLfo(d, 0, DEST.OSCK2, 88, 0, 64, 85);
+          setFx1(d, 2, 100, [64, 82, 92, 78], 76); setFx2(d, 14, 90, [84, 92, 86, 78], 4); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.6, [CC.OSC_K1, CC.FX_K1, CC.REV_DECAY, CC.REV_WIDTH]),
+      },
+      {
+        name: "heavy_05_string_3v_beady_tapedelay", screen: "HOME",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(5); await sleep(80);
+          d.cc(CC.FLT_TYPE, 1); d.cc(CC.FLT_CUTOFF, 94); d.cc(CC.FLT_RESO, 60); d.cc(CC.FLT_DRIVE, 50);
+          setLfo(d, 0, DEST.CUTOFF, 85, 0, 64, 80);
+          setFx1(d, 5, 95, [56, 78, 92, 82], 76); setFx2(d, 9, 85, [64, 95, 88, 72], 90); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.6, [CC.OSC_K1, CC.FX_K2, CC.REV_DECAY], 0.6),
+      },
+      {
+        name: "heavy_06_sampler_4v_spectral_rev", screen: "SEL",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(24); await sleep(80);
+          d.cc(CC.FLT_TYPE, 1); d.cc(CC.FLT_CUTOFF, 90); d.cc(CC.FLT_RESO, 65); d.cc(CC.FLT_DRIVE, 55);
+          setLfo(d, 0, DEST.CUTOFF, 92, 0, 64, 85);
+          setFx1(d, 4, 95, [64, 82, 96, 80], 76); setFx2(d, 7, 90, [100, 54, 62, 110]); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.6, [CC.FLT_CUTOFF, CC.FX_K1, CC.FX_K2]),
+      },
+      {
+        name: "heavy_07_ringy_sympath_osc_spectral_rev", screen: "SEL",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(25); await sleep(80); d.cc(CC.SAMPLER_INST, 1); await sleep(60);
+          d.cc(CC.OSC_K1, 74); d.cc(CC.OSC_K2, 82); d.cc(CC.OSC_K3, 24); d.cc(CC.OSC_K4, 64);
+          d.cc(CC.FLT_TYPE, 1); d.cc(CC.FLT_CUTOFF, 96); d.cc(CC.FLT_RESO, 60);
+          setLfo(d, 0, DEST.OSCK1, 84, 0, 64, 75);
+          setFx1(d, 4, 95, [64, 80, 94, 78], 76); setFx2(d, 7, 88, [100, 52, 60, 110]); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.8, [CC.OSC_K1, CC.OSC_K2, CC.FX_K1], 0.65),
+      },
+      {
+        name: "heavy_08_ringy_string_osc_ringy_fx_rev", screen: "FX",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(25); await sleep(80); d.cc(CC.SAMPLER_INST, 2); await sleep(60);
+          d.cc(CC.OSC_K1, 70); d.cc(CC.OSC_K2, 80); d.cc(CC.OSC_K3, 25);
+          setDrone(d, DEST.FXK1, 0, 40, 64, 80);
+          setFx1(d, 11, 95, [76, 82, 88, 72], 1); setFx2(d, 7, 85, [98, 52, 60, 108]); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.8, [CC.OSC_K2, CC.FX_K2, CC.FX_K3], 0.6),
+      },
+      {
+        name: "heavy_09_rains_maxflow_sap_burl_rev", screen: "SEL",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(27); await sleep(80);
+          d.cc(CC.OSC_K1, 88); d.cc(CC.OSC_K2, 84); d.cc(CC.OSC_K3, 90); d.cc(CC.OSC_K4, 127);
+          setLfo(d, 0, DEST.OSCK1, 80, 0, 64, 75);
+          setFx1(d, 14, 90, [82, 92, 84, 76], 4); setFx2(d, 7, 85, [96, 52, 60, 106]); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 3.0, [CC.OSC_K1, CC.OSC_K2, CC.FX_K1]),
+      },
+      {
+        name: "heavy_10_rains_maxflow_raintree_dryads_rev", screen: "SEL",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(27); await sleep(80);
+          d.cc(CC.OSC_K1, 78); d.cc(CC.OSC_K2, 76); d.cc(CC.OSC_K3, 85); d.cc(CC.OSC_K4, 124);
+          d.cc(CC.ARP_MODE, 3); d.cc(CC.ARP_SEL, 4); await sleep(100);
+          d.cc(CC.ARP_K1, 118); d.cc(CC.ARP_K3, 100);
+          setFx1(d, 12, 88, [82, 88, 72, 70], 64); setFx2(d, 7, 85, [96, 52, 60, 106]); await sleep(50);
+        }, play: holdArp,
+      },
+      {
+        name: "heavy_11_riftia_4v_lfo_drone_spectral_rev", screen: "SEL",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(26); await sleep(80);
+          d.cc(CC.OSC_K1, 72); d.cc(CC.OSC_K2, 88); d.cc(CC.OSC_K3, 76); d.cc(CC.OSC_K4, 96);
+          d.cc(CC.FLT_TYPE, 1); d.cc(CC.FLT_CUTOFF, 92); d.cc(CC.FLT_RESO, 68); d.cc(CC.FLT_DRIVE, 60);
+          setLfo(d, 0, DEST.OSCK3, 90, 0, 64, 80); setDrone(d, DEST.CUTOFF, 0, 40, 64, 75);
+          setFx1(d, 4, 95, [64, 80, 96, 80], 76); setFx2(d, 7, 88, [100, 54, 62, 110]); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.8, [CC.OSC_K1, CC.OSC_K2, CC.OSC_K4, CC.FLT_CUTOFF]),
+      },
+      {
+        name: "heavy_12_riftia_4v_parallel_ringy_sap_slice", screen: "FX",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(26); await sleep(80);
+          d.cc(CC.OSC_K1, 68); d.cc(CC.OSC_K2, 92); d.cc(CC.OSC_K4, 88);
+          d.cc(CC.FX_ROUTE, 1);
+          setFx1(d, 11, 95, [76, 82, 88, 72], 1); setFx2(d, 14, 95, [86, 94, 82, 74], 3); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.8, [CC.OSC_K2, CC.FX_K1, CC.REV_DECAY]),
+      },
+      {
+        name: "heavy_13_dryads_osc_dryads_fx_rev", screen: "SEL",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(29); await sleep(80);
+          d.cc(CC.OSC_K1, 96); d.cc(CC.OSC_K2, 102); d.cc(CC.OSC_K3, 74); d.cc(CC.OSC_K4, 72);
+          setLfo(d, 0, DEST.OSCK1, 86, 0, 64, 60);
+          setFx1(d, 12, 90, [86, 94, 74, 72], 80); setFx2(d, 7, 85, [98, 52, 60, 108]); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4Low, 3.0, [CC.OSC_K1, CC.OSC_K2, CC.FX_K1, CC.FX_K2]),
+      },
+      {
+        name: "heavy_14_tryads_osc_tryads_fx_rev", screen: "SEL",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(30); await sleep(80);
+          d.cc(CC.OSC_K1, 96); d.cc(CC.OSC_K2, 102); d.cc(CC.OSC_K3, 76); d.cc(CC.OSC_K4, 72);
+          setLfo(d, 0, DEST.OSCK2, 88, 0, 64, 65);
+          setFx1(d, 13, 90, [86, 94, 76, 72], 96); setFx2(d, 7, 85, [98, 52, 60, 108]); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4Low, 3.0, [CC.OSC_K1, CC.OSC_K2, CC.FX_K1, CC.FX_K2]),
+      },
+      {
+        name: "heavy_15_tryads_osc_lfo_drone_spectral_rev", screen: "SEL",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(30); await sleep(80);
+          d.cc(CC.OSC_K1, 92); d.cc(CC.OSC_K2, 96);
+          d.cc(CC.FLT_TYPE, 1); d.cc(CC.FLT_CUTOFF, 92); d.cc(CC.FLT_RESO, 68); d.cc(CC.FLT_DRIVE, 55);
+          setLfo(d, 0, DEST.OSCK1, 90, 0, 64, 70); setDrone(d, DEST.CUTOFF, 0, 40, 64, 75);
+          setFx1(d, 4, 95, [64, 80, 96, 80], 76); setFx2(d, 7, 88, [100, 52, 60, 110]); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4Low, 2.8, [CC.OSC_K1, CC.FLT_CUTOFF, CC.FX_K1]),
+      },
+      {
+        name: "heavy_16_costeria_4poly_sixop1_spectral_rev", screen: "SEQ",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(21); await sleep(80);
+          d.cc(CC.SEQ_MODE, 3); d.cc(CC.ARP_K1, 118); d.cc(CC.ARP_K2, 118);
+          d.cc(CC.ARP_K3, DEST.OSCK1); d.cc(CC.ARP_SEL, DEST.CUTOFF); d.cc(CC.ARP_K4, 100); d.cc(CC.DRONE_BIAS, 24);
+          setLfo(d, 0, DEST.OSCK2, 90, 0, 64, 80);
+          setFx1(d, 4, 95, [64, 80, 96, 80], 76); setFx2(d, 7, 88, [100, 52, 60, 110]); await sleep(60);
+        }, play: holdCosteria,
+      },
+      {
+        name: "heavy_17_costeria_4poly_tryads_sap_burl_rev", screen: "SEQ",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(30); await sleep(80);
+          d.cc(CC.OSC_K1, 90); d.cc(CC.OSC_K2, 95);
+          d.cc(CC.SEQ_MODE, 3); d.cc(CC.ARP_K1, 116); d.cc(CC.ARP_K2, 115);
+          d.cc(CC.ARP_K3, DEST.OSCK1); d.cc(CC.ARP_SEL, DEST.OSCK2); d.cc(CC.ARP_K4, 95); d.cc(CC.DRONE_BIAS, 20);
+          setFx1(d, 14, 92, [86, 94, 86, 78], 4); setFx2(d, 7, 88, [98, 52, 60, 108]); await sleep(60);
+        }, play: holdCosteria,
+      },
+      {
+        name: "heavy_18_costeria_4poly_rains_ringy_sympath_rev", screen: "SEQ",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(27); await sleep(80);
+          d.cc(CC.OSC_K1, 82); d.cc(CC.OSC_K2, 78); d.cc(CC.OSC_K3, 85); d.cc(CC.OSC_K4, 120);
+          d.cc(CC.SEQ_MODE, 3); d.cc(CC.ARP_K1, 114); d.cc(CC.ARP_K2, 116);
+          d.cc(CC.ARP_K3, DEST.OSCK1); d.cc(CC.ARP_SEL, DEST.FXK1); d.cc(CC.ARP_K4, 96);
+          setFx1(d, 11, 92, [76, 82, 88, 72], 1); setFx2(d, 7, 88, [98, 52, 60, 108]); await sleep(60);
+        }, play: holdCosteria,
+      },
+      {
+        name: "heavy_19_marbly64_lfo_swarm_spectral_rev", screen: "ARP",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(6); await sleep(80);
+          d.cc(CC.TEMPO, 70); d.cc(CC.ARP_MODE, 4);
+          d.cc(CC.ARP_K1, 115); d.cc(CC.ARP_K2, 48); d.cc(CC.ARP_K3, 64); d.cc(CC.ARP_K4, 100); d.cc(CC.ARP_SEL, 64);
+          setLfo(d, 3, DEST.CUTOFF, 0, 40, 64, 85);
+          setFx1(d, 4, 95, [64, 82, 96, 80], 76); setFx2(d, 7, 88, [100, 52, 60, 110]); await sleep(50);
+        }, play: holdArp,
+      },
+      {
+        name: "heavy_20_turing64_riftia_tryads_fx_tapedelay", screen: "ARP",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(26); await sleep(80);
+          d.cc(CC.TEMPO, 75); d.cc(CC.ARP_MODE, 2);
+          d.cc(CC.ARP_K1, 64); d.cc(CC.ARP_K2, 96); d.cc(CC.ARP_K3, 80); d.cc(CC.ARP_K4, 4); d.cc(CC.ARP_SEL, 64);
+          setFx1(d, 13, 90, [84, 92, 76, 72], 64); setFx2(d, 9, 85, [62, 95, 88, 72], 85); await sleep(50);
+        }, play: holdArp,
+      },
+      {
+        name: "heavy_21_drone_lfo_modal_sap_cone_rev", screen: "LFO",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(7); await sleep(80);
+          d.cc(CC.FLT_TYPE, 1); d.cc(CC.FLT_CUTOFF, 90); d.cc(CC.FLT_RESO, 68); d.cc(CC.FLT_DRIVE, 55);
+          setLfo(d, 0, DEST.CUTOFF, 105, 0, 64, 90); setDrone(d, DEST.OSCK2, 0, 40, 64, 90, 64);
+          setFx1(d, 14, 95, [88, 94, 86, 76], 2); setFx2(d, 7, 88, [100, 52, 60, 110]); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.8, [CC.OSC_K1, CC.FX_K1, CC.FX_K2], 0.6),
+      },
+      {
+        name: "heavy_22_dualfx_parallel_tryads_spectral", screen: "FX",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(6); await sleep(80);
+          d.cc(CC.FX_ROUTE, 1);
+          setFx1(d, 13, 95, [90, 96, 78, 72], 88, 1); setFx2(d, 4, 95, [64, 82, 96, 80], 76, 0); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.8, [CC.OSC_K1, CC.FX_K1, CC.REV_DECAY]),
+      },
+      {
+        name: "heavy_23_dualfx_sixop2_ringy_granular", screen: "HOME",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(22); await sleep(80);
+          setFx1(d, 11, 92, [76, 84, 88, 74], 0); setFx2(d, 1, 95, [64, 84, 96, 82], 76); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.8, [CC.OSC_K1, CC.FX_K1, CC.REV_DECAY]),
+      },
+      {
+        name: "heavy_24_dualfx_additive_comb_gate_sap_shred", screen: "FX",
+        setup: async (d) => {
+          await d.resetBaselinePatch(); d.pc(8); await sleep(80);
+          d.cc(CC.ENV_MODE, 1); d.cc(CC.ENV_R, 96);
+          d.cc(CC.FLT_TYPE, 5); d.cc(CC.FLT_CUTOFF, 84); d.cc(CC.FLT_RESO, 110); d.cc(CC.FLT_DRIVE, 75);
+          setLfo(d, 0, DEST.CUTOFF, 100, 0, 64, 85);
+          setFx1(d, 14, 95, [86, 94, 88, 78], 1); setFx2(d, 0, 90, [100, 72, 64, 74], 4); await sleep(50);
+        }, play: (d) => d.playChordSweep(chord4, 2.6, [CC.OSC_K1, CC.FLT_CUTOFF, CC.FX_K1], 0.6),
+      },
+    );
+  }
+  return list;
+}
+
+// =========================================================================
+// App State & UI
+// =========================================================================
+const drv = new WebCrescentDriver();
+let midiPairs = [];
+let audioUnlocked = false;
+let running = false;
+let currentScenarios = [];
+const results = new Map(); // name -> { ...telemetry, audio, wav }
+let crashesBefore = null, crashesAfter = null;
+let activeAudioUrl = null;
+let wakeLock = null;
+
+function showError(msg) {
+  const b = $("errBox");
+  if (!msg) { b.style.display = "none"; b.textContent = ""; return; }
+  b.textContent = msg;
+  b.style.display = "";
+}
+function setStatus(msg) { $("statusMsg").textContent = msg; }
+function setConn(text, cls) {
+  const p = $("connPill");
+  p.className = "pill" + (cls ? " " + cls : "");
+  $("connText").textContent = text;
+}
+function updateMeter(pk) {
+  const db = pk > 1e-6 ? 20 * Math.log10(pk) : -96;
+  const pct = Math.max(0, Math.min(100, (db + 60) * (100 / 60)));
+  $("meterFill").style.width = pct.toFixed(1) + "%";
+  $("meterLbl").textContent = pk > 1e-5 ? `${db.toFixed(0)} dB` : "-- dB";
+}
+
+function rowWarnings(r) {
+  const w = [...((r.audio && r.audio.warnings) || [])];
+  if ((r.audio_late || 0) > 0) w.unshift(`AUDIO-LATE(${r.audio_late})`);
+  if (r.peak_cpu_pct != null && r.peak_cpu_pct >= 95) w.unshift(`HIGH-CPU(${r.peak_cpu_pct}%)`);
+  else if (r.peak_cpu_pct != null && r.peak_cpu_pct >= 85) w.unshift(`cpu(${r.peak_cpu_pct}%)`);
+  if ((r.t5_late || 0) > 0) w.push(`t5_late(${r.t5_late})`);
+  return w;
+}
+
+function renderTable() {
+  const tb = $("tbody");
+  tb.innerHTML = "";
+  currentScenarios.forEach((sc, idx) => {
+    const r = results.get(sc.name);
+    const tr = document.createElement("tr");
+    tr.id = "row-" + sc.name;
+    const warns = r ? rowWarnings(r) : [];
+    if (r) {
+      if ((r.peak_cpu_pct || 0) >= 95 || (r.audio_late || 0) > 0 || (r.audio && (r.audio.dropouts > 0 || r.audio.clicks > 3 || r.audio.crackles > 12))) tr.className = "bad";
+      else if (warns.length) tr.className = "warn-row";
+    }
+    const cpu = r && r.peak_cpu_pct != null ? `${r.peak_cpu_pct}%` : "--";
+    const c12 = (r && r.c1_cpu_pct != null && r.c2_cpu_pct != null) ? `${r.c1_cpu_pct}/${r.c2_cpu_pct}` : "--";
+    const late = r && r.audio_late != null ? String(r.audio_late) : "--";
+    const t5 = r && r.t5_late != null ? String(r.t5_late) : "--";
+    const gap = r && r.t5_gap_max_us != null ? String(r.t5_gap_max_us) : "--";
+    const aud = r && r.audio;
+    const rms = aud && aud.rms_db != null ? aud.rms_db.toFixed(1) : "--";
+    const pk = aud && aud.peak_db != null ? aud.peak_db.toFixed(1) : "--";
+    const dr = aud ? aud.dropouts : "--";
+    const ck = aud ? aud.clicks : "--";
+    const cr = aud ? aud.crackles : "--";
+    let statusHtml = '<span style="color:var(--dim);">pending</span>';
+    if (r) {
+      statusHtml = warns.length
+        ? warns.map((w) => `<span class="badge ${/HIGH-CPU|AUDIO-LATE|dropout|click|crackle|clip|silent|t5_late/i.test(w) ? "bad" : "warn"}">${w}</span>`).join("")
+        : '<span class="badge ok">OK</span>';
+    }
+    const playDis = (r && r.wav) ? "" : "disabled";
+    const runDis = (drv.output && !running) ? "" : "disabled";
+    tr.innerHTML = `
+      <td>${idx + 1}</td>
+      <td><span class="scen-name">${sc.name}</span><span class="scen-scr">${sc.screen}</span></td>
+      <td class="num" style="font-weight:600;color:${r && r.peak_cpu_pct >= 95 ? "var(--red)" : r && r.peak_cpu_pct >= 85 ? "var(--yellow)" : "var(--text)"}">${cpu}</td>
+      <td class="num">${c12}</td>
+      <td class="num" style="color:${r && (r.audio_late || 0) > 0 ? "var(--red)" : "var(--text)"}">${late}</td>
+      <td class="num">${t5}</td>
+      <td class="num">${gap}</td>
+      <td class="num">${rms}</td>
+      <td class="num">${pk}</td>
+      <td class="num">${dr}</td>
+      <td class="num">${ck}</td>
+      <td class="num">${cr}</td>
+      <td>${statusHtml}</td>
+      <td>
+        <button class="sm" data-run="${sc.name}" ${runDis} title="Run just this scenario">&#9654; Run</button>
+        <button class="sm" data-play="${sc.name}" ${playDis} title="Play recorded WAV">&#9834;</button>
+      </td>`;
+    tb.appendChild(tr);
+  });
+  updateSummaryStats();
+}
+
+function updateSummaryStats() {
+  let maxCpu = -1, flagged = 0, drops = 0, clks = 0, wavs = 0;
+  for (const r of results.values()) {
+    if (r.peak_cpu_pct != null && r.peak_cpu_pct > maxCpu) maxCpu = r.peak_cpu_pct;
+    const w = rowWarnings(r);
+    if (w.length) flagged++;
+    if (r.audio) { drops += r.audio.dropouts || 0; clks += r.audio.clicks || 0; }
+    if (r.wav) wavs++;
+  }
+  $("stBuild").textContent = drv.buildHex || "--";
+  const cEl = $("stCpu");
+  cEl.textContent = maxCpu >= 0 ? `${maxCpu}%` : "--";
+  cEl.className = "v " + (maxCpu >= 95 ? "bad" : maxCpu >= 85 ? "warn" : maxCpu >= 0 ? "ok" : "");
+  const fEl = $("stFlag");
+  fEl.textContent = String(flagged);
+  fEl.className = "v " + (flagged > 0 ? "bad" : results.size ? "ok" : "");
+  const gEl = $("stGlitch");
+  gEl.textContent = `${drops} / ${clks}`;
+  gEl.className = "v " + (drops > 0 || clks > 3 ? "bad" : results.size ? "ok" : "");
+  if (crashesAfter != null && crashesBefore != null) {
+    const nc = crashesAfter - crashesBefore;
+    $("stCrash").textContent = `${crashesAfter} (+${nc})`;
+    $("stCrash").className = "v " + (nc > 0 ? "bad" : "ok");
+  }
+  $("stAudio").textContent = `${wavs} clips`;
+  const hasRes = results.size > 0 && !running;
+  $("btnZip").disabled = !hasRes;
+  $("btnCopy").disabled = !hasRes;
+  $("btnJson").disabled = !hasRes;
+  if ($("btnShare").style.display !== "none") $("btnShare").disabled = !hasRes;
+}
+
+function buildReportObject() {
+  const scenarios = {}, audio = {};
+  for (const [k, v] of results.entries()) {
+    const { wav, ...rest } = v;
+    scenarios[k] = rest;
+    if (v.audio) audio[k] = v.audio;
+  }
+  return {
+    build: drv.buildHex,
+    suite: $("selSuite").value,
+    port: drv.output ? drv.output.name : "",
+    audio_device: $("chkAudio").checked ? ($("selAudio").selectedOptions[0]?.textContent || "USB Audio") : "disabled",
+    user_agent: navigator.userAgent,
+    timestamp: new Date().toISOString(),
+    new_crashes: (crashesAfter != null && crashesBefore != null) ? (crashesAfter - crashesBefore) : null,
+    total_crashes: crashesAfter,
+    scenarios,
+    audio,
+  };
+}
+
+function buildSummaryText(rep) {
+  const lines = [
+    "Crescent FM-1 Hardware Performance & USB Audio Stress Report",
+    `Build:       ${rep.build || "unknown"}`,
+    `Suite:       ${rep.suite}`,
+    `MIDI port:   ${rep.port}`,
+    `USB audio:   ${rep.audio_device}`,
+    `New crashes: ${rep.new_crashes == null ? "unknown" : rep.new_crashes}`,
+    "",
+    `${"SCENARIO".padEnd(46)} ${"CPU%".padStart(5)} ${"C1%".padStart(4)} ${"C2%".padStart(4)} ${"LATE".padStart(4)} ${"T5LT".padStart(4)} ${"GAPus".padStart(6)} ${"RMS".padStart(6)} ${"PEAK".padStart(6)} ${"DROP".padStart(4)} ${"CLK".padStart(4)} ${"CRK".padStart(4)}  WARNINGS`,
+    "-".repeat(129),
+  ];
+  const entries = [...results.entries()].sort((a, b) => {
+    const ra = a[1], rb = b[1];
+    const sa = wavRelevanceScore(a[0], ra), sb = wavRelevanceScore(b[0], rb);
+    if ((sa > 0) !== (sb > 0)) return sb > 0 ? 1 : -1;
+    if (sa !== sb) return sb - sa;
+    const ca = ra.peak_cpu_pct ?? -1, cb = rb.peak_cpu_pct ?? -1;
+    if (ca !== cb) return cb - ca;
+    return a[0].localeCompare(b[0]);
+  });
+  for (const [name, r] of entries) {
+    const aud = r.audio || {};
+    const cpu = r.peak_cpu_pct != null ? `${r.peak_cpu_pct}%` : "--";
+    const c1 = r.c1_cpu_pct != null ? `${r.c1_cpu_pct}%` : "--";
+    const c2 = r.c2_cpu_pct != null ? `${r.c2_cpu_pct}%` : "--";
+    const late = r.audio_late != null ? String(r.audio_late) : "--";
+    const t5 = String(r.t5_late ?? 0);
+    const gap = String(r.t5_gap_max_us ?? 0);
+    const rms = aud.rms_db != null ? aud.rms_db.toFixed(1) : "--";
+    const pk = aud.peak_db != null ? aud.peak_db.toFixed(1) : "--";
+    const dr = String(aud.dropouts ?? 0), ck = String(aud.clicks ?? 0), cr = String(aud.crackles ?? 0);
+    const w = rowWarnings(r);
+    lines.push(`${name.padEnd(46)} ${cpu.padStart(5)} ${c1.padStart(4)} ${c2.padStart(4)} ${late.padStart(4)} ${t5.padStart(4)} ${gap.padStart(6)} ${rms.padStart(6)} ${pk.padStart(6)} ${dr.padStart(4)} ${ck.padStart(4)} ${cr.padStart(4)}  ${w.join(", ") || "OK"}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+const PERC_DECAY = new Set(["osc_12_bass_drum", "osc_13_snare_drum", "osc_14_hi_hat"]);
+const TRANS_TIMBRE = new Set(["osc_10_noise", "osc_15_speech", "osc_16_va_vcf", "osc_18_wave_terrain", "osc_20_chiptune"]);
+
+function wavRelevanceScore(name, r) {
+  const aud = r.audio || {};
+  const cpu = r.peak_cpu_pct || 0;
+  const late = r.audio_late || 0;
+  const t5l = r.t5_late || 0;
+  const drops = aud.dropouts || 0;
+  const clicks = aud.clicks || 0;
+  const crackles = aud.crackles || 0;
+  const clips = aud.clip_samples || 0;
+  const hotSat = aud.near_clip_pct || 0;
+  const warns = aud.warnings || [];
+  let score = 0;
+  if (cpu >= 100) score += 100 + (cpu - 100) * 3;
+  if (late > 0) score += 120 + late * 15;
+  if (t5l > 0) score += 80 + t5l * 10;
+  if (drops > 0 && (cpu >= 95 || late > 0 || !PERC_DECAY.has(name))) score += 90 + drops * 25;
+  if ((clicks > 3 || crackles > 12) && (cpu >= 95 || late > 0 || !TRANS_TIMBRE.has(name))) score += Math.min(120, clicks * 1.5 + crackles * 0.8);
+  if (clips > 64) score += 60;
+  if (hotSat >= 15) score += 35 + hotSat * 0.5;
+  if (warns.some((w) => /^(near-silent|dc\(|lr-imbalance)/.test(w))) score += 70;
+  return score;
+}
+
+function buildBundleBlob() {
+  const enc = new TextEncoder();
+  const rep = buildReportObject();
+  const summary = buildSummaryText(rep);
+  const zipAll = $("chkZipAll").checked;
+  const maxBytes = zipAll ? Infinity : 18 * 1024 * 1024;
+  const files = [
+    { name: "summary.txt", data: enc.encode(summary) },
+    { name: "report.json", data: enc.encode(JSON.stringify(rep, null, 2)) },
+  ];
+  let used = files[0].data.length + files[1].data.length + 65536;
+  const cands = [...results.entries()]
+    .filter(([, r]) => r.wav)
+    .map(([name, r]) => ({ name, r, score: wavRelevanceScore(name, r) }))
+    .filter((x) => zipAll || x.score > 0)
+    .sort((a, b) => (b.score - a.score) || a.name.localeCompare(b.name));
+  for (const x of cands) {
+    if (files.length > 2 && used + x.r.wav.length > maxBytes) continue;
+    files.push({ name: `wavs/${x.name}.wav`, data: x.r.wav });
+    used += x.r.wav.length;
+  }
+  return { blob: makeZip(files), wavCount: files.length - 2 };
+}
+
+async function populateAudioDevices() {
+  const sel = $("selAudio");
+  sel.innerHTML = "";
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    sel.innerHTML = '<option value="">Unavailable (needs HTTPS)</option>';
+    sel.disabled = true;
+    return false;
+  }
+  if (!audioUnlocked) {
+    for (const c of [{ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }, { audio: true }]) {
+      try {
+        const tmp = await navigator.mediaDevices.getUserMedia(c);
+        tmp.getTracks().forEach((t) => t.stop());
+        audioUnlocked = true;
+        break;
+      } catch (e) {
+        if (e && (e.name === "NotAllowedError" || e.name === "PermissionDeniedError")) throw e;
+      }
+    }
+  }
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audioinput");
+  let pick = "";
+  devs.forEach((d, i) => {
+    const opt = document.createElement("option");
+    opt.value = d.deviceId;
+    opt.textContent = d.label || `Audio Input ${i + 1}`;
+    if (/crescent|fm-?1|usb/i.test(opt.textContent) && !pick) pick = d.deviceId;
+    if (/crescent|fm-?1/i.test(opt.textContent)) pick = d.deviceId; // prefer exact Crescent match
+    sel.appendChild(opt);
+  });
+  if (!devs.length) {
+    sel.innerHTML = '<option value="">No audio inputs found</option>';
+    sel.disabled = true;
+    return false;
+  }
+  if (pick) sel.value = pick;
+  sel.disabled = false;
+  return true;
+}
+
+async function connectAll() {
+  showError("");
+  try {
+    setStatus("Requesting Web MIDI (SysEx) and USB Audio access…");
+    // Kick off audio permission inside direct user gesture if checked
+    const wantAudio = $("chkAudio").checked;
+    let audioOk = false;
+    let audioErr = null;
+    if (wantAudio) {
+      try { audioOk = await populateAudioDevices(); } catch (e) { audioErr = e; }
+    }
+    midiPairs = await drv.requestAccess();
+    const selM = $("selMidi");
+    selM.innerHTML = "";
+    if (!midiPairs.length) {
+      selM.innerHTML = '<option value="">No MIDI devices found</option>';
+      selM.disabled = true;
+      setConn("No MIDI", "warn");
+      showError("No USB MIDI device found. Plug in your FM-1 over USB-C (on Android ensure OTG / USB MIDI is active) and tap Connect again.");
+      return;
+    }
+    let pickIdx = 0;
+    midiPairs.forEach((p, i) => {
+      const opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = p.name;
+      if (/crescent|fm-?1/i.test(p.name)) pickIdx = i;
+      selM.appendChild(opt);
+    });
+    selM.value = String(pickIdx);
+    selM.disabled = false;
+    drv.attach(midiPairs[pickIdx]);
+    drv.ch = parseInt($("selCh").value, 10) || 0;
+
+    const okPerf = await drv.initPerfMonitor();
+    const tele = drv.buildHex ? { build: drv.buildHex } : await drv.readPerfTelemetry();
+    crashesBefore = await drv.readCrashCount();
+    crashesAfter = crashesBefore;
+
+    setConn(drv.buildHex ? `${midiPairs[pickIdx].name} · ${drv.buildHex}` : midiPairs[pickIdx].name, "ok");
+    $("btnRun").disabled = false;
+    if (audioErr) {
+      showError(`MIDI connected, but USB Audio permission was blocked (${audioErr.name}). Allow Microphone permission in browser settings or uncheck "Record USB Audio".`);
+    } else if (wantAudio && !audioOk) {
+      showError("MIDI connected, but no USB audio input device was found. Uncheck 'Record USB Audio' for MIDI+CPU only, or reconnect USB-C.");
+    } else {
+      setStatus(`Ready${okPerf ? " (per-scenario Peak CPU % telemetry active)" : ""}. Tap Run Suite to start.`);
+    }
+    renderTable();
+  } catch (e) {
+    setConn("Error", "warn");
+    showError(String(e && e.message ? e.message : e));
+    setStatus("Connection failed.");
+  }
+}
+
+async function runScenarios(subset) {
+  if (!drv.output || running) return;
+  showError("");
+  running = true;
+  drv.aborted = false;
+  drv.ch = parseInt($("selCh").value, 10) || 0;
+  $("btnRun").disabled = true;
+  $("btnConnect").disabled = true;
+  $("selSuite").disabled = true;
+  $("btnStop").disabled = false;
+  updateSummaryStats();
+
+  const rec = $("chkAudio").checked ? new UsbAudioRecorder(updateMeter) : null;
+  try {
+    if ("wakeLock" in navigator) {
+      try { wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {}
+    }
+    if (rec) {
+      setStatus("Opening stereo USB audio input…");
+      await rec.open($("selAudio").value || "");
+    }
+    crashesBefore = await drv.readCrashCount();
+    await drv.readLgTiming(); // drain pre-run high-water marks
+
+    for (let i = 0; i < subset.length; i++) {
+      if (drv.aborted) break;
+      const sc = subset[i];
+      $("progFill").style.width = `${Math.round((i / subset.length) * 100)}%`;
+      $("progCount").textContent = `${i + 1} / ${subset.length}`;
+      setStatus(`[${i + 1}/${subset.length}] Running ${sc.name}…`);
+      const row = $("row-" + sc.name);
+      if (row) { row.className = "running"; row.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+
+      await sc.setup(drv);
+      if (drv.aborted) break;
+      await drv.resetPeakCpu(sc.screen);
+      const prePerf = await drv.readPerfTelemetry();
+      const xrunsBefore = prePerf.xruns != null ? prePerf.xruns : null;
+      await drv.readLgTiming(); // zero per-scenario TIMER5 gap/late/lock
+
+      let wav = null, audio = null;
+      if (rec) {
+        rec.arm();
+        await sc.play(drv);
+        const cap = rec.take();
+        wav = cap.wav;
+        audio = cap.metrics;
+      } else {
+        await sc.play(drv);
+      }
+      const perf = await drv.readPerfTelemetry();
+      if (xrunsBefore != null && perf.xruns != null) {
+        perf.audio_late = (perf.xruns - xrunsBefore) & 0xFFFF;
+      }
+      const lg = await drv.readLgTiming();
+      await drv.panic();
+
+      results.set(sc.name, { screen: sc.screen, ...perf, ...lg, ...(audio ? { audio } : {}), ...(wav ? { wav } : {}) });
+      renderTable();
+    }
+
+    await drv.resetBaselinePatch();
+    await drv.tapBtn("GLO");
+    crashesAfter = await drv.readCrashCount();
+    $("progFill").style.width = drv.aborted ? $("progFill").style.width : "100%";
+    setStatus(drv.aborted ? "Stopped early. Partial results ready to export." : `Done! ${subset.length} scenario(s) complete — download or share stress_bundle.zip below.`);
+  } catch (e) {
+    showError("Run failed: " + (e && e.message ? e.message : String(e)));
+    setStatus("Stopped due to error.");
+    try { await drv.panic(); } catch (_) {}
+  } finally {
+    if (rec) await rec.close();
+    if (wakeLock) { try { await wakeLock.release(); } catch (_) {} wakeLock = null; }
+    running = false;
+    $("btnRun").disabled = !drv.output;
+    $("btnConnect").disabled = false;
+    $("selSuite").disabled = false;
+    $("btnStop").disabled = true;
+    renderTable();
+  }
+}
+
+function reloadSuiteList() {
+  currentScenarios = buildScenarios($("selSuite").value);
+  results.clear();
+  $("progFill").style.width = "0%";
+  $("progCount").textContent = `0 / ${currentScenarios.length}`;
+  renderTable();
+}
+
+$("btnConnect").addEventListener("click", connectAll);
+$("btnRun").addEventListener("click", () => {
+  results.clear();
+  runScenarios(currentScenarios);
+});
+$("btnStop").addEventListener("click", () => {
+  drv.aborted = true;
+  setStatus("Stopping after current note…");
+});
+$("selSuite").addEventListener("change", reloadSuiteList);
+$("selMidi").addEventListener("change", () => {
+  const p = midiPairs[parseInt($("selMidi").value, 10)];
+  if (p) drv.attach(p);
+});
+$("selCh").addEventListener("change", () => { drv.ch = parseInt($("selCh").value, 10) || 0; });
+
+$("tbody").addEventListener("click", (e) => {
+  const runBtn = e.target.closest("[data-run]");
+  if (runBtn && !running) {
+    const sc = currentScenarios.find((x) => x.name === runBtn.dataset.run);
+    if (sc) runScenarios([sc]);
+    return;
+  }
+  const playBtn = e.target.closest("[data-play]");
+  if (playBtn) {
+    const r = results.get(playBtn.dataset.play);
+    if (r && r.wav) {
+      const aud = $("audPlayer");
+      if (activeAudioUrl) URL.revokeObjectURL(activeAudioUrl);
+      activeAudioUrl = URL.createObjectURL(new Blob([r.wav], { type: "audio/wav" }));
+      aud.src = activeAudioUrl;
+      aud.play().catch(() => {});
+      setStatus(`Playing ${playBtn.dataset.play}.wav…`);
+    }
+  }
+});
+
+function zipFilename() {
+  const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  return `crescent-stress-${drv.buildHex || "fm1"}-${ts}.zip`;
+}
+
+$("btnZip").addEventListener("click", () => {
+  const { blob, wavCount } = buildBundleBlob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = zipFilename();
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  setStatus(`Downloaded ${a.download} (${wavCount} WAVs + report.json + summary.txt).`);
+});
+
+$("btnShare").addEventListener("click", async () => {
+  try {
+    const { blob } = buildBundleBlob();
+    const file = new File([blob], zipFilename(), { type: "application/zip" });
+    await navigator.share({ title: "Crescent FM-1 Stress Report", files: [file] });
+  } catch (e) {
+    if (e && e.name !== "AbortError") showError("Share failed: " + e.message);
+  }
+});
+
+$("btnCopy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(buildSummaryText(buildReportObject()));
+    setStatus("Copied ranked summary table to clipboard.");
+  } catch (e) {
+    showError("Clipboard copy failed: " + e.message);
+  }
+});
+
+$("btnJson").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(buildReportObject(), null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `crescent-stress-${drv.buildHex || "fm1"}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+});
+
+if (navigator.canShare) {
+  try {
+    if (navigator.canShare({ files: [new File([new Uint8Array(1)], "t.zip", { type: "application/zip" })] })) {
+      $("btnShare").style.display = "";
+    }
+  } catch (_) {}
+}
+
+reloadSuiteList();
+</script>
+<script data-goatcounter="https://dr-saff.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+[
+  {
+    "version": "latest (unstable)",
+    "hash": "AEC3F708",
+    "product": "FM-1_3800",
+    "pkg": "../firmware/flare-latest-unstable.fwsc",
+    "res": "../firmware/flare-latest-unstable-res.bin",
+    "latest": false,
+    "unstable": true
+  }
+]
